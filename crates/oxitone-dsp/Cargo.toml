@@ -1,0 +1,25 @@
+[package]
+name = "oxitone-dsp"
+description = "Allocation-free multichannel biquad DSP for OxiTone"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+multiversion.workspace = true
+serde = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+criterion.workspace = true
+
+[features]
+serde = ["dep:serde"]
+
+[[bench]]
+name = "dsp"
+harness = false
+
+[lints]
+workspace = true
