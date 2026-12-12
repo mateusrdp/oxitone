@@ -49,7 +49,8 @@ global BandColors {
 
 export global Hit {
     // Implemented in Rust: the band whose handle lies within the radius.
-    pure callback find([BandRow], length, length, length, length, length) -> int;
+    // Arguments: bands, preamp (dB), pointer x and y, view width and height, radius.
+    pure callback find([BandRow], float, length, length, length, length, length) -> int;
 }
 
 component NumberField inherits LineEdit {
@@ -77,7 +78,8 @@ component EditableCurve inherits CurveView {
 
     for band[index] in ParametricEqUi.bands: Rectangle {
         x: Curves.x-for(band.freq, root.width) - self.width / 2;
-        y: Curves.y-for(band.uses-gain ? band.gain : 0, root.height) - self.height / 2;
+        // Handles ride on the curve, which the preamp shifts.
+        y: Curves.y-for((band.uses-gain ? band.gain : 0) + ParametricEqUi.preamp, root.height) - self.height / 2;
         width: 12px;
         height: 12px;
         border-radius: self.width / 2;
@@ -158,7 +160,7 @@ component EditableCurve inherits CurveView {
             // Index of the band under the pointer, or -1. Slint functions
             // cannot loop, so the scan over the handles runs in Rust.
             pure function hit(px: length, py: length) -> int {
-                Hit.find(ParametricEqUi.bands, px, py, root.width, root.height, root.grab-radius)
+                Hit.find(ParametricEqUi.bands, ParametricEqUi.preamp, px, py, root.width, root.height, root.grab-radius)
             }
 
             pointer-event(event) => {
@@ -181,14 +183,14 @@ component EditableCurve inherits CurveView {
                     ParametricEqUi.set-freq-gain(
                         ParametricEqUi.selected,
                         Curves.freq-for(self.mouse-x, root.width),
-                        Curves.db-for(Math.clamp(self.mouse-y, 0, root.height), root.height));
+                        Curves.db-for(Math.clamp(self.mouse-y, 0, root.height), root.height) - ParametricEqUi.preamp);
                 }
             }
             double-clicked => {
                 if self.hit(self.mouse-x, self.mouse-y) < 0 {
                     ParametricEqUi.add-band(
                         Curves.freq-for(self.mouse-x, root.width),
-                        Curves.db-for(self.mouse-y, root.height));
+                        Curves.db-for(self.mouse-y, root.height) - ParametricEqUi.preamp);
                 }
             }
             scroll-event(event) => {

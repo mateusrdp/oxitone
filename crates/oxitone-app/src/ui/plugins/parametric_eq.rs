@@ -121,14 +121,14 @@ impl PluginUi for ParametricEqView {
 
         window
             .global::<Hit>()
-            .on_find(|bands, px, py, width, height, radius| {
+            .on_find(|bands, preamp, px, py, width, height, radius| {
                 let (width, height) = (f64::from(width), f64::from(height));
                 let r2 = f64::from(radius).powi(2);
                 bands
                     .iter()
                     .enumerate()
                     .map(|(i, b)| {
-                        let gain = if b.uses_gain { b.gain } else { 0.0 };
+                        let gain = (if b.uses_gain { b.gain } else { 0.0 }) + preamp;
                         let dx = x_for(f64::from(b.freq), width) - f64::from(px);
                         let dy = y_for(f64::from(gain), height) - f64::from(py);
                         (i, dx * dx + dy * dy)
@@ -303,9 +303,9 @@ impl PluginUi for ParametricEqView {
     }
 }
 
-/// Runs a file dialog on the UI event loop. The dialog is a separate
-/// process (portal or zenity), so awaiting it keeps the UI responsive
-/// without a helper thread.
+/// Runs a file dialog future on the UI event loop. rfd waits for the portal
+/// or zenity on its own thread, so the UI stays responsive and the result is
+/// applied on the UI thread.
 fn spawn_dialog(dialog: impl std::future::Future<Output = ()> + 'static) {
     if let Err(e) = slint::spawn_local(dialog) {
         log::error!("cannot open a file dialog: {e}");
