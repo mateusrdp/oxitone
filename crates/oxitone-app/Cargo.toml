@@ -5,7 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+# Slint 1.19 needs Rust 1.95; the library crates keep the workspace minimum.
+rust-version = "1.95"
 
 [[bin]]
 name = "oxitone"
@@ -14,10 +15,17 @@ path = "src/main.rs"
 [dependencies]
 oxitone-pw.workspace = true
 oxitone-core.workspace = true
+oxitone-dsp.workspace = true
+slint = "1.19"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+rfd = "0.18"
 directories = "6"
 log.workspace = true
 env_logger.workspace = true
 libc = "0.2"
+
+[build-dependencies]
+slint-build = "1.19"
 
 [lints]
 workspace = true

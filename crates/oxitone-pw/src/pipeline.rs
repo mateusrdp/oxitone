@@ -125,6 +125,8 @@ pub struct OutputPipeline {
     enabled: bool,
     /// Device list last reported to the application.
     devices: Vec<Device>,
+    /// Target and layout last reported to the application.
+    reported_target: Option<(String, ChannelLayout)>,
     sink: Option<VirtualSink>,
     chain: Option<ChainSlot>,
     /// Node id of a filter that was destroyed but whose removal the
@@ -151,6 +153,7 @@ impl OutputPipeline {
             pinned,
             enabled,
             devices: Vec::new(),
+            reported_target: None,
             sink: None,
             chain: None,
             removed_filter: None,
@@ -190,6 +193,9 @@ impl OutputPipeline {
         }
         self.report_devices(graph);
         let target = self.select_target(graph, defaults);
+        if let Some(target) = target {
+            self.report_target(target, graph.sink_layout(target.id));
+        }
         if !self.enabled {
             self.retire_all(graph, defaults, metadata);
             return;
@@ -282,12 +288,24 @@ impl OutputPipeline {
         if self.target.as_ref() != Some(&name) {
             let node = graph.node_by_name(&name).expect("checked by caller");
             log::info!("output device: {} ({})", node.description, node.name);
+            self.target = Some(name);
+        }
+    }
+
+    /// Tells the application about the target once its ports are known,
+    /// and again whenever the target or its layout changes.
+    fn report_target(&mut self, node: &NodeInfo, layout: ChannelLayout) {
+        if layout.is_empty() {
+            return;
+        }
+        let current = (node.name.clone(), layout);
+        if self.reported_target.as_ref() != Some(&current) {
             (self.events)(Event::OutputDevice {
                 name: node.name.clone(),
                 description: node.description.clone(),
-                layout: graph.sink_layout(node.id),
+                layout: current.1.clone(),
             });
-            self.target = Some(name);
+            self.reported_target = Some(current);
         }
     }
 

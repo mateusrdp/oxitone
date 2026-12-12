@@ -1,4 +1,5 @@
-//! Process signals, handled synchronously with `sigwait`.
+//! Termination signals (SIGINT, SIGTERM, SIGHUP), handled synchronously
+//! with `sigwait`.
 //!
 //! The signals are blocked before any thread starts, so every thread
 //! inherits the mask and only the waiting thread ever receives them; no
@@ -7,16 +8,7 @@
 use std::io;
 use std::mem::MaybeUninit;
 
-const HANDLED: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGUSR1];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Signal {
-    /// SIGINT, SIGTERM or SIGHUP.
-    Terminate(libc::c_int),
-    /// SIGUSR1: re-read the state and the active profiles. SIGHUP keeps its
-    /// terminal-hangup meaning, so closing a terminal still quits.
-    Reload,
-}
+const HANDLED: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 
 /// The blocked set of handled signals.
 pub struct Signals {
@@ -44,17 +36,15 @@ impl Signals {
         Ok(Signals { set })
     }
 
-    /// Blocks the calling thread until one of the signals arrives.
-    pub fn wait(&self) -> io::Result<Signal> {
+    /// Blocks the calling thread until one of the signals arrives and
+    /// returns its number.
+    pub fn wait(&self) -> io::Result<libc::c_int> {
         let mut signal = 0;
         // SAFETY: `set` is valid and the signals are blocked.
         let res = unsafe { libc::sigwait(&self.set, &mut signal) };
         if res != 0 {
             return Err(io::Error::from_raw_os_error(res));
         }
-        Ok(match signal {
-            libc::SIGUSR1 => Signal::Reload,
-            other => Signal::Terminate(other),
-        })
+        Ok(signal)
     }
 }
