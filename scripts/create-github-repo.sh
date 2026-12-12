@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# Creates a public GitHub repository from the current local repository,
-# pushes its history and applies a small, safe set of settings for working
-# with commits and PRs.
+# Creates an empty public GitHub repository with a small, safe set of
+# settings for working through commits and PRs. The history is pushed later,
+# for example by the Claude GitHub app once the repository has been added
+# to it.
 #
-# Branch protection on the default branch requires only the given CI check
-# to pass before a PR can be merged. There are no required reviews (a solo
-# maintainer cannot approve their own PRs), no sign-off/DCO and no changelog
-# checks. Admins may still push to the default branch directly.
+# A ruleset protects the default branch, and applies even before the branch
+# exists:
+#   - no deletion, no force-push, linear history
+#   - the given CI check must pass for updates; creating the branch (the
+#     first push) is exempt
+#   - repository admins may bypass it
+# There are no required reviews (a solo maintainer cannot approve their own
+# PRs), no sign-off/DCO and no changelog checks.
 
 set -euo pipefail
 
 usage() {
     cat <<'EOF'
 Usage: create-github-repo.sh -n NAME -d DESCRIPTION [options]
-
-Run from the root of the local git repository to publish.
 
 Required:
   -n, --name NAME             repository name
@@ -23,12 +26,12 @@ Required:
 Options:
   -t, --topics LIST           comma-separated topics, e.g. rust,audio,linux
   -o, --owner OWNER           user or organisation (default: the gh user)
-  -c, --ci-check NAME         status check required before merging
+  -c, --ci-check NAME         status check required on the default branch
                               (default: check; pass "" to require none)
   -h, --help                  show this help
 
 Example:
-  scripts/create-github-repo.sh -n oxitone \
+  ./create-github-repo.sh -n oxitone \
     -d "Performance-focused equalizer for PipeWire, written in Rust" \
     -t rust,pipewire,equalizer,audio,linux,slint
 EOF
@@ -56,27 +59,10 @@ gh auth status >/dev/null 2>&1 || die "not logged in; run: gh auth login"
 
 OWNER="${OWNER:-$(gh api user --jq .login)}"
 FULL="$OWNER/$NAME"
-
-# Classic OAuth tokens need the 'workflow' scope to push .github/workflows.
-scopes="$(gh api -i user 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-oauth-scopes"{print $2}')"
-if [[ -n "$scopes" && "$scopes" != *workflow* ]]; then
-    echo "Adding the 'workflow' scope to the gh token..."
-    gh auth refresh -h github.com -s workflow
-fi
-
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "run this inside a git repository"
-BRANCH="$(git branch --show-current)"
-[[ -n "$BRANCH" ]] || die "check out the branch to publish first"
-[[ -z "$(git status --porcelain)" ]] || die "commit or stash local changes first"
-if git remote get-url origin >/dev/null 2>&1; then die "a remote named 'origin' already exists"; fi
 if gh repo view "$FULL" >/dev/null 2>&1; then die "$FULL already exists"; fi
 
-# Let git use gh's credentials for HTTPS pushes.
-gh auth setup-git
-
-echo "Creating $FULL and pushing $BRANCH..."
-gh repo create "$FULL" --public --description "$DESCRIPTION" \
-    --disable-wiki --source . --remote origin --push
+echo "Creating $FULL..."
+gh repo create "$FULL" --public --description "$DESCRIPTION" --disable-wiki
 
 echo "Configuring repository options..."
 edit_args=(
@@ -112,24 +98,36 @@ gh api -X PUT "repos/$FULL/actions/permissions/workflow" --silent \
     -f default_workflow_permissions=read \
     -F can_approve_pull_request_reviews=false
 
-echo "Protecting $BRANCH..."
+echo "Protecting the default branch..."
+status_check_rule=""
 if [[ -n "$CI_CHECK" ]]; then
-    status_checks="{ \"strict\": false, \"contexts\": [\"$CI_CHECK\"] }"
-else
-    status_checks="null"
+    status_check_rule=",
+    {
+      \"type\": \"required_status_checks\",
+      \"parameters\": {
+        \"strict_required_status_checks_policy\": false,
+        \"do_not_enforce_on_create\": true,
+        \"required_status_checks\": [{ \"context\": \"$CI_CHECK\" }]
+      }
+    }"
 fi
-gh api -X PUT "repos/$FULL/branches/$BRANCH/protection" --silent --input - <<JSON
+gh api -X POST "repos/$FULL/rulesets" --silent --input - <<JSON
 {
-  "required_status_checks": $status_checks,
-  "enforce_admins": false,
-  "required_pull_request_reviews": null,
-  "restrictions": null,
-  "required_linear_history": true,
-  "allow_force_pushes": false,
-  "allow_deletions": false,
-  "required_conversation_resolution": true
+  "name": "Protect default branch",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [
+    { "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always" }
+  ],
+  "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+  "rules": [
+    { "type": "deletion" },
+    { "type": "non_fast_forward" },
+    { "type": "required_linear_history" }$status_check_rule
+  ]
 }
 JSON
 
 echo
 echo "Done: https://github.com/$FULL"
+echo "Next: give the Claude GitHub app access to $FULL, then add it to your repositories in Claude."
