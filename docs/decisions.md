@@ -92,3 +92,10 @@ Each entry records the decision, the alternatives considered and the reason.
 ## D19: application id
 - **Decision:** the desktop entry uses the id `io.github.oxitone.OxiTone`. The repository is `github.com/mateusrdp/oxitone`.
 - **Open:** whether to change the id to match the repository owner (`io.github.mateusrdp.OxiTone`). This is cheap now and harder after packaging (M7).
+
+## D20: branch model
+- **Decision:** `develop` is the default branch, where all work and PRs land. `main` is for releases only and moves by fast-forward to `develop` commits that passed CI (`git push origin develop:main`). Rulesets, applied by `scripts/create-github-repo.sh`:
+  - `develop`: no deletion, no force-push, linear history and CI must pass. Admins may bypass.
+  - `main`: no deletion, no force-push and CI must pass, with no bypass for anyone.
+- **Alternatives:** release PRs from `develop` into `main` using squash or rebase merges; an admin bypass on `main`.
+- **Reason:** GitHub's squash and rebase merges create new commits, so `main` and `develop` would no longer share history and later release PRs would replay old commits. Fast-forwarding keeps both branches on the same commits. Claude works through the repository owner's account, so an admin bypass on `main` would also let its pushes skip the protection.
