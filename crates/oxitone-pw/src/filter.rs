@@ -1,0 +1,382 @@
+//! Safe wrapper over `pw_filter` with N DSP input and N DSP output ports.
+//!
+//! pipewire-rs has no safe filter API, so this module contains all the
+//! unsafe FFI for it. The filter runs a [`Chain`] in its real-time process
+//! callback; chains are replaced lock-free through a [`StateSender`].
+
+use std::ffi::{CString, c_char, c_void};
+use std::ptr::{self, NonNull};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use libspa_sys as spa_sys;
+use oxitone_core::{Chain, ChannelLayout, StateReceiver, StateSender, handover};
+use oxitone_dsp::denormals::enable_flush_to_zero;
+use pipewire::core::CoreRc;
+use pipewire::properties::properties;
+use pipewire::spa::pod::{Object, Pod, Property, Value, serialize::PodSerializer};
+use pipewire_sys as pw_sys;
+
+use crate::Error;
+
+/// Connection state of a filter, as reported on the main loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterState {
+    Error,
+    Unconnected,
+    Connecting,
+    Paused,
+    Streaming,
+}
+
+impl FilterState {
+    fn from_raw(state: pw_sys::pw_filter_state) -> Self {
+        match state {
+            pw_sys::pw_filter_state_PW_FILTER_STATE_UNCONNECTED => FilterState::Unconnected,
+            pw_sys::pw_filter_state_PW_FILTER_STATE_CONNECTING => FilterState::Connecting,
+            pw_sys::pw_filter_state_PW_FILTER_STATE_PAUSED => FilterState::Paused,
+            pw_sys::pw_filter_state_PW_FILTER_STATE_STREAMING => FilterState::Streaming,
+            _ => FilterState::Error,
+        }
+    }
+}
+
+/// Node properties of a filter.
+pub struct FilterConfig<'a> {
+    pub node_name: &'a str,
+    pub description: &'a str,
+}
+
+/// A connected `pw_filter` node. Must be created and dropped on the
+/// PipeWire main-loop thread.
+pub struct DspFilter {
+    raw: NonNull<pw_sys::pw_filter>,
+    layout: ChannelLayout,
+    observed_rate: Arc<AtomicU32>,
+    // Referenced by the C side until `pw_filter_destroy`; dropped after it.
+    _rt: Box<RtData>,
+    _status: Box<StatusData>,
+    _hooks: [Box<spa_sys::spa_hook>; 2],
+}
+
+impl DspFilter {
+    /// Creates and connects a filter whose ports follow `layout`, running
+    /// `chain`. `on_state` is called on the main loop for every state change.
+    pub fn new(
+        core: &CoreRc,
+        config: &FilterConfig<'_>,
+        layout: ChannelLayout,
+        chain: Box<Chain>,
+        on_state: impl Fn(FilterState) + 'static,
+    ) -> Result<(Self, StateSender<Chain>), Error> {
+        let props = properties! {
+            "media.type" => "Audio",
+            "media.category" => "Filter",
+            "media.role" => "DSP",
+            "node.name" => config.node_name,
+            "node.description" => config.description,
+            // Linked explicitly by OxiTone; the session manager must not.
+            "node.autoconnect" => "false",
+            "node.dont-reconnect" => "true",
+            // The filter alone must not keep the device running: the graph
+            // suspends when no application plays to the virtual sink.
+            "node.passive" => "true",
+        };
+        let name = CString::new(config.node_name).map_err(|_| Error::InvalidName)?;
+        // SAFETY: `core` is a live core on this thread; ownership of `props`
+        // passes to the filter.
+        let raw =
+            unsafe { pw_sys::pw_filter_new(core.as_raw_ptr(), name.as_ptr(), props.into_raw()) };
+        let raw = NonNull::new(raw).ok_or(Error::Create("pw_filter"))?;
+
+        let (chain_sender, updates) = handover();
+        let observed_rate = Arc::new(AtomicU32::new(0));
+        let rt = Box::new(RtData {
+            inputs: Vec::with_capacity(layout.channels()),
+            outputs: Vec::with_capacity(layout.channels()),
+            chain,
+            updates,
+            slices: SliceTable::with_capacity(layout.channels()),
+            observed_rate: observed_rate.clone(),
+        });
+        let status = Box::new(StatusData {
+            on_state: Box::new(on_state),
+        });
+        let mut filter = DspFilter {
+            raw,
+            layout,
+            observed_rate,
+            _rt: rt,
+            _status: status,
+            _hooks: [zeroed_hook(), zeroed_hook()],
+        };
+        let rt_ptr: *mut RtData = &mut *filter._rt;
+        let status_ptr: *mut StatusData = &mut *filter._status;
+
+        // SAFETY: the hooks, events and data pointers outlive the filter:
+        // they are owned by `filter` and dropped only after
+        // `pw_filter_destroy`. State callbacks run on the main loop and
+        // touch only `StatusData`; `process` runs on the data loop and
+        // touches only `RtData`.
+        unsafe {
+            pw_sys::pw_filter_add_listener(
+                raw.as_ptr(),
+                &mut *filter._hooks[0],
+                &STATUS_EVENTS,
+                status_ptr.cast(),
+            );
+            pw_sys::pw_filter_add_listener(
+                raw.as_ptr(),
+                &mut *filter._hooks[1],
+                &PROCESS_EVENTS,
+                rt_ptr.cast(),
+            );
+        }
+
+        for (index, position) in filter.layout.positions().iter().enumerate() {
+            for (direction, prefix) in [
+                (spa_sys::SPA_DIRECTION_INPUT, "input"),
+                (spa_sys::SPA_DIRECTION_OUTPUT, "output"),
+            ] {
+                let port_props = properties! {
+                    "format.dsp" => "32 bit float mono audio",
+                    "port.name" => format!("{prefix}_{index}_{position}"),
+                    "audio.channel" => position.as_str(),
+                };
+                // SAFETY: `raw` is live; ownership of `port_props` passes to
+                // the filter; no extra port data or params are requested.
+                let port = unsafe {
+                    pw_sys::pw_filter_add_port(
+                        raw.as_ptr(),
+                        direction,
+                        pw_sys::pw_filter_port_flags_PW_FILTER_PORT_FLAG_MAP_BUFFERS,
+                        0,
+                        port_props.into_raw(),
+                        ptr::null_mut(),
+                        0,
+                    )
+                };
+                if port.is_null() {
+                    return Err(Error::Create("filter port"));
+                }
+                // SAFETY: not connected yet, so the data loop cannot run.
+                let rt = unsafe { &mut *rt_ptr };
+                match direction {
+                    spa_sys::SPA_DIRECTION_INPUT => rt.inputs.push(port),
+                    _ => rt.outputs.push(port),
+                }
+            }
+        }
+
+        let latency = process_latency_pod()?;
+        let mut params = [Pod::from_bytes(&latency)
+            .ok_or(Error::Create("latency param"))?
+            .as_raw_ptr()
+            .cast_const()];
+        // SAFETY: `raw` is live and `params` points to one valid POD for the
+        // duration of the call.
+        let res = unsafe {
+            pw_sys::pw_filter_connect(
+                raw.as_ptr(),
+                pw_sys::pw_filter_flags_PW_FILTER_FLAG_RT_PROCESS,
+                params.as_mut_ptr(),
+                params.len() as u32,
+            )
+        };
+        if res < 0 {
+            return Err(Error::Connect(res));
+        }
+        Ok((filter, chain_sender))
+    }
+
+    pub fn layout(&self) -> &ChannelLayout {
+        &self.layout
+    }
+
+    /// Global id of the filter node, once the server has assigned one.
+    pub fn node_id(&self) -> Option<u32> {
+        // SAFETY: `raw` is live.
+        let id = unsafe { pw_sys::pw_filter_get_node_id(self.raw.as_ptr()) };
+        (id != pw_sys::PW_ID_ANY).then_some(id)
+    }
+
+    /// Sample rate of the graph as last seen by the process callback, or
+    /// `None` if it has not run yet.
+    pub fn observed_rate(&self) -> Option<u32> {
+        match self.observed_rate.load(Ordering::Relaxed) {
+            0 => None,
+            rate => Some(rate),
+        }
+    }
+}
+
+impl Drop for DspFilter {
+    fn drop(&mut self) {
+        // SAFETY: called once, on the main loop. This disconnects the node
+        // and synchronises with the data loop, so no callback can run
+        // afterwards and the boxed data may be freed.
+        unsafe { pw_sys::pw_filter_destroy(self.raw.as_ptr()) };
+    }
+}
+
+fn zeroed_hook() -> Box<spa_sys::spa_hook> {
+    // SAFETY: an all-zero spa_hook is its documented initial state.
+    Box::new(unsafe { std::mem::zeroed() })
+}
+
+/// Zero processing latency: the chain consists of IIR filters only.
+fn process_latency_pod() -> Result<Vec<u8>, Error> {
+    let object = Value::Object(Object {
+        type_: spa_sys::SPA_TYPE_OBJECT_ParamProcessLatency,
+        id: spa_sys::SPA_PARAM_ProcessLatency,
+        properties: vec![
+            Property::new(
+                spa_sys::SPA_PARAM_PROCESS_LATENCY_quantum,
+                Value::Float(0.0),
+            ),
+            Property::new(spa_sys::SPA_PARAM_PROCESS_LATENCY_rate, Value::Int(0)),
+            Property::new(spa_sys::SPA_PARAM_PROCESS_LATENCY_ns, Value::Long(0)),
+        ],
+    });
+    PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &object)
+        .map(|(cursor, _)| cursor.into_inner())
+        .map_err(|_| Error::Create("latency param"))
+}
+
+struct StatusData {
+    on_state: Box<dyn Fn(FilterState)>,
+}
+
+/// Everything the process callback touches. Owned by [`DspFilter`] and
+/// accessed only from the data loop while the filter is connected.
+struct RtData {
+    inputs: Vec<*mut c_void>,
+    outputs: Vec<*mut c_void>,
+    chain: Box<Chain>,
+    updates: StateReceiver<Chain>,
+    slices: SliceTable,
+    observed_rate: Arc<AtomicU32>,
+}
+
+impl RtData {
+    /// # Safety
+    /// Must be called from the filter's process callback with the position
+    /// it was given.
+    unsafe fn process(&mut self, position: *const spa_sys::spa_io_position) {
+        enable_flush_to_zero();
+        self.updates.swap_latest(&mut self.chain);
+        // SAFETY: PipeWire passes a valid position (or null) for this cycle.
+        let Some(position) = (unsafe { position.as_ref() }) else {
+            return;
+        };
+        let frames = position.clock.duration as u32;
+        let rate = position.clock.rate.denom;
+        self.observed_rate.store(rate, Ordering::Relaxed);
+
+        let mut buffers = self.slices.take();
+        let mut complete = true;
+        for (&input, &output) in self.inputs.iter().zip(&self.outputs) {
+            // SAFETY: port pointers come from `pw_filter_add_port` and stay
+            // valid while connected; DSP buffers hold `frames` f32 samples.
+            let (src, dst) = unsafe {
+                (
+                    pw_sys::pw_filter_get_dsp_buffer(input, frames).cast::<f32>(),
+                    pw_sys::pw_filter_get_dsp_buffer(output, frames).cast::<f32>(),
+                )
+            };
+            if dst.is_null() {
+                complete = false;
+                continue;
+            }
+            // SAFETY: see above; input and output buffers never alias.
+            let out = unsafe { std::slice::from_raw_parts_mut(dst, frames as usize) };
+            if src.is_null() {
+                out.fill(0.0);
+            } else {
+                // SAFETY: as above.
+                out.copy_from_slice(unsafe { std::slice::from_raw_parts(src, frames as usize) });
+            }
+            buffers.push(out);
+        }
+        // Until the control side has rebuilt the chain for a new sample rate,
+        // pass audio through unchanged rather than filter at the wrong rate.
+        if complete && self.chain.sample_rate() as u32 == rate {
+            self.chain.process(&mut buffers);
+        }
+        self.slices.put_back(buffers);
+    }
+}
+
+/// Reusable storage for the per-cycle table of channel slices, so the
+/// process callback never allocates.
+struct SliceTable {
+    storage: Vec<&'static mut [f32]>,
+}
+
+impl SliceTable {
+    fn with_capacity(channels: usize) -> Self {
+        SliceTable {
+            storage: Vec::with_capacity(channels),
+        }
+    }
+
+    fn take<'a>(&mut self) -> Vec<&'a mut [f32]> {
+        recycle(std::mem::take(&mut self.storage))
+    }
+
+    fn put_back(&mut self, table: Vec<&mut [f32]>) {
+        self.storage = recycle(table);
+    }
+}
+
+/// Reuses an emptied vector's allocation for a different slice lifetime.
+fn recycle<'b>(mut v: Vec<&mut [f32]>) -> Vec<&'b mut [f32]> {
+    v.clear();
+    let mut v = std::mem::ManuallyDrop::new(v);
+    // SAFETY: the vector is empty and both element types differ only in
+    // lifetime, so size, alignment and allocation are identical.
+    unsafe { Vec::from_raw_parts(v.as_mut_ptr().cast(), 0, v.capacity()) }
+}
+
+unsafe extern "C" fn on_state_changed(
+    data: *mut c_void,
+    _old: pw_sys::pw_filter_state,
+    state: pw_sys::pw_filter_state,
+    _error: *const c_char,
+) {
+    // SAFETY: `data` is the `StatusData` registered with this listener.
+    let status = unsafe { &*data.cast::<StatusData>() };
+    (status.on_state)(FilterState::from_raw(state));
+}
+
+unsafe extern "C" fn on_process(data: *mut c_void, position: *mut spa_sys::spa_io_position) {
+    // SAFETY: `data` is the `RtData` registered with this listener, used
+    // only by this callback while connected.
+    unsafe { (*data.cast::<RtData>()).process(position) };
+}
+
+static STATUS_EVENTS: pw_sys::pw_filter_events = pw_sys::pw_filter_events {
+    version: pw_sys::PW_VERSION_FILTER_EVENTS,
+    destroy: None,
+    state_changed: Some(on_state_changed),
+    io_changed: None,
+    param_changed: None,
+    add_buffer: None,
+    remove_buffer: None,
+    process: None,
+    drained: None,
+    command: None,
+};
+
+static PROCESS_EVENTS: pw_sys::pw_filter_events = pw_sys::pw_filter_events {
+    version: pw_sys::PW_VERSION_FILTER_EVENTS,
+    destroy: None,
+    state_changed: None,
+    io_changed: None,
+    param_changed: None,
+    add_buffer: None,
+    remove_buffer: None,
+    process: Some(on_process),
+    drained: None,
+    command: None,
+};

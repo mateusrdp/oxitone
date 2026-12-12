@@ -1,5 +1,6 @@
 [package]
 name = "oxitone-pw"
+description = "PipeWire integration for OxiTone"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,6 +8,16 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+oxitone-core.workspace = true
+oxitone-dsp.workspace = true
+pipewire.workspace = true
+libspa.workspace = true
+libspa-sys.workspace = true
+pipewire-sys.workspace = true
+log.workspace = true
+thiserror.workspace = true
+serde_json = "1"
+libc = "0.2"
 
 [lints]
 workspace = true
