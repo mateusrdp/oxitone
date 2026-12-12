@@ -12,7 +12,28 @@ Done:
 - Click-free parameter changes through a 10 ms crossfade.
 - PipeWire output pipeline: apps → virtual sink "OxiTone Output" → one N-channel `pw_filter` → the default device. It handles any channel layout the device exposes and follows default-device changes.
 
-Planned (see the plan): profiles, a Slint UI with editable response curves, a tray icon, single-instance handling, autostart, the input pipeline, and `.deb` packaging.
+Planned (see the plan): profiles, a Slint UI with editable response curves, a tray icon, single-instance handling, autostart and the input pipeline.
+
+## Installing on Debian sid
+
+Releases are published in an apt repository (amd64):
+
+```sh
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSLo /etc/apt/keyrings/oxitone-archive-keyring.gpg \
+    https://mateusrdp.github.io/oxitone/oxitone-archive-keyring.gpg
+sudo tee /etc/apt/sources.list.d/oxitone.sources > /dev/null <<'SOURCES'
+Types: deb
+URIs: https://mateusrdp.github.io/oxitone
+Suites: sid
+Components: main
+Signed-By: /etc/apt/keyrings/oxitone-archive-keyring.gpg
+SOURCES
+sudo apt update
+sudo apt install oxitone
+```
+
+Updates then arrive with `apt upgrade`. Each package is also attached to its [GitHub release](https://github.com/mateusrdp/oxitone/releases).
 
 ## Building on Debian testing/sid
 
@@ -38,6 +59,8 @@ Inspect the graph with `pw-link -l`, `pw-dump` or `wpctl status`.
 
 ## Development
 
+Work happens in feature branches off `develop`, merged into `develop` by PR once CI passes. At milestones, `develop` is merged into `main`, and releases are built from `main` (see [`docs/releasing.md`](docs/releasing.md)).
+
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
@@ -50,6 +73,7 @@ Design documents:
 - [`docs/architecture.md`](docs/architecture.md): structure, threads, graph handling
 - [`docs/decisions.md`](docs/decisions.md): decisions with alternatives and reasons
 - [`docs/performance.md`](docs/performance.md): measurements
+- [`docs/releasing.md`](docs/releasing.md): release process and the apt repository
 
 ## Licence
 

@@ -94,8 +94,18 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Open:** whether to change the id to match the repository owner (`io.github.mateusrdp.OxiTone`). This is cheap now and harder after packaging (M7).
 
 ## D20: branch model
-- **Decision:** `develop` is the default branch, where all work and PRs land. `main` is for releases only and moves by fast-forward to `develop` commits that passed CI (`git push origin develop:main`). Rulesets, applied by `scripts/create-github-repo.sh`:
+- **Decision:** work happens in feature branches off `develop`, merged back into `develop` by PR (squash or rebase). `develop` is the default branch. At milestones, a PR from `develop` into `main` is merged with a merge commit, and releases are built from `main`. `scripts/create-github-repo.sh` applies these rulesets:
   - `develop`: no deletion, no force-push, linear history and CI must pass. Admins may bypass.
-  - `main`: no deletion, no force-push and CI must pass, with no bypass for anyone.
-- **Alternatives:** release PRs from `develop` into `main` using squash or rebase merges; an admin bypass on `main`.
-- **Reason:** GitHub's squash and rebase merges create new commits, so `main` and `develop` would no longer share history and later release PRs would replay old commits. Fast-forwarding keeps both branches on the same commits. Claude works through the repository owner's account, so an admin bypass on `main` would also let its pushes skip the protection.
+  - `main`: no deletion, no force-push, changes only through PRs, merge commits only and CI must pass. Nobody may bypass.
+  - `v*` tags: cannot be deleted or moved. Admins may bypass.
+- **Alternatives:** squash or rebase merges into `main`; fast-forwarding `main` with a direct push; an admin bypass on `main`.
+- **Reason:** squash and rebase merges create new commits, so `main` would no longer share history with `develop`, and later release PRs would replay old changes. Merge commits keep `develop` an ancestor of `main`, and the linear-history rule keeps merge commits out of `develop`. Claude works through the repository owner's account, so an admin bypass on `main` would also let its pushes skip the protection.
+
+## D21: releases and the apt repository
+- **Decision:** a manually started `Release` workflow, on `main` only. The version comes from the git tags (`packaging/next-version.sh`: patch, minor, major or a custom version). The workflow then:
+  1. builds the `.deb` with cargo-deb in a `debian:sid` container;
+  2. creates the tag and a GitHub release with the package;
+  3. rebuilds a signed apt repository from every final release (`packaging/build-apt-repo.sh`) and deploys it to GitHub Pages.
+- **Alternatives:** committing version bumps to `main`, which needs write access to a branch nobody may push to; a `gh-pages` branch holding the pool, which is extra state; an unsigned repository with `[trusted=yes]`.
+- **Reason:** `main` stays untouched by automation. The releases are the only state, so the site can always be rebuilt from them. apt verifies the repository's signature through `Signed-By`, which was tested locally, including rejection with the wrong key. Pre-releases go to the releases page but not to the apt repository. The version is stamped into `Cargo.toml` only inside the build, so `Cargo.toml` on the branches keeps a placeholder version.
+- **Open:** the package does not yet include the desktop entry and icon. A launcher entry for a program without a window would start an invisible process, so they are added together with the UI (M4/M5). Packages are amd64 only.
