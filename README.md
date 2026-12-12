@@ -2,7 +2,7 @@
 
 A performance-focused equalizer for PipeWire, written in Rust. It is the first stage of an EasyEffects-style multi-plugin app.
 
-> **Status:** early development (milestones M1 to M3 of [`docs/plan.md`](docs/plan.md)). The output pipeline runs headless with both equalizers and profiles. There is no UI yet.
+> **Status:** early development (milestones M1 to M4 of [`docs/plan.md`](docs/plan.md)). The output pipeline runs with both equalizers, profiles and a Slint UI. The tray icon, single-instance handling and the input pipeline are still to come.
 
 ## Features
 
@@ -15,8 +15,14 @@ Done:
 - Channel groups: settings are linked across all channels by default and can be split by speaker role (front, centre, LFE, surrounds, rears) or into individual channels.
 - Profiles per pipeline, stored as versioned JSON, with the built-ins Flat, Music, Movie, Game and Voice. Writes are atomic and debounced.
 - Equalizer APO / AutoEQ `ParametricEQ.txt` import and export.
+- A Slint UI:
+  - an on/off switch for the pipeline, a device selector (follow the system default or a fixed device) and profile management (create, rename, duplicate, delete);
+  - the plugin list with bypass switches and a channel-group selector that follows the device's layout;
+  - graphic EQ sliders, and a parametric band table with Equalizer APO import and export;
+  - response curves for each plugin and for the whole chain. The parametric curve is editable: drag a point for frequency and gain, scroll for Q, double-click to add a band, right-click for type and delete, and use the arrow keys (Shift for fine steps) and Page Up/Down to nudge the selected band.
+- The UI renders only when something it shows changes, and a curve redraw takes under 1 ms at 1920 px.
 
-Planned (see the plan): a Slint UI with editable response curves, a tray icon, single-instance handling, autostart and the input pipeline.
+Planned (see the plan): a tray icon, single-instance handling, autostart and the input pipeline.
 
 ## Installing on Debian sid
 
@@ -42,30 +48,25 @@ Updates then arrive with `apt upgrade`. Each package is also attached to its [Gi
 ## Building on Debian testing/sid
 
 ```sh
-sudo apt install build-essential pkg-config libclang-dev libpipewire-0.3-dev
+sudo apt install build-essential pkg-config libclang-dev libpipewire-0.3-dev libfontconfig-dev
 # Rust from rustup, not Debian's rustc; rust-toolchain.toml pins stable.
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 cargo build --release
 ```
 
-The UI milestones will also need `libfontconfig-dev`, `libxkbcommon-dev` and possibly `libdbus-1-dev`.
+The binary links only PipeWire and fontconfig. X11, Wayland, xkbcommon and OpenGL are loaded at runtime, so a desktop session needs no extra packages. File dialogs use the XDG desktop portal (or zenity).
 
 > Verified so far in an Ubuntu 24.04 container (PipeWire 1.0.5), with the same package names. CI builds on `debian:sid`.
 
 ## Running
 
 ```sh
-./target/release/oxitone          # Ctrl-C removes OxiTone's nodes and restores the default device
+./target/release/oxitone          # closing the window or Ctrl-C removes OxiTone's nodes
 RUST_LOG=debug ./target/release/oxitone
+RUST_LOG=info,oxitone::render=debug ./target/release/oxitone   # logs every rendered frame
 ```
 
-Profiles live in `$XDG_CONFIG_HOME/oxitone/profiles/{output,input}/<name>.json` (default `~/.config/oxitone`), and the built-ins are created on first start. The active output profile is set in `state.json`:
-
-```json
-{ "version": 1, "output": { "active_profile": "Music" } }
-```
-
-Until the UI arrives, `kill -USR1 $(pidof oxitone)` re-reads `state.json` and the active profile and applies it to the running pipeline, with a crossfade.
+Profiles live in `$XDG_CONFIG_HOME/oxitone/profiles/{output,input}/<name>.json` (default `~/.config/oxitone`), and the built-ins are created on first start. `state.json` next to them keeps the active profiles, the selected devices, whether each pipeline is on, and the window size.
 
 Inspect the graph with `pw-link -l`, `pw-dump` or `wpctl status`.
 
@@ -80,6 +81,7 @@ cargo test --workspace
 cargo bench -p oxitone-dsp --bench dsp
 cargo test --release -p oxitone-dsp --test quantum_timing -- --nocapture
 cargo test --release -p oxitone-core --test chain -- --ignored --nocapture
+cargo test --release -p oxitone-app curve_redraw -- --ignored --nocapture
 ```
 
 Design documents:
