@@ -1,0 +1,30 @@
+//! Pure DSP for OxiTone: biquad design, a SIMD multichannel cascade, the
+//! graphic and parametric equalizers, and analytic response evaluation.
+//!
+//! Nothing here performs I/O. Only [`bank::BiquadBank::process`] runs on the
+//! audio thread, and it never allocates, locks or blocks.
+
+pub mod bank;
+pub mod biquad;
+pub mod denormals;
+pub mod graphic;
+mod linalg;
+pub mod parametric;
+pub mod response;
+
+pub use bank::{Bank, BankData};
+pub use biquad::{BiquadSpec, Coefficients, FilterKind, db_to_linear};
+pub use graphic::{GraphicDesigner, GraphicSettings};
+pub use parametric::{ParametricBand, ParametricSettings};
+
+/// Applies a linear gain to a stage list at no runtime cost: it is folded
+/// into the first stage, or becomes a single gain stage if there is none.
+pub fn fold_gain(mut stages: Vec<Coefficients>, linear: f64) -> Vec<Coefficients> {
+    if linear != 1.0 {
+        match stages.first_mut() {
+            Some(first) => *first = first.scaled(linear),
+            None => stages.push(Coefficients::gain(linear)),
+        }
+    }
+    stages
+}
