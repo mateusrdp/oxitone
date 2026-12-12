@@ -1,5 +1,6 @@
 [package]
 name = "oxitone-core"
+description = "Plugin model, chain and state hand-over for OxiTone"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,6 +8,8 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+oxitone-dsp.workspace = true
+rtrb.workspace = true
 
 [lints]
 workspace = true
