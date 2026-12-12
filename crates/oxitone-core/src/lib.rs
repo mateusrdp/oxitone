@@ -3,6 +3,7 @@
 //! hand-over, and profile persistence. Contains no PipeWire or UI code.
 
 pub mod apo;
+pub mod controller;
 pub mod groups;
 pub mod handover;
 pub mod layout;
@@ -14,6 +15,7 @@ pub mod profile;
 pub mod saver;
 pub mod store;
 
+pub use controller::ChainController;
 pub use groups::{ChannelGroups, Grouping, Role};
 pub use handover::{StateReceiver, StateSender, handover};
 pub use layout::{ChannelLayout, ChannelPosition};
