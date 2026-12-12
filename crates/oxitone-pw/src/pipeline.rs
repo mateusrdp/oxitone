@@ -224,12 +224,17 @@ impl OutputPipeline {
             return;
         };
         let desired = desired_links(graph, sink_id, filter_id, target.id, layout.channels());
+        // Take the default, which makes WirePlumber move streams to the
+        // sink, only once the whole path to the device is linked; otherwise
+        // turning the pipeline on plays into a sink with no path for a moment.
+        let path_ready = !desired.is_empty()
+            && desired
+                .iter()
+                .all(|&(output, input)| graph.link_between(output, input).is_some());
         self.apply_links(desired);
 
         if let Some(metadata) = metadata {
-            if graph.node(sink_id).is_some()
-                && defaults.configured_sink.as_deref() != Some(OUTPUT_SINK_NAME)
-            {
+            if path_ready && defaults.configured_sink.as_deref() != Some(OUTPUT_SINK_NAME) {
                 set_default_sink(metadata, OUTPUT_SINK_NAME);
             }
         }
