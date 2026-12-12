@@ -7,8 +7,8 @@
 # A ruleset protects the default branch, and applies even before the branch
 # exists:
 #   - no deletion, no force-push, linear history
-#   - the given CI check must pass for updates; creating the branch (the
-#     first push) is exempt
+#   - optionally, a CI check must pass for updates; creating the branch
+#     (the first push) is exempt
 #   - repository admins may bypass it
 # There are no required reviews (a solo maintainer cannot approve their own
 # PRs), no sign-off/DCO and no changelog checks.
@@ -26,20 +26,20 @@ Required:
 Options:
   -t, --topics LIST           comma-separated topics, e.g. rust,audio,linux
   -o, --owner OWNER           user or organisation (default: the gh user)
-  -c, --ci-check NAME         status check required on the default branch
-                              (default: check; pass "" to require none)
+  -c, --ci-check NAME         status check (CI job name) required on the
+                              default branch (default: none)
   -h, --help                  show this help
 
 Example:
   ./create-github-repo.sh -n oxitone \
     -d "Performance-focused equalizer for PipeWire, written in Rust" \
-    -t rust,pipewire,equalizer,audio,linux,slint
+    -t rust,pipewire,equalizer,audio,linux,slint -c check
 EOF
 }
 
 die() { echo "error: $*" >&2; exit 1; }
 
-NAME="" DESCRIPTION="" TOPICS="" OWNER="" CI_CHECK="check"
+NAME="" DESCRIPTION="" TOPICS="" OWNER="" CI_CHECK=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -n|--name) NAME="${2-}"; shift 2 ;;
