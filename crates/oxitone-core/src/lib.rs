@@ -2,6 +2,7 @@
 //! model and registry, the processor interface and chain, lock-free state
 //! hand-over, and profile persistence. Contains no PipeWire or UI code.
 
+pub mod apo;
 pub mod groups;
 pub mod handover;
 pub mod layout;
