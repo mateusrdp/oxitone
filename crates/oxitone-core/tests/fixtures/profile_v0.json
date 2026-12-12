@@ -1,0 +1,15 @@
+{
+  "plugins": {
+    "graphic_eq": {
+      "gains_db": [0, 0, 0, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "preamp_db": -3,
+      "range_db": 12
+    },
+    "parametric_eq": {
+      "bands": [
+        { "kind": "high_pass", "freq": 30, "gain_db": 0, "q": 0.707, "enabled": true, "solo": false }
+      ],
+      "preamp_db": 0
+    }
+  }
+}
