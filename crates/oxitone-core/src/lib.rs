@@ -1,11 +1,19 @@
-//! Host-independent core of OxiTone: channel layouts, the processor
-//! interface and chain, and lock-free state hand-over. Contains no PipeWire
-//! or UI code.
+//! Host-independent core of OxiTone: channel layouts and groups, the plugin
+//! model and registry, the processor interface and chain, lock-free state
+//! hand-over, and profile persistence. Contains no PipeWire or UI code.
 
+pub mod groups;
 pub mod handover;
 pub mod layout;
+pub mod plugin;
+pub mod plugins;
 pub mod processor;
 
+pub use groups::{ChannelGroups, Grouping, Role};
 pub use handover::{StateReceiver, StateSender, handover};
 pub use layout::{ChannelLayout, ChannelPosition};
+pub use plugin::{
+    Biquad, BiquadPlugin, ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings,
+    Registry, SettingsError,
+};
 pub use processor::{BankProcessor, Chain, Processor};
