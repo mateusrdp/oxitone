@@ -39,8 +39,14 @@ At 32 channels, f64 costs about 15% against f32. At stereo it is faster, because
 | Operation | Time |
 |---|---:|
 | Graphic EQ solve plus coefficients (32 bands, all non-zero) | ≈ 80 µs |
+| Build a chain with a profile (designers, coefficients, banks), 2–8 ch | 0.2–0.6 ms |
+| Apply a profile, linked (one group per plugin) | 50–70 µs |
+| Apply a profile, 2 ch individual | 135 µs |
+| Apply a profile, 6–8 ch individual | 390–420 µs |
 
-The first version took 400 µs. Two changes brought it down: precomputing `sin²(πf/fs)` per fit frequency, and taking one logarithm per point over the product of the band magnitudes instead of one per band.
+The profile figures come from `cargo test --release -p oxitone-core --test chain -- --ignored --nocapture`. Each figure switches between two profiles in which every group has different graphic EQ settings, so every group is solved. The cost scales with the number of distinct groups, not channels, and stays on the PipeWire thread (decisions D30). Audio-thread cost is unchanged from the tables above: groups only change which coefficients each lane carries.
+
+The first version of the graphic EQ solve took 400 µs. Two changes brought it down: precomputing `sin²(πf/fs)` per fit frequency, and taking one logarithm per point over the product of the band magnitudes instead of one per band.
 
 ## Allocation
 
