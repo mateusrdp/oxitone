@@ -7,7 +7,9 @@ pub mod handover;
 pub mod layout;
 pub mod plugin;
 pub mod plugins;
+pub mod presets;
 pub mod processor;
+pub mod profile;
 
 pub use groups::{ChannelGroups, Grouping, Role};
 pub use handover::{StateReceiver, StateSender, handover};
@@ -17,3 +19,4 @@ pub use plugin::{
     Registry, SettingsError,
 };
 pub use processor::{BankProcessor, Chain, Processor};
+pub use profile::{PROFILE_VERSION, PluginSection, Profile, ProfileError};
