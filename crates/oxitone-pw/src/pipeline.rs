@@ -346,14 +346,10 @@ impl OutputPipeline {
             return;
         }
         let (chain, bank_senders) = build_chain(rate, slot.filter.layout());
-        match slot.chain_sender.send(chain) {
-            Ok(()) => {
-                log::info!("chain prepared for {rate} Hz");
-                slot.chain_rate = rate;
-                slot._bank_senders = bank_senders;
-            }
-            Err(_) => log::warn!("chain update queue full; retrying on next change"),
-        }
+        slot.chain_sender.send(chain);
+        log::info!("chain prepared for {rate} Hz");
+        slot.chain_rate = rate;
+        slot._bank_senders = bank_senders;
     }
 
     fn apply_links(&mut self, desired: Vec<(u32, u32)>) {
@@ -442,8 +438,9 @@ fn desired_links(
 /// arrive in M3.
 fn build_chain(rate: u32, layout: &ChannelLayout) -> (Box<Chain>, Vec<StateSender<BankData>>) {
     let rate = f64::from(rate);
-    let (graphic, graphic_tx) = BankProcessor::new(layout.channels(), rate);
-    let (parametric, parametric_tx) = BankProcessor::new(layout.channels(), rate);
+    let flat = || Box::new(BankData::passthrough(layout.channels()));
+    let (graphic, graphic_tx) = BankProcessor::new(flat(), rate);
+    let (parametric, parametric_tx) = BankProcessor::new(flat(), rate);
     let processors: Vec<Box<dyn Processor>> = vec![Box::new(graphic), Box::new(parametric)];
     let chain = Chain::new(rate, MAX_FRAMES, layout.clone(), processors);
     (Box::new(chain), vec![graphic_tx, parametric_tx])
