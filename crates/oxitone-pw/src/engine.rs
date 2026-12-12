@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use pipewire::core::{CoreRc, PW_ID_CORE};
@@ -13,7 +14,7 @@ use pipewire::spa::utils::result::AsyncSeq;
 use pipewire::types::ObjectType;
 use pipewire::{channel, context::ContextRc, main_loop::MainLoopRc};
 
-use oxitone_core::ChannelLayout;
+use oxitone_core::{ChainController, ChannelLayout, Profile, Registry};
 
 use crate::Error;
 use crate::graph::{Graph, LinkInfo, NodeInfo, PortDirection, PortInfo};
@@ -22,6 +23,8 @@ use crate::pipeline::{Defaults, OutputPipeline, parse_default_name};
 /// Requests from the application to the PipeWire thread.
 #[derive(Debug)]
 pub enum Command {
+    /// Apply a profile to the output pipeline.
+    SetProfile(Box<Profile>),
     /// Remove every OxiTone object, restore the default device and stop.
     Shutdown,
 }
@@ -45,6 +48,14 @@ pub struct EngineHandle {
 }
 
 impl EngineHandle {
+    /// Applies a profile to the output pipeline. Changed plugins crossfade
+    /// to their new settings.
+    pub fn set_profile(&self, profile: Profile) -> Result<(), Error> {
+        self.commands
+            .send(Command::SetProfile(Box::new(profile)))
+            .map_err(|_| Error::Stopped)
+    }
+
     /// Tears the graph down cleanly and waits for the thread to finish.
     pub fn shutdown(self) -> Result<(), Error> {
         // A send error means the thread already ended; join reports why.
@@ -53,12 +64,18 @@ impl EngineHandle {
     }
 }
 
-/// Starts the PipeWire thread.
-pub fn spawn(events: impl Fn(Event) + Send + 'static) -> EngineHandle {
+/// Starts the PipeWire thread, running the registry's plugins with
+/// `profile` on the output pipeline.
+pub fn spawn(
+    registry: Arc<Registry>,
+    profile: Profile,
+    events: impl Fn(Event) + Send + 'static,
+) -> EngineHandle {
     let (commands, receiver) = channel::channel();
+    let controller = ChainController::new(registry, profile);
     let thread = std::thread::Builder::new()
         .name("oxitone-pw".into())
-        .spawn(move || run(receiver, Rc::new(events)))
+        .spawn(move || run(receiver, controller, Rc::new(events)))
         .expect("spawning the PipeWire thread");
     EngineHandle { commands, thread }
 }
@@ -122,7 +139,11 @@ enum Shutdown {
     SinkRemoved,
 }
 
-fn run(receiver: channel::Receiver<Command>, events: Rc<dyn Fn(Event)>) -> Result<(), Error> {
+fn run(
+    receiver: channel::Receiver<Command>,
+    controller: ChainController,
+    events: Rc<dyn Fn(Event)>,
+) -> Result<(), Error> {
     pipewire::init();
     let mainloop = MainLoopRc::new(None)?;
     let context = ContextRc::new(&mainloop, None)?;
@@ -141,6 +162,7 @@ fn run(receiver: channel::Receiver<Command>, events: Rc<dyn Fn(Event)>) -> Resul
             core.clone(),
             scheduler.clone(),
             events.clone(),
+            controller,
         )),
         scheduler: scheduler.clone(),
         ready: Cell::new(false),
@@ -225,6 +247,11 @@ fn run(receiver: channel::Receiver<Command>, events: Rc<dyn Fn(Event)>) -> Resul
     let _commands = {
         let (engine, quit_loop) = (engine.clone(), mainloop.clone());
         receiver.attach(mainloop.loop_(), move |command| match command {
+            Command::SetProfile(profile) => {
+                if engine.shutdown.get().is_none() {
+                    engine.pipeline.borrow_mut().set_profile(*profile);
+                }
+            }
             Command::Shutdown => {
                 log::info!("shutting down");
                 engine

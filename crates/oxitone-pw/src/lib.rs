@@ -21,4 +21,6 @@ pub enum Error {
     InvalidName,
     #[error("the PipeWire thread panicked")]
     ThreadPanicked,
+    #[error("the PipeWire thread has stopped")]
+    Stopped,
 }
