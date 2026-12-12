@@ -1,5 +1,6 @@
 [package]
 name = "oxitone-app"
+description = "OxiTone: a performance-focused equalizer for PipeWire"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +12,10 @@ name = "oxitone"
 path = "src/main.rs"
 
 [dependencies]
+oxitone-pw.workspace = true
+log.workspace = true
+env_logger.workspace = true
+libc = "0.2"
 
 [lints]
 workspace = true
