@@ -19,3 +19,24 @@ libc = "0.2"
 
 [lints]
 workspace = true
+
+# Debian package, built by `cargo deb -p oxitone-app` (see .github/workflows/release.yml).
+# The desktop entry and icon are added once there is a UI to open (M4/M5).
+[package.metadata.deb]
+name = "oxitone"
+maintainer = "mateusrdp <mateusrdp@users.noreply.github.com>"
+copyright = "OxiTone contributors"
+license-file = ["../../LICENSE", "0"]
+section = "sound"
+priority = "optional"
+# $auto adds the shared libraries the binary links against (libpipewire);
+# running it also needs a PipeWire daemon with a session manager.
+depends = "$auto, pipewire, wireplumber"
+extended-description = """\
+OxiTone is a performance-focused equalizer for PipeWire: a 32-band graphic \
+EQ and an unlimited parametric EQ for any channel layout, with zero added \
+latency."""
+assets = [
+    ["target/release/oxitone", "usr/bin/", "755"],
+    ["../../README.md", "usr/share/doc/oxitone/README.md", "644"],
+]
