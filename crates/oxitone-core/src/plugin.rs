@@ -132,6 +132,22 @@ pub trait Plugin: Send + Sync {
         layout: &ChannelLayout,
         initial: ChannelSettings<'_>,
     ) -> (Box<dyn Processor>, Box<dyn PluginControl>);
+
+    /// The plugin's analytic frequency response at `sample_rate`, for
+    /// drawing curves; `None` if it has none (for example a dynamics
+    /// processor).
+    fn response(&self, sample_rate: f64) -> Option<Box<dyn ResponseModel>> {
+        let _ = sample_rate;
+        None
+    }
+}
+
+/// Analytic frequency response of a plugin at one sample rate. Built once
+/// per rate, so expensive set-up stays out of the per-edit path.
+pub trait ResponseModel {
+    /// Biquad stages whose cascade has the plugin's response for `settings`
+    /// (including any preamp).
+    fn stages(&self, settings: &dyn PluginSettings) -> Vec<Coefficients>;
 }
 
 /// Control side of one plugin instance in a running chain.
@@ -234,6 +250,25 @@ impl<P: BiquadPlugin> Plugin for Biquad<P> {
             sender,
         };
         (Box::new(processor), Box::new(control))
+    }
+
+    fn response(&self, sample_rate: f64) -> Option<Box<dyn ResponseModel>> {
+        Some(Box::new(BiquadResponse::<P> {
+            designer: P::designer(sample_rate),
+        }))
+    }
+}
+
+struct BiquadResponse<P: BiquadPlugin> {
+    designer: P::Designer,
+}
+
+impl<P: BiquadPlugin> ResponseModel for BiquadResponse<P> {
+    fn stages(&self, settings: &dyn PluginSettings) -> Vec<Coefficients> {
+        match settings.as_any().downcast_ref::<P::Settings>() {
+            Some(s) => P::stages(&self.designer, s),
+            None => Vec::new(),
+        }
     }
 }
 
@@ -355,6 +390,19 @@ mod tests {
             .decode_settings(2, serde_json::json!({}))
             .unwrap_err();
         assert!(matches!(err, SettingsError::Newer { found: 2, .. }));
+    }
+
+    #[test]
+    fn response_matches_the_processed_stages() {
+        let registry = Registry::builtin();
+        let plugin = registry.get("graphic_eq").unwrap();
+        let mut settings = GraphicSettings::default();
+        settings.gains_db[18] = 6.0;
+        let model = plugin.response(48_000.0).unwrap();
+        let stages = model.stages(&settings);
+        let db = oxitone_dsp::response::cascade_db(&stages, 1000.0, 48_000.0);
+        assert!((db - 6.0).abs() < 0.05);
+        assert!(model.stages(&ParametricSettings::default()).is_empty());
     }
 
     #[test]

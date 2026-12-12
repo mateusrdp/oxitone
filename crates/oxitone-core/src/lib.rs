@@ -21,9 +21,9 @@ pub use handover::{StateReceiver, StateSender, handover};
 pub use layout::{ChannelLayout, ChannelPosition};
 pub use plugin::{
     Biquad, BiquadPlugin, ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings,
-    Registry, SettingsError,
+    Registry, ResponseModel, SettingsError,
 };
 pub use processor::{BankProcessor, Chain, Processor};
 pub use profile::{PROFILE_VERSION, PluginSection, Profile, ProfileError};
 pub use saver::{Debounce, Saver};
-pub use store::{AppState, PipelineKind, PipelineState, ProfileStore, StoreError};
+pub use store::{AppState, PipelineKind, PipelineState, ProfileStore, StoreError, WindowState};

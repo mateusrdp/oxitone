@@ -287,7 +287,8 @@ fn state_round_trips_and_keeps_unknown_fields() {
 
     std::fs::write(
         store.state_path(),
-        r#"{ "version": 1, "window": { "width": 900 },
+        r#"{ "version": 1, "theme": { "accent": 900 },
+             "window": { "width": 900, "height": 600 },
              "output": { "active_profile": "Music", "device": "alsa_output.usb", "zoom": 2 } }"#,
     )
     .unwrap();
@@ -295,11 +296,14 @@ fn state_round_trips_and_keeps_unknown_fields() {
     assert_eq!(state.output.active_profile, "Music");
     assert_eq!(state.output.device.as_deref(), Some("alsa_output.usb"));
     assert_eq!(state.input.active_profile, "Flat");
+    let window = state.window.unwrap();
+    assert_eq!((window.width, window.height, window.maximized), (900.0, 600.0, false));
     state.pipeline_mut(PipelineKind::Input).enabled = true;
     store.save_state(&state).unwrap();
 
     let raw: Value = serde_json::from_slice(&std::fs::read(store.state_path()).unwrap()).unwrap();
-    assert_eq!(raw["window"]["width"], 900);
+    assert_eq!(raw["theme"]["accent"], 900);
+    assert_eq!(raw["window"]["width"], 900.0);
     assert_eq!(raw["output"]["zoom"], 2);
     assert_eq!(store.load_state().unwrap(), state);
 }

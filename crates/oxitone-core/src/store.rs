@@ -116,8 +116,20 @@ pub struct AppState {
     pub output: PipelineState,
     #[serde(default = "input_default")]
     pub input: PipelineState,
+    /// Main window geometry; `None` until the window was first closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowState>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// Main window geometry in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowState {
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub maximized: bool,
 }
 
 /// Processing the microphone is opt-in.
@@ -134,6 +146,7 @@ impl Default for AppState {
             version: STATE_VERSION,
             output: PipelineState::default(),
             input: input_default(),
+            window: None,
             extra: Map::new(),
         }
     }
