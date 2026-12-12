@@ -297,7 +297,10 @@ fn state_round_trips_and_keeps_unknown_fields() {
     assert_eq!(state.output.device.as_deref(), Some("alsa_output.usb"));
     assert_eq!(state.input.active_profile, "Flat");
     let window = state.window.unwrap();
-    assert_eq!((window.width, window.height, window.maximized), (900.0, 600.0, false));
+    assert_eq!(
+        (window.width, window.height, window.maximized),
+        (900.0, 600.0, false)
+    );
     state.pipeline_mut(PipelineKind::Input).enabled = true;
     store.save_state(&state).unwrap();
 

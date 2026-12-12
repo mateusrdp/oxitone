@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use oxitone_core::{PipelineKind, Profile, ProfileStore, Registry};
-use oxitone_pw::Event;
+use oxitone_pw::{Event, OutputConfig};
 use signals::{Signal, Signals};
 
 fn main() -> ExitCode {
@@ -37,22 +37,24 @@ fn main() -> ExitCode {
         }
     }
 
-    let engine = oxitone_pw::spawn(
-        registry.clone(),
-        active_output_profile(&store, &registry),
-        |event| match event {
-            Event::OutputDevice {
-                description,
-                layout,
-                ..
-            } => log::info!(
-                "playing to {description} ({} channels: {})",
-                layout.channels(),
-                layout.to_property()
-            ),
-            Event::Stopped => log::info!("PipeWire thread stopped"),
-        },
-    );
+    let output = OutputConfig {
+        profile: active_output_profile(&store, &registry),
+        device: None,
+        enabled: true,
+    };
+    let engine = oxitone_pw::spawn(registry.clone(), output, |event| match event {
+        Event::OutputDevice {
+            description,
+            layout,
+            ..
+        } => log::info!(
+            "playing to {description} ({} channels: {})",
+            layout.channels(),
+            layout.to_property()
+        ),
+        Event::Stopped => log::info!("PipeWire thread stopped"),
+        Event::Devices(_) | Event::SampleRate(_) => {}
+    });
 
     loop {
         match signals.wait() {

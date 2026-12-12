@@ -19,7 +19,7 @@ use pipewire::node::Node;
 use pipewire::properties::properties;
 use pipewire::proxy::{ProxyListener, ProxyT};
 
-use crate::engine::{Event, Scheduler};
+use crate::engine::{Device, Event, Scheduler};
 use crate::filter::{DspFilter, FilterConfig};
 use crate::graph::{Graph, NodeInfo, PortDirection, match_ports};
 
@@ -118,6 +118,13 @@ pub struct OutputPipeline {
     controller: ChainController,
     /// Name of the device the chain plays to.
     target: Option<String>,
+    /// Device chosen in the app; `None` follows the system default.
+    pinned: Option<String>,
+    /// Whether the pipeline is on. While off, OxiTone's nodes are removed
+    /// and the system default goes back to the target device.
+    enabled: bool,
+    /// Device list last reported to the application.
+    devices: Vec<Device>,
     sink: Option<VirtualSink>,
     chain: Option<ChainSlot>,
     /// Node id of a filter that was destroyed but whose removal the
@@ -132,6 +139,8 @@ impl OutputPipeline {
         scheduler: Rc<Scheduler>,
         events: Rc<dyn Fn(Event)>,
         controller: ChainController,
+        pinned: Option<String>,
+        enabled: bool,
     ) -> Self {
         OutputPipeline {
             core,
@@ -139,6 +148,9 @@ impl OutputPipeline {
             events,
             controller,
             target: None,
+            pinned,
+            enabled,
+            devices: Vec::new(),
             sink: None,
             chain: None,
             removed_filter: None,
@@ -150,6 +162,18 @@ impl OutputPipeline {
     /// New coefficients reach the audio thread lock-free and crossfade in.
     pub fn set_profile(&mut self, profile: Profile) {
         self.controller.set_profile(profile);
+    }
+
+    /// Plays to `device`, or follows the system default with `None`. Takes
+    /// effect at the next reconciliation.
+    pub fn set_device(&mut self, device: Option<String>) {
+        self.pinned = device;
+    }
+
+    /// Turns the pipeline on or off. Takes effect at the next
+    /// reconciliation.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
     }
 
     pub fn reconcile(&mut self, graph: &Graph, defaults: &Defaults, metadata: Option<&Metadata>) {
@@ -164,7 +188,13 @@ impl OutputPipeline {
         {
             self.removed_filter = None;
         }
-        let Some(target) = self.select_target(graph, defaults) else {
+        self.report_devices(graph);
+        let target = self.select_target(graph, defaults);
+        if !self.enabled {
+            self.retire_all(graph, defaults, metadata);
+            return;
+        }
+        let Some(target) = target else {
             self.drop_links();
             return;
         };
@@ -199,10 +229,34 @@ impl OutputPipeline {
         }
     }
 
-    /// Follows the system default sink; while OxiTone's own sink is the
+    /// Sends the selectable devices to the application when they change.
+    fn report_devices(&mut self, graph: &Graph) {
+        let mut devices: Vec<Device> = graph
+            .device_sinks()
+            .map(|n| Device {
+                name: n.name.clone(),
+                description: n.description.clone(),
+            })
+            .collect();
+        devices.sort_by(|a, b| a.description.cmp(&b.description));
+        if devices != self.devices {
+            (self.events)(Event::Devices(devices.clone()));
+            self.devices = devices;
+        }
+    }
+
+    /// Plays to the device pinned in the app while it exists. Otherwise
+    /// follows the system default sink; while OxiTone's own sink is the
     /// default (the normal state), keeps the last real device, falling back
     /// to the highest-priority device if that disappears.
     fn select_target<'g>(&mut self, graph: &'g Graph, defaults: &Defaults) -> Option<&'g NodeInfo> {
+        let is_device = |n: &&NodeInfo| n.is_sink() && !n.is_own();
+        if let Some(pinned) = self.pinned.clone() {
+            if let Some(node) = graph.node_by_name(&pinned).filter(is_device) {
+                self.set_target(graph, pinned);
+                return Some(node);
+            }
+        }
         if let Some(name) = &defaults.sink {
             if graph
                 .node_by_name(name)
@@ -234,6 +288,22 @@ impl OutputPipeline {
                 layout: graph.sink_layout(node.id),
             });
             self.target = Some(name);
+        }
+    }
+
+    /// While the pipeline is off: hands the system default to the target, so
+    /// streams move to it, then removes OxiTone's nodes one confirmed step at
+    /// a time (unlink, filter, sink), as when the layout changes.
+    fn retire_all(&mut self, graph: &Graph, defaults: &Defaults, metadata: Option<&Metadata>) {
+        if let (Some(metadata), Some(target)) = (metadata, &self.target) {
+            if defaults.configured_sink.as_deref() == Some(OUTPUT_SINK_NAME) {
+                set_default_sink(metadata, target);
+            }
+        }
+        if self.chain.is_some() || !self.links.is_empty() {
+            self.retire_chain(graph);
+        } else if self.removed_filter.is_none() {
+            self.sink = None;
         }
     }
 
@@ -363,6 +433,7 @@ impl OutputPipeline {
         slot.chain_sender.send(chain);
         log::info!("chain prepared for {rate} Hz");
         slot.chain_rate = rate;
+        (self.events)(Event::SampleRate(rate));
     }
 
     fn apply_links(&mut self, desired: Vec<(u32, u32)>) {
