@@ -1,20 +1,28 @@
 #!/usr/bin/env bash
 # Creates a public GitHub repository (or updates an existing one with
-# --existing) with a small, safe set of settings for a two-branch workflow:
+# --existing) with a small, safe set of settings for this workflow:
 #
-#   work branch (default: develop)   day-to-day commits and PRs; the default
-#                                    branch, so PRs target it
-#   release branch (default: main)   releases only; moves by fast-forwarding
-#                                    to tested work-branch commits:
-#                                    git push origin develop:main
+#   feature branches  branched from the work branch, merged back into it by
+#                     PR (squash or rebase)
+#   work branch       default: develop; the default branch, so PRs target it
+#   release branch    default: main; changes only through a PR from the work
+#                     branch, merged with a merge commit, and is where
+#                     releases are built
+#   release tags      v*, created by the release workflow
 #
-# Rulesets name the branches explicitly, so they apply before the branches
-# exist and the script can be re-run safely (rulesets are updated by name):
-#   both branches   no deletion, no force-push; with -c, the CI check must
-#                   have passed (creating the branch is exempt)
-#   work branch     linear history; repository admins may bypass the rules
-#   release branch  no bypass for anyone, so only commits that passed CI on
-#                   the work branch can reach it
+# Rulesets name their branches explicitly, so they apply before the branches
+# exist, and the script can be re-run safely (rulesets are updated by name):
+#   work branch     no deletion, no force-push, linear history (so no merge
+#                   commits); admins may bypass
+#   release branch  no deletion, no force-push, PRs only, merge commits only
+#                   (squash or rebase would rewrite the work branch's
+#                   commits, so later release PRs would replay them); no
+#                   bypass for anyone
+#   release tags    cannot be deleted or moved; admins may bypass
+#   with -c         the CI check must pass on both branches (creating a
+#                   branch is exempt)
+# GitHub Pages is enabled for deployment from workflows, and its environment
+# accepts deployments from the release branch only.
 # There are no required reviews (a solo maintainer cannot approve their own
 # PRs), no sign-off/DCO and no changelog checks.
 
@@ -90,7 +98,7 @@ edit_args=(
     --enable-projects=false
     --enable-squash-merge
     --enable-rebase-merge
-    --enable-merge-commit=false
+    --enable-merge-commit
     --delete-branch-on-merge
     --allow-update-branch
 )
@@ -119,47 +127,66 @@ gh api -X PUT "repos/$FULL/actions/permissions/workflow" --silent \
     -f default_workflow_permissions=read \
     -F can_approve_pull_request_reviews=false
 
-# Prints a ruleset for one branch. $2: "admin" lets admins bypass it;
-# $3: "linear" requires linear history.
-ruleset_json() {
-    local branch="$1" bypass="$2" linear="$3" rules bypass_actors="[]"
-    rules='{ "type": "deletion" }, { "type": "non_fast_forward" }'
-    [[ "$linear" == linear ]] && rules+=', { "type": "required_linear_history" }'
-    if [[ -n "$CI_CHECK" ]]; then
-        rules+=", { \"type\": \"required_status_checks\", \"parameters\": {
-            \"strict_required_status_checks_policy\": false,
-            \"do_not_enforce_on_create\": true,
-            \"required_status_checks\": [{ \"context\": \"$CI_CHECK\" }] } }"
-    fi
-    if [[ "$bypass" == admin ]]; then
-        bypass_actors='[{ "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always" }]'
-    fi
-    cat <<JSON
+# Rule fragments (JSON) for the rulesets below.
+ci_rule=""
+if [[ -n "$CI_CHECK" ]]; then
+    ci_rule=", { \"type\": \"required_status_checks\", \"parameters\": {
+        \"strict_required_status_checks_policy\": false,
+        \"do_not_enforce_on_create\": true,
+        \"required_status_checks\": [{ \"context\": \"$CI_CHECK\" }] } }"
+fi
+merge_prs_only='{ "type": "pull_request", "parameters": {
+    "required_approving_review_count": 0,
+    "dismiss_stale_reviews_on_push": false,
+    "require_code_owner_review": false,
+    "require_last_push_approval": false,
+    "required_review_thread_resolution": false,
+    "allowed_merge_methods": ["merge"] } }'
+admin_bypass='[{ "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always" }]'
+
+# Creates the named ruleset, or updates it if it exists.
+# Arguments: name, target (branch|tag), ref pattern, bypass actors, rules.
+apply_ruleset() {
+    local name="$1" target="$2" ref="$3" bypass="$4" rules="$5" id
+    id="$(gh api "repos/$FULL/rulesets" --jq ".[] | select(.name == \"$name\") | .id")"
+    local method=POST path="repos/$FULL/rulesets"
+    [[ -n "$id" ]] && method=PUT path="repos/$FULL/rulesets/$id"
+    gh api -X "$method" "$path" --silent --input - <<JSON
 {
-  "name": "Protect $branch",
-  "target": "branch",
+  "name": "$name",
+  "target": "$target",
   "enforcement": "active",
-  "bypass_actors": $bypass_actors,
-  "conditions": { "ref_name": { "include": ["refs/heads/$branch"], "exclude": [] } },
+  "bypass_actors": $bypass,
+  "conditions": { "ref_name": { "include": ["$ref"], "exclude": [] } },
   "rules": [ $rules ]
 }
 JSON
 }
 
-# Creates the ruleset "Protect <branch>", or updates it if it exists.
-apply_ruleset() {
-    local branch="$1" id
-    id="$(gh api "repos/$FULL/rulesets" --jq ".[] | select(.name == \"Protect $branch\") | .id")"
-    if [[ -n "$id" ]]; then
-        ruleset_json "$@" | gh api -X PUT "repos/$FULL/rulesets/$id" --silent --input -
-    else
-        ruleset_json "$@" | gh api -X POST "repos/$FULL/rulesets" --silent --input -
-    fi
-}
+echo "Protecting $WORK, $RELEASE and release tags..."
+apply_ruleset "Protect $WORK" branch "refs/heads/$WORK" "$admin_bypass" \
+    "{ \"type\": \"deletion\" }, { \"type\": \"non_fast_forward\" },
+     { \"type\": \"required_linear_history\" }$ci_rule"
+apply_ruleset "Protect $RELEASE" branch "refs/heads/$RELEASE" "[]" \
+    "{ \"type\": \"deletion\" }, { \"type\": \"non_fast_forward\" }, $merge_prs_only$ci_rule"
+apply_ruleset "Protect release tags" tag "refs/tags/v*" "$admin_bypass" \
+    '{ "type": "deletion" }, { "type": "update" }'
 
-echo "Protecting $WORK and $RELEASE..."
-apply_ruleset "$WORK" admin linear
-apply_ruleset "$RELEASE" none any
+echo "Enabling GitHub Pages (deployed by workflows from $RELEASE)..."
+if gh api "repos/$FULL/pages" --silent >/dev/null 2>&1; then
+    gh api -X PUT "repos/$FULL/pages" --silent -f build_type=workflow
+else
+    gh api -X POST "repos/$FULL/pages" --silent -f build_type=workflow
+fi
+gh api -X PUT "repos/$FULL/environments/github-pages" --silent --input - <<'JSON'
+{ "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true } }
+JSON
+policies="$(gh api "repos/$FULL/environments/github-pages/deployment-branch-policies" \
+    --jq '.branch_policies[].name')"
+if ! grep -qx "$RELEASE" <<< "$policies"; then
+    gh api -X POST "repos/$FULL/environments/github-pages/deployment-branch-policies" \
+        --silent -f name="$RELEASE" -f type=branch
+fi
 
 if gh api "repos/$FULL/branches/$WORK" --silent >/dev/null 2>&1; then
     gh repo edit "$FULL" --default-branch "$WORK"
@@ -171,5 +198,5 @@ fi
 echo
 echo "Done: https://github.com/$FULL"
 echo "$default_note"
-echo "Release by fast-forwarding: git push origin $WORK:$RELEASE"
+echo "Release by merging a PR from $WORK into $RELEASE (merge commit), then run the release workflow on $RELEASE."
 echo "Give the Claude GitHub app access to $FULL, then add it to your repositories in Claude."
