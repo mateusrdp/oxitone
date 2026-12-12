@@ -48,6 +48,23 @@ export component CurveView inherits Rectangle {
         Curves.resized(self.width / 1phx, self.height / 1phx);
     }
 
+    // The grid never changes with parameters, so it is drawn by Slint
+    // rather than into every curve image.
+    for freq in [20, 30, 40, 50, 60, 70, 80, 90, 100, 200, 300, 400, 500, 600, 700, 800, 900,
+        1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000, 20000]: Rectangle {
+        x: Curves.x-for(freq, root.width);
+        width: 1px;
+        height: root.height;
+        background: #ffffff12;
+    }
+
+    for db in [-18, -12, -6, 0, 6, 12, 18]: Rectangle {
+        y: Curves.y-for(db, root.height);
+        width: root.width;
+        height: 1px;
+        background: db == 0 ? #ffffff2e : #ffffff12;
+    }
+
     Image {
         width: parent.width;
         height: parent.height;
