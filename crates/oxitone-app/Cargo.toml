@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 oxitone-pw.workspace = true
+oxitone-core.workspace = true
+directories = "6"
 log.workspace = true
 env_logger.workspace = true
 libc = "0.2"
