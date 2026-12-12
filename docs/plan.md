@@ -9,7 +9,8 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M1 | done |
 | M2 | done (hardware listening test of the crossfade and automatic rate switching still open) |
 | M3 | done (verified with null sinks; hardware listening test still open) |
-| M4–M7 | not started |
+| M4 | done (verified under Xvfb with null sinks; checking on a real desktop, with the file dialogs and HiDPI, still open) |
+| M5–M7 | not started |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -54,6 +55,17 @@ Met by:
 - Editable parametric curve: drag (frequency/gain), wheel (Q), double-click (add), context menu (type/delete), keyboard nudging.
 
 Acceptance: no frames rendered while hidden or idle (checked with a render counter); curve redraw measured under 1 ms at 1080p width.
+
+Met by:
+- Frame log (`RUST_LOG=oxitone::render=debug`): 0 frames during 5 s idle, and 0 while the window was unmapped and device events arrived (`docs/performance.md`).
+- `curve_redraw`: 0.74 ms after a parametric edit and 0.84 ms after a graphic edit at 1920 × 400 px. tiny-skia beat a Slint `Path` from the edit to finished pixels, 1.50 ms against 2.41 ms (D39).
+- End to end under Xvfb against null sinks:
+  - Profile switching, creation and grouping by role on a 7.1 sink, with only the edited group saved.
+  - Adding bands by double-click, dragging, Q by wheel, keyboard nudging, and type changes through the context menu.
+  - Device selection, without OxiTone's own nodes on offer.
+  - Window geometry restored on the next start.
+- Live audio: a +12 dB band at 1 kHz set from the curve measured +12.00 dB. Bypass gave 0 dB, the pipeline switch off gave 0 dB (audio straight to the device), and back on gave +12 dB, with the stream playing throughout.
+- SIGTERM removes every node and hands the default back.
 
 ## M5: tray, single instance, hidden start, autostart (M)
 - Slint `SystemTrayIcon` (fall back to `ksni` only if it proves insufficient on KDE or GNOME): show/hide, per-pipeline toggle, per-pipeline profile submenu, quit; left click toggles the window.
