@@ -86,6 +86,45 @@ component EditableCurve inherits CurveView {
         border-width: index == ParametricEqUi.selected ? 2px : 0px;
     }
 
+    // Below the touch area, so a right-click selects the band under the
+    // pointer before the touch area opens the menu for it.
+    menu := ContextMenuArea {
+        Menu {
+            Menu {
+                title: "Type";
+                for kind[k] in ParametricEqUi.kinds: MenuItem {
+                    title: kind;
+                    activated => {
+                        ParametricEqUi.set-kind(ParametricEqUi.selected, k);
+                    }
+                }
+            }
+            MenuItem {
+                title: "Enabled";
+                checkable: true;
+                checked: ParametricEqUi.selected >= 0 && ParametricEqUi.bands[ParametricEqUi.selected].enabled;
+                activated => {
+                    ParametricEqUi.set-enabled(ParametricEqUi.selected, !ParametricEqUi.bands[ParametricEqUi.selected].enabled);
+                }
+            }
+            MenuItem {
+                title: "Solo";
+                checkable: true;
+                checked: ParametricEqUi.selected >= 0 && ParametricEqUi.bands[ParametricEqUi.selected].solo;
+                activated => {
+                    ParametricEqUi.set-solo(ParametricEqUi.selected, !ParametricEqUi.bands[ParametricEqUi.selected].solo);
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Delete";
+                activated => {
+                    ParametricEqUi.remove-band(ParametricEqUi.selected);
+                }
+            }
+        }
+    }
+
     keys := FocusScope {
         key-pressed(event) => {
             let i = ParametricEqUi.selected;
@@ -165,42 +204,7 @@ component EditableCurve inherits CurveView {
         }
     }
 
-    menu := ContextMenuArea {
-        Menu {
-            Menu {
-                title: "Type";
-                for kind[k] in ParametricEqUi.kinds: MenuItem {
-                    title: kind;
-                    activated => {
-                        ParametricEqUi.set-kind(ParametricEqUi.selected, k);
-                    }
-                }
-            }
-            MenuItem {
-                title: "Enabled";
-                checkable: true;
-                checked: ParametricEqUi.selected >= 0 && ParametricEqUi.bands[ParametricEqUi.selected].enabled;
-                activated => {
-                    ParametricEqUi.set-enabled(ParametricEqUi.selected, !ParametricEqUi.bands[ParametricEqUi.selected].enabled);
-                }
-            }
-            MenuItem {
-                title: "Solo";
-                checkable: true;
-                checked: ParametricEqUi.selected >= 0 && ParametricEqUi.bands[ParametricEqUi.selected].solo;
-                activated => {
-                    ParametricEqUi.set-solo(ParametricEqUi.selected, !ParametricEqUi.bands[ParametricEqUi.selected].solo);
-                }
-            }
-            MenuSeparator { }
-            MenuItem {
-                title: "Delete";
-                activated => {
-                    ParametricEqUi.remove-band(ParametricEqUi.selected);
-                }
-            }
-        }
-    }
+
 }
 
 component HeaderText inherits Text {
