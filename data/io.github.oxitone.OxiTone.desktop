@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OxiTone
+GenericName=Equalizer
+Comment=Equalizer for PipeWire
+Exec=oxitone
+Icon=io.github.oxitone.OxiTone
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=equalizer;eq;pipewire;audio;sound;
+StartupNotify=false
