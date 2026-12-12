@@ -562,6 +562,9 @@ version = "0.1.0"
 dependencies = [
  "oxitone-dsp",
  "rtrb",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

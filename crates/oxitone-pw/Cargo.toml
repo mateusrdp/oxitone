@@ -16,7 +16,7 @@ libspa-sys.workspace = true
 pipewire-sys.workspace = true
 log.workspace = true
 thiserror.workspace = true
-serde_json = "1"
+serde_json.workspace = true
 libc = "0.2"
 
 [lints]
