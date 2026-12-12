@@ -1,0 +1,58 @@
+# OxiTone plan
+
+Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused work.
+
+## M1: workspace and DSP core (M)
+Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
+
+Acceptance criteria
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` pass in CI (`debian:sid` container, rustup stable).
+- RBJ biquad designs for bell, low/high shelf, low/high pass, notch, band pass and all pass match closed-form reference magnitudes to within 1e-9 dB at the defining points (centre gain, shelf mid-point, −3 dB corner).
+- The multichannel cascade processes any channel count, with SIMD across channels and runtime CPU-feature dispatch. It never allocates in `process` (checked by a counting allocator test).
+- The graphic EQ's corrected response matches slider positions to within 0.5 dB at every ISO centre for random settings in ±12 dB.
+- Parameter changes crossfade without discontinuities (test: maximum sample-to-sample step during a gain jump stays bounded).
+- Criterion benchmarks and a per-quantum timing test for 2/6/8/32 channels × (32 graphic + 32 parametric) bands, with results recorded in `docs/performance.md`.
+
+## M2: PipeWire output passthrough (M)
+`oxitone-core` (processor trait, lock-free state hand-over) and `oxitone-pw`.
+
+Acceptance criteria
+- On start, "OxiTone Output" (a `support.null-audio-sink` adapter) appears with the default device's channel count and positions.
+- One `pw_filter` node with N input and N output DSP ports runs the (flat) DSP chain in an RT-process callback.
+- Links: sink monitor → filter → target device, matched by `audio.channel`. OxiTone's own nodes are never chosen as targets.
+- When the default device changes, links follow; when its layout changes, ports are reconfigured and the virtual sink is recreated only if positions differ.
+- On quit, every node and link is removed and the previous default sink is restored.
+- Verified with `pw-dump`, `pw-link -l` and playback; multichannel verified with a null sink using `audio.position=[FL FR FC LFE RL RR SL SR]`.
+
+## M3: both EQ plugins in the chain, with profiles (L)
+- `Plugin` trait and registry, chain (Graphic → Parametric), per-plugin bypass.
+- Channel groups (linked / front, centre, LFE, surrounds, rears / individual), each owning its own settings.
+- Profiles: versioned JSON per pipeline, per-plugin sections keyed by stable id, atomic writes, event-driven debounced save, built-ins (Flat, Music, Movie, Game, Voice).
+- Equalizer APO / AutoEQ import and export (edge cases cross-checked against EasyEffects `src/equalizer_apo.cpp`).
+
+Acceptance: profile round-trip tests; unknown plugin sections are kept; migration hook exercised by a v0 fixture; APO import fixtures parsed correctly; switching profiles in a running pipeline is click-free.
+
+## M4: Slint UI with curves (L)
+- Main window: pipeline tabs, plugin list with bypass toggles, group selector.
+- Graphic EQ sliders and preamp; parametric band table.
+- Response curves rendered with tiny-skia into a `SharedPixelBuffer` (compare against a Slint `Path` by measurement), redrawn only on parameter change or resize. Combined chain curve.
+- Editable parametric curve: drag (frequency/gain), wheel (Q), double-click (add), context menu (type/delete), keyboard nudging.
+
+Acceptance: no frames rendered while hidden or idle (checked with a render counter); curve redraw measured under 1 ms at 1080p width.
+
+## M5: tray, single instance, hidden start, autostart (M)
+- Slint `SystemTrayIcon` (fall back to `ksni` only if it proves insufficient on KDE or GNOME): show/hide, per-pipeline toggle, per-pipeline profile submenu, quit; left click toggles the window.
+- Closing or minimising hides the window completely; processing continues.
+- Single instance through D-Bus activation (`zbus`); `--hidden`; XDG autostart toggle.
+
+Acceptance: a second launch raises the existing window and exits; with the window hidden, the process uses no CPU apart from audio processing.
+
+## M6: input pipeline (M)
+Capture device → chain → "OxiTone Input" virtual source, with its own device selector, chain, profile and on/off toggle.
+
+Acceptance: recording from "OxiTone Input" captures processed audio; feedback loops are impossible by construction.
+
+## M7: polish and packaging (M)
+`.deb` via cargo-deb, desktop file and icon, README with screenshots, finished architecture and decision documents.
+
+Acceptance: the `.deb` installs on a clean Debian sid system and the app appears in launchers.
