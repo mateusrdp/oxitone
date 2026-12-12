@@ -6,7 +6,7 @@ members = ["crates/oxitone-dsp", "crates/oxitone-core", "crates/oxitone-pw", "cr
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/oxitone/oxitone"
+repository = "https://github.com/mateusrdp/oxitone"
 rust-version = "1.85"
 
 [workspace.dependencies]

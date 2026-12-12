@@ -89,6 +89,6 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Alternatives:** the `signal-hook` or `ctrlc` crates; PipeWire's signal sources on the PipeWire thread.
 - **Reason:** no async handlers and no polling, plus one small dependency (`libc`, already present transitively). With PipeWire's signal sources, other threads could still receive the signal.
 
-## D19: placeholder repository URL and application id
-- **Decision:** `Cargo.toml` uses `https://github.com/oxitone/oxitone`, and the desktop entry uses the id `io.github.oxitone.OxiTone`.
-- **Reason:** the real repository location was not specified. Both are trivial to change before the first push.
+## D19: application id
+- **Decision:** the desktop entry uses the id `io.github.oxitone.OxiTone`. The repository is `github.com/mateusrdp/oxitone`.
+- **Open:** whether to change the id to match the repository owner (`io.github.mateusrdp.OxiTone`). This is cheap now and harder after packaging (M7).
