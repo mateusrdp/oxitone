@@ -10,6 +10,7 @@ use std::rc::Weak;
 
 use oxitone_core::PluginSettings;
 
+use super::history::Control;
 use super::{App, MainWindow, Target};
 
 /// Binding between a plugin's settings and its Slint view.
@@ -73,13 +74,38 @@ impl Editor {
     /// Changes the settings in place. Nothing happens if `f` leaves them
     /// unchanged.
     pub fn edit<S: PluginSettings>(&self, f: impl FnOnce(&mut S)) {
+        self.apply(None, f);
+    }
+
+    /// Like [`Editor::edit`], for a continuous adjustment of `control`:
+    /// consecutive adjustments of one control are undone as one step.
+    pub fn adjust<S: PluginSettings>(&self, control: Control, f: impl FnOnce(&mut S)) {
+        self.apply(Some(control), f);
+    }
+
+    /// Makes the next adjustment start a new undo step, e.g. when a drag
+    /// begins.
+    pub fn checkpoint(&self) {
+        if let Some(app) = self.app.upgrade() {
+            app.checkpoint();
+        }
+    }
+
+    fn apply<S: PluginSettings>(&self, control: Option<Control>, f: impl FnOnce(&mut S)) {
         if let Some(app) = self.app.upgrade() {
             let mut f = Some(f);
-            app.edit_plugin(self.plugin, self.target.as_ref(), &mut |settings| {
-                if let (Some(s), Some(f)) = (settings.as_any_mut().downcast_mut::<S>(), f.take()) {
-                    f(s);
-                }
-            });
+            app.edit_plugin(
+                self.plugin,
+                self.target.as_ref(),
+                control,
+                &mut |settings| {
+                    if let (Some(s), Some(f)) =
+                        (settings.as_any_mut().downcast_mut::<S>(), f.take())
+                    {
+                        f(s);
+                    }
+                },
+            );
         }
     }
 

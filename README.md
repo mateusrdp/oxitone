@@ -25,8 +25,9 @@ Done:
 - A Slint UI:
   - Output and Input tabs, each with its own on/off switch, device selector (follow the system default or a fixed device) and profile management (create, rename, duplicate, delete);
   - the plugin list with bypass switches and a channel-group selector that follows the device's layout;
-  - graphic EQ sliders, and a parametric band table with Equalizer APO import and export. Gain and Q each have a knob next to their field: drag up or scroll up to raise the value, and pinch in to raise Q (out to lower it);
-  - response curves for each plugin and for the whole chain. The parametric curve is editable: drag a point for frequency and gain, scroll for Q, double-click to add a band, right-click for type and delete, and use the arrow keys (Shift for fine steps) and Page Up/Down to nudge the selected band.
+  - graphic EQ sliders, and a parametric band table with Equalizer APO import and export. Gain and Q each have a knob next to their field: drag up or scroll up to raise the value, and pinch in to raise Q (out to lower it). Pinching on the curve also changes Q;
+  - response curves for each plugin and for the whole chain. The parametric curve is editable: drag a point for frequency and gain, scroll or pinch for Q, double-click to add a band, right-click for type and delete, and use the arrow keys (Shift for fine steps) and Page Up/Down to nudge the selected band. The keys work wherever you last used the view, apart from inside a text field;
+  - undo and redo of every profile change (EQ edits, bypass, channel grouping) per pipeline, with the toolbar buttons, Ctrl+Z, and Ctrl+Shift+Z or Ctrl+Y. A drag, scroll or pinch undoes as one step.
 - The UI renders only when something it shows changes, and a curve redraw takes under 1 ms at 1920 px.
 - A tray icon: a left click shows or hides the window, and its menu turns each pipeline on or off, picks each pipeline's profile and quits. Closing the window hides it and audio keeps being processed; a hidden window renders nothing.
 - One instance per session: launching OxiTone again shows the running one's window.
