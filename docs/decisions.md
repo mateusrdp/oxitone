@@ -101,7 +101,7 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Alternatives:** squash or rebase merges into `main`; fast-forwarding `main` with a direct push; an admin bypass on `main`.
 - **Reason:** squash and rebase merges create new commits, so `main` would no longer share history with `develop`, and later release PRs would replay old changes. Merge commits keep `develop` an ancestor of `main`, and the linear-history rule keeps merge commits out of `develop`. Claude works through the repository owner's account, so an admin bypass on `main` would also let its pushes skip the protection.
 
-## D21: releases and the apt repository
+## D21: releases and the apt repository *(what is built and published: superseded by D62)*
 - **Decision:** a manually started `Release` workflow, on `main` only. The version comes from the git tags (`packaging/next-version.sh`: patch, minor, major or a custom version). The workflow then:
   1. builds the `.deb` with cargo-deb in a `debian:sid` container;
   2. creates the tag and a GitHub release with the package;
@@ -273,7 +273,7 @@ Each entry records the decision, the alternatives considered and the reason.
   - D-Bus activation needs a service file and a decided app id (D19). The method can move to `org.freedesktop.Application` when that is settled.
 - **Measured:** a second launch shows the window and exits in 9 ms.
 
-## D48: autostart entry and settings popup
+## D48: autostart entry and settings popup *(`Exec` from an AppImage: D60)*
 - **Decision:**
   - A Settings button in the header opens a popup with "Start at login" and Quit. Without a tray, the popup also says how to get the window back.
   - The switch writes or removes `$XDG_CONFIG_HOME/autostart/io.github.oxitone.OxiTone.desktop`. Writing is atomic (`write_atomic`: temporary file, fsync, rename), and removal is a single `unlink`.
@@ -325,3 +325,52 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Alternatives:** a `CurveSet` per pipeline; storing the tab in `state.json`.
 - **Reason:** the per-pipeline model makes it impossible for one pipeline's events, rate or selection to change what the other shows. Re-evaluating all curves costs about what one redraw costs (under 1 ms at 1920 px, M4), so a second set of buffers would only add memory and a second resize path. Pinning matters because the file dialogs are asynchronous.
 
+
+## D56: run-time libraries are package dependencies
+- **Decision:**
+  - The `.deb` adds to `$auto` (which covers the linked libpipewire and fontconfig) the libraries the windowing stack opens with `dlopen`: `libx11-6`, `libx11-xcb1`, `libxcursor1`, `libxi6`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libwayland-client0`, `libwayland-cursor0`, `libwayland-egl1`, `libegl1` and `libgl1`. They are `Depends`.
+  - The `.rpm` requires the same libraries by soname (`libX11.so.6()(64bit)` and so on), the form rpm's own automatic dependencies take, so any distribution's package that provides them satisfies it.
+  - `xdg-desktop-portal` is recommended (the file dialogs use it), and `gnome-shell-extension-appindicator` is suggested.
+- **How they were found:** `LD_DEBUG=files` names the object that asked for each library. Under Xvfb the binary itself opened libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11 (which brings libxkbcommon) and libGL. Under a headless Weston it opened libwayland-client, libwayland-egl and libEGL; winit opens libwayland-cursor and libxkbcommon once a pointer and keyboard exist, which a headless compositor has neither of. Everything else that loaded came from these or from libpipewire's own plugins.
+- **Alternatives:** `Recommends` for the display libraries, because a session uses either X11 or Wayland; recommending the AppIndicator extension; leaving them out, as before, because every desktop already has them.
+- **Reason:** without one of these libraries the window cannot open, and the package manager can only guarantee what is declared. The X11 and Wayland libraries are small, every desktop installs them, and XWayland sessions use both. The AppIndicator extension depends on gnome-shell, so recommending it would pull GNOME onto KDE and other desktops whose panels already host the tray; on GNOME it is what makes the tray visible, which a suggestion and the README explain. The portal is the normal file dialog path, but OxiTone works without it, so a recommendation fits.
+- **Verified:** on a clean `debian:sid`, `apt install ./oxitone_*.deb` pulled everything, `check-installed.sh` found each soname with `ldconfig -p`, and the installed app ran and processed audio (M7 in the plan). In CI, `dnf install ./oxitone-*.rpm` on a clean `fedora:latest` did the same for the sonames.
+
+## D57: AppStream metainfo, hicolor icons and screenshots
+- **Decision:** `data/io.github.oxitone.OxiTone.metainfo.xml` describes the app for software centres, with three screenshots from `docs/screenshots/` linked through `raw.githubusercontent.com` on `main`. PNG icons at 16–512 px are committed under `data/icons/hicolor/`, rendered from the SVG by `packaging/render-icons.sh`, and installed next to the scalable icon. The metainfo's `<releases>` entry is written during the build by `set-version.sh`, as `Cargo.toml`'s version is, with `type="development"` for pre-releases.
+- **Alternatives:** rendering the icons during each package build; keeping a release history in the metainfo by hand.
+- **Reason:** committed icons make the three builds identical and need no SVG renderer in three containers; the script makes them reproducible. The version lives in the tags (D21), so the release entry has to be stamped at build time like everything else that carries the version. Screenshot URLs on `main` change only with releases. `appstreamcli validate` accepts the file (pedantic notes only for the uppercase id and the empty releases on the branches), and CI validates it with the desktop entry.
+- **App id:** the metainfo uses `io.github.oxitone.OxiTone`, as the M7 brief named the file. D19 is still open, and changing the id is now costlier: software centres and AppImage tools key on it.
+
+## D58: the RPM is built with cargo-generate-rpm in fedora:latest
+- **Decision:** `packaging/build-rpm.sh` builds the release binary and packages it with cargo-generate-rpm, from `[package.metadata.generate-rpm]` in `crates/oxitone-app/Cargo.toml`: the same files as the `.deb` plus the licence under `/usr/share/licenses`. Pre-release versions become `X.Y.Z~pre`, which rpm sorts before `X.Y.Z`. It runs in a `fedora:latest` container and produces an unsigned package; the Release workflow signs it.
+- **Alternatives:** a spec file built with rpmbuild.
+- **Reason:** cargo-generate-rpm reads its files from the crate's metadata next to cargo-deb's, needs no spec file, `%install` section or rpmbuild tree, and takes its automatic library requirements the way rpm does. A spec file would duplicate the build (`cargo build` inside `%build`) and the file list. Signing is separate so the build job holds no secret.
+
+## D59: a dnf repository next to the apt repository, signed with the same key
+- **Decision:**
+  - The Pages site keeps the apt repository at its root, so existing sources keep working, and adds a dnf repository under `/rpm`: the packages (signed with `rpmsign --addsign`), `createrepo_c` metadata with an armored detached signature `repodata/repomd.xml.asc`, the public key `RPM-GPG-KEY-oxitone`, and `oxitone.repo` with `gpgcheck=1` and `repo_gpgcheck=1`. `packaging/build-site.sh` builds both from one directory of packages.
+  - Like the apt repository it is rebuilt on every final release from the assets of every final release; re-signing a package replaces its signature, so the result does not depend on how often it ran. Pre-releases are left out.
+  - Both repositories are signed with one Ed25519 key (the user's decision). The secret keeps its name, `APT_SIGNING_KEY`.
+- **Alternatives:** a second key for rpm; renaming the secret to something neutral; signing only the metadata, or only the packages.
+- **Reason:** one key means one secret to create, store offline and rotate, and both repositories are equally trusted anyway since they come from the same workflow. Keeping the secret's name spares a user who already created it a second step, at the cost of a name that now undersells it; the docs say it signs both. `gpgcheck` protects a package downloaded on its own and `repo_gpgcheck` protects the metadata (which a replayed old `repomd.xml` could otherwise downgrade), so both are on.
+- **Verified:** `rpm --checksig` accepted the Ed25519 signature against the exported key. Ubuntu's dnf 4 built its cache from a site served over HTTP with the right key and refused it ("repomd.xml GPG signature verification error") with a wrong one. In CI on `fedora:latest`, dnf5 refused the repository with a wrong key ("Signing key not found") and installed from it with the right one, importing the key once for the metadata and once for the package. On `debian:sid`, apt refused the wrong key and installed with the right one, over HTTP in this session and from `file://` in CI.
+
+## D60: the AppImage: appimagetool, AlmaLinux 9, nothing bundled
+- **Decision:**
+  - `packaging/build-appimage.sh` assembles an AppDir by hand (binary, desktop entry, metainfo, icons, `AppRun` as a symlink to the binary) and packs it with appimagetool, with update information `gh-releases-zsync|mateusrdp|oxitone|latest|OxiTone-*-x86_64.AppImage.zsync` and the `.zsync` file it generates.
+  - It is built in `almalinux:9`, so it needs **glibc 2.34** or newer, and it needs a system **PipeWire 1.0** or newer. That covers RHEL/AlmaLinux/Rocky 9.4+, Ubuntu 24.04+, Debian 13+ and Fedora 40+; Ubuntu 22.04 and Debian 12 have glibc that would do but ship PipeWire 0.3.
+  - **Nothing is bundled but the binary.** libpipewire and libspa must match the system's daemon and SPA plugins; GL/EGL, libdrm and the X11, XCB and Wayland client libraries must match the system's drivers and display server; fontconfig, FreeType and libc are on the AppImage exclude list. What is left, xkbcommon and the X cursor and input extensions, is on every desktop and opened by soname like the rest, so bundling it would add size and a second copy for no gain.
+  - "Start at login" writes the AppImage's own path. The runtime runs the binary from a temporary mount (`APPDIR`) and names the file in `APPIMAGE`, so the autostart entry uses `APPIMAGE`, but only while the executable is inside `APPDIR`: AppImages export both variables to everything they start, and an installed OxiTone launched from an AppImage terminal must not write that terminal's path. The executable path is used nowhere else.
+- **Alternatives:** linuxdeploy; an Ubuntu 22.04 or Debian 12 base; bundling xkbcommon and the X extensions; no update information.
+- **Reason:** linuxdeploy's strength is collecting and patching bundled libraries, and with nothing to bundle a plain AppDir and appimagetool are simpler. AlmaLinux 9 is the oldest base whose own packages provide PipeWire 1.0 headers (`pipewire-devel` in CRB), which the code is written against (D2); an older glibc would not widen the audience, because PipeWire 1.0 is required at run time anyway. Update information costs one argument and lets AppImageUpdate and AppImageLauncher update in place with zsync deltas, and `latest` points only at final releases, so pre-releases are never offered as updates.
+- **Verified:** CI builds the AppImage in `almalinux:9` and runs it on `debian:sid`, `fedora:latest` and `almalinux:9`; the build checks the glibc the binary needs. An AppImage built in this session (on Ubuntu 24.04, so needing glibc 2.39) started from a clean `debian:sid` with only PipeWire, fontconfig and the display libraries installed, processed audio (+12.00 dB on output and input), registered its tray icon, and its "Start at login" entry read `Exec=/opt/OxiTone-0.1.0-x86_64.AppImage --hidden`. Its runtime warned that the metainfo should be named `.appdata.xml`; the `.metainfo.xml` name is the current AppStream one and is kept.
+
+## D61: CI builds and install-tests the packages on PRs that touch packaging
+- **Decision:** a `Packages` workflow builds the `.deb`, `.rpm` and AppImage in their release containers, installs each package file on a clean system, builds both repositories with a throwaway key, installs from them (and checks that a wrong key is refused) on `debian:sid` and `fedora:latest`, and runs the AppImage on Debian sid, Fedora and AlmaLinux 9. It runs on pull requests that change `packaging/`, `data/`, the manifests, the app's build script or the two workflows, and by hand. The Release workflow calls the same workflow, so a release is published only after the same tests pass. It is not a required check, and the `check` job is unchanged.
+- **Alternatives:** building packages on every PR as part of `check`; building them only in the Release workflow.
+- **Reason:** packaging breaks through packaging files, dependencies and the container images, and finding that during a release from `main` (which nobody may push to) is the most expensive time. Three release builds take far longer than `check`, so running them on every PR would slow every change for a few. Calling one workflow from both places means what the PR tested is what the release builds.
+
+## D62: the Release workflow publishes three formats and two repositories *(supersedes D21's steps 1 and 3)*
+- **Decision:** after working out the version (unchanged), the Release workflow calls the Packages workflow (D61) with it, signs the `.rpm`, and creates the release with the `.deb`, the `.rpm`, the AppImage and its `.zsync`. For final releases it then downloads the `.deb` and `.rpm` assets of every final release and deploys one Pages site with both repositories (D59). Pre-releases get the release assets only.
+- **Reason:** as in D21, the releases are the only state: the site can always be rebuilt from them, and `main` is never written by automation.
