@@ -23,10 +23,13 @@ use pipewire::metadata::Metadata;
 use pipewire::node::Node;
 use pipewire::properties::properties;
 use pipewire::proxy::{ProxyListener, ProxyT};
+use pipewire::spa::param::ParamType;
+use pipewire::spa::pod::Pod;
 
 use crate::engine::{Device, Event, Scheduler};
 use crate::filter::{DspFilter, FilterConfig};
 use crate::graph::{Graph, NodeInfo, PortDirection, match_ports};
+use crate::volume::{MIN_GAIN, props_pod};
 
 /// Rate assumed until the process callback has reported the real one.
 const INITIAL_RATE: u32 = 48_000;
@@ -48,6 +51,10 @@ pub struct Spec {
     /// Metadata key of the configured default device, which OxiTone takes
     /// while the pipeline is on.
     configured_default_key: &'static str,
+    /// Whether the chain cancels the device's own volume. The virtual
+    /// node's volume then is the only one that counts, so a given volume
+    /// sounds as it does with no pipeline.
+    cancels_device_volume: bool,
 }
 
 pub const OUTPUT: Spec = Spec {
@@ -59,6 +66,7 @@ pub const OUTPUT: Spec = Spec {
     filter_description: "OxiTone Output Chain",
     default_key: "default.audio.sink",
     configured_default_key: "default.configured.audio.sink",
+    cancels_device_volume: true,
 };
 
 pub const INPUT: Spec = Spec {
@@ -70,6 +78,7 @@ pub const INPUT: Spec = Spec {
     filter_description: "OxiTone Input Chain",
     default_key: "default.audio.source",
     configured_default_key: "default.configured.audio.source",
+    cancels_device_volume: false,
 };
 
 impl Spec {
@@ -141,8 +150,8 @@ pub fn parse_default_name(value: Option<&str>) -> Option<String> {
 /// with "unknown resource" errors and, racing with link teardown,
 /// intermittent heap corruption in the daemon.
 struct Owned<P> {
-    // Kept alive for the listener, which is attached to it.
-    _proxy: P,
+    // Also kept alive for the listener, which is attached to it.
+    proxy: P,
     global_id: Rc<Cell<Option<u32>>>,
     dead: Rc<Cell<bool>>,
     _listener: ProxyListener,
@@ -174,7 +183,7 @@ impl<P: ProxyT> Owned<P> {
                 .register()
         };
         Owned {
-            _proxy: proxy,
+            proxy,
             global_id,
             dead,
             _listener: listener,
@@ -329,8 +338,24 @@ impl Pipeline {
                 .all(|&(output, input)| graph.link_between(output, input).is_some());
         self.apply_links(desired);
 
+        let device_gain = graph.volume(target.id);
+        if self.spec.cancels_device_volume {
+            let gain = device_gain.unwrap_or(1.0).max(MIN_GAIN);
+            self.controller.set_output_gain(gain.recip());
+        }
+        // Without the device's volume the cancelling would be off by that
+        // volume once it arrives, which is audible as a jump.
+        let volume_known = !self.spec.cancels_device_volume || device_gain.is_some();
         if let Some(metadata) = metadata {
-            if path_ready && defaults.configured.as_deref() != Some(self.spec.node_name) {
+            if path_ready
+                && volume_known
+                && defaults.configured.as_deref() != Some(self.spec.node_name)
+            {
+                if let Some(gain) = device_gain.filter(|_| self.spec.cancels_device_volume) {
+                    // The volume carries over, so the level does not jump
+                    // when the pipeline takes over.
+                    self.set_virtual_volume(gain, layout.channels());
+                }
                 self.set_default(metadata, self.spec.node_name);
             }
         }
@@ -638,6 +663,20 @@ impl Pipeline {
 
     fn drop_links(&mut self) {
         self.links.clear();
+    }
+
+    /// Sets the virtual node's volume, as `pactl set-sink-volume` would.
+    fn set_virtual_volume(&self, gain: f32, channels: usize) {
+        let Some(virtual_node) = &self.virtual_node else {
+            return;
+        };
+        let Some(bytes) = props_pod(gain, channels) else {
+            log::warn!("cannot build the volume parameter");
+            return;
+        };
+        if let Some(pod) = Pod::from_bytes(&bytes) {
+            virtual_node.node.proxy.set_param(ParamType::Props, 0, pod);
+        }
     }
 
     fn set_default(&self, metadata: &Metadata, name: &str) {

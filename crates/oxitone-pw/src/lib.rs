@@ -6,6 +6,7 @@ pub mod engine;
 pub mod filter;
 pub mod graph;
 pub mod pipeline;
+mod volume;
 
 pub use engine::{Command, Device, EngineConfig, EngineHandle, Event, PipelineConfig, spawn};
 

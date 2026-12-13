@@ -2,13 +2,16 @@
 //! typed command/event channels to the rest of the application.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use pipewire::core::{CoreRc, PW_ID_CORE};
 use pipewire::metadata::{Metadata, MetadataListener};
+use pipewire::node::{Node, NodeListener};
 use pipewire::registry::{GlobalObject, RegistryRc};
+use pipewire::spa::param::ParamType;
 use pipewire::spa::utils::dict::DictRef;
 use pipewire::spa::utils::result::AsyncSeq;
 use pipewire::types::ObjectType;
@@ -19,6 +22,7 @@ use oxitone_core::{ChainController, ChannelLayout, PipelineKind, Profile, Regist
 use crate::Error;
 use crate::graph::{Graph, LinkInfo, NodeInfo, PortDirection, PortInfo};
 use crate::pipeline::{Defaults, Pipeline, Spec};
+use crate::volume;
 
 /// Requests from the application to the PipeWire thread.
 #[derive(Debug)]
@@ -206,6 +210,12 @@ struct Engine {
     graph: RefCell<Graph>,
     defaults: RefCell<Defaults>,
     metadata: RefCell<Option<DefaultMetadata>>,
+    /// Sinks whose volume is followed, by node id.
+    sink_watchers: RefCell<HashMap<u32, SinkWatcher>>,
+    /// Syncs sent after subscribing to a sink's volume: when one returns,
+    /// the sink has reported all it will, and a sink that reported none is
+    /// taken as unity.
+    sink_syncs: RefCell<Vec<(AsyncSeq, u32)>>,
     pipelines: RefCell<Pipelines>,
     scheduler: Rc<Scheduler>,
     /// Set once the initial registry contents and default-device metadata
@@ -215,6 +225,13 @@ struct Engine {
     /// the initial properties have arrived.
     metadata_sync: Cell<Option<AsyncSeq>>,
     shutdown: Cell<Option<(Shutdown, AsyncSeq)>>,
+}
+
+/// A bound sink and the listener that reports its volume. The listener is
+/// declared first so it is dropped before the proxy it is attached to.
+struct SinkWatcher {
+    _listener: NodeListener,
+    _proxy: Node,
 }
 
 /// Teardown runs in stages, each confirmed by a server roundtrip and each
@@ -257,6 +274,8 @@ fn run(
         graph: RefCell::default(),
         defaults: RefCell::default(),
         metadata: RefCell::new(None),
+        sink_watchers: RefCell::default(),
+        sink_syncs: RefCell::default(),
         pipelines: RefCell::new(Pipelines {
             output: new_pipeline(PipelineKind::Output, config.output),
             input: new_pipeline(PipelineKind::Input, config.input),
@@ -300,6 +319,17 @@ fn run(
                     Some(_) => return,
                     None => {}
                 }
+                let watched = {
+                    let mut syncs = engine.sink_syncs.borrow_mut();
+                    let at = syncs.iter().position(|(s, _)| *s == seq);
+                    at.map(|i| syncs.swap_remove(i).1)
+                };
+                if let Some(node) = watched {
+                    if engine.graph.borrow_mut().settle_volume(node) {
+                        engine.scheduler.request();
+                    }
+                    return;
+                }
                 if engine.metadata_sync.get() == Some(seq) {
                     engine.metadata_sync.set(None);
                     engine.ready.set(true);
@@ -340,6 +370,7 @@ fn run(
                 }
             })
             .global_remove(move |id| {
+                engine_remove.sink_watchers.borrow_mut().remove(&id);
                 if engine_remove.graph.borrow_mut().remove(id) {
                     engine_remove.scheduler.request();
                 }
@@ -426,20 +457,28 @@ impl Engine {
         let id = global.id;
         let mut graph = self.graph.borrow_mut();
         match global.type_ {
-            ObjectType::Node => graph.insert_node(NodeInfo {
-                id,
-                name: props.get("node.name").unwrap_or_default().to_owned(),
-                description: props
-                    .get("node.description")
-                    .or_else(|| props.get("node.nick"))
-                    .unwrap_or_default()
-                    .to_owned(),
-                media_class: props.get("media.class").unwrap_or_default().to_owned(),
-                priority: props
-                    .get("priority.session")
-                    .and_then(|p| p.parse().ok())
-                    .unwrap_or(0),
-            }),
+            ObjectType::Node => {
+                let node = NodeInfo {
+                    id,
+                    name: props.get("node.name").unwrap_or_default().to_owned(),
+                    description: props
+                        .get("node.description")
+                        .or_else(|| props.get("node.nick"))
+                        .unwrap_or_default()
+                        .to_owned(),
+                    media_class: props.get("media.class").unwrap_or_default().to_owned(),
+                    priority: props
+                        .get("priority.session")
+                        .and_then(|p| p.parse().ok())
+                        .unwrap_or(0),
+                };
+                let watch = node.is_device_for(PipelineKind::Output);
+                graph.insert_node(node);
+                if watch {
+                    drop(graph);
+                    self.watch_sink(registry, global);
+                }
+            }
             ObjectType::Port => {
                 let (Some(node), Some(direction)) = (
                     props.get("node.id").and_then(|n| n.parse().ok()),
@@ -483,6 +522,46 @@ impl Engine {
             _ => return,
         }
         self.scheduler.request();
+    }
+
+    /// Follows a sink's volume: the output pipeline cancels it, so that
+    /// OxiTone's own volume is the only one that counts while it is on.
+    fn watch_sink(self: &Rc<Self>, registry: &RegistryRc, global: &GlobalObject<&DictRef>) {
+        let id = global.id;
+        let proxy: Node = match registry.bind(global) {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!("cannot follow the volume of node {id}: {e}");
+                return;
+            }
+        };
+        let engine = Rc::downgrade(self);
+        let listener = proxy
+            .add_listener_local()
+            .param(move |_, _, _, _, param| {
+                let (Some(engine), Some(gain)) = (
+                    engine.upgrade(),
+                    param.and_then(|p| volume::gain_of(p.as_bytes())),
+                ) else {
+                    return;
+                };
+                if engine.graph.borrow_mut().set_volume(id, gain) {
+                    engine.scheduler.request();
+                }
+            })
+            .register();
+        proxy.subscribe_params(&[ParamType::Props]);
+        match self.scheduler.core.sync(0) {
+            Ok(seq) => self.sink_syncs.borrow_mut().push((seq, id)),
+            Err(e) => log::warn!("core sync failed: {e}"),
+        }
+        self.sink_watchers.borrow_mut().insert(
+            id,
+            SinkWatcher {
+                _listener: listener,
+                _proxy: proxy,
+            },
+        );
     }
 
     fn bind_default_metadata(
