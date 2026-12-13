@@ -12,7 +12,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M4 | done (verified under Xvfb with null sinks; checking on a real desktop, with the file dialogs and HiDPI, still open) |
 | M5 | done (verified under Xvfb with a test StatusNotifierWatcher; minimising stays a normal minimise (D46), and checking on KDE and GNOME is still open) |
 | M6 | done (verified under Xvfb with null sinks and remapped test sources; a real microphone is still to be tried) |
-| M7 | not started |
+| M7 | in progress |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -104,7 +104,18 @@ Met by (under Xvfb with PipeWire 1.0.5 and WirePlumber 0.4.17; the capture devic
 - **Quit** from the tray, and SIGTERM, removed all four nodes and handed both defaults back; with the input off, quitting left the user's default source alone.
 - **Idle:** see `docs/performance.md`.
 
-## M7: polish and packaging (M)
-`.deb` via cargo-deb, desktop file and icon, README with screenshots, finished architecture and decision documents.
+## M7: polish and packaging (L)
+Three package formats from one Release workflow, two signed repositories on one GitHub Pages site, and the documents brought up to date for the finished app.
 
-Acceptance: the `.deb` installs on a clean Debian sid system and the app appears in launchers.
+- **Debian package** (cargo-deb): every library the binary opens at run time is in `Depends` (found with `LD_DEBUG=libs` under Xvfb), an AppStream metainfo file with screenshots, and hicolor icons next to the scalable one.
+- **RPM package** for current Fedora, with the same files and `Requires` for PipeWire, WirePlumber and the runtime libraries.
+- **dnf repository** under `/rpm` on the Pages site, next to the apt repository: signed packages, `createrepo_c` metadata with a detached signature on `repomd.xml`, the public key and an `oxitone.repo` file with `gpgcheck=1` and `repo_gpgcheck=1`. Like the apt repository, it is rebuilt from every final release on each release, and both repositories are signed with one key.
+- **AppImage** (x86_64) built on an old base for broad glibc compatibility, bundling nothing that must match the system (PipeWire, GL, X11/Wayland, the AppImage exclude list), with GitHub update information and a `.zsync` file. "Start at login" writes the AppImage's path, not the temporary mount.
+- **Release workflow** builds all three formats and attaches them to the release; final releases also deploy the site with both repositories. CI builds and install-tests the packages on PRs that touch packaging.
+- **Docs:** README with apt, dnf and AppImage instructions, screenshots of both tabs in light and dark, and build dependencies for Debian and Fedora; `docs/releasing.md` with the one-time setup; a final pass over architecture and decisions.
+
+Acceptance criteria
+- `apt install ./oxitone_*.deb` succeeds on a clean `debian:sid`, and the desktop entry, icons (scalable and hicolor PNGs) and metainfo land where launchers and software centres look. `appstreamcli validate` and `desktop-file-validate` pass.
+- On a clean `fedora:latest`, adding `oxitone.repo` and running `dnf install oxitone` from a locally served copy of the site succeeds with package and repository signature checks on, and fails with a wrong key. The same holds for apt on `debian:sid`.
+- The AppImage starts, processes audio (+12 dB measured on a +12 dB profile) and shows its tray icon on Debian sid, Fedora and the oldest distribution claimed, under Xvfb with the test session. Its autostart entry runs the AppImage file.
+- The Release workflow passes actionlint, and every packaging script runs in the container it runs in on GitHub.
