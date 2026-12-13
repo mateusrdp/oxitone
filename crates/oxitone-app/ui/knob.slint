@@ -1,4 +1,5 @@
 import { Palette } from "std-widgets.slint";
+import { SteppedTouchArea } from "wheel.slint";
 
 // Rotary control on a linear or logarithmic scale. Drag vertically or scroll
 // to change it, and pinch when `pinch-exponent` is set. The owner applies
@@ -21,13 +22,8 @@ export component Knob inherits Rectangle {
     // to this power; negative values make pinching in raise the value.
     in property <float> pinch-exponent: 0;
     callback edited(float);
-
-    // Slint reports one wheel notch as 60 px. Trackpads send far smaller
-    // deltas, and the owner may round each result, so deltas accumulate
-    // into quarter-notch steps that always move the value.
-    property <length> notch: 60px;
-    property <int> steps-per-notch: 4;
-    property <length> scroll-carry;
+    // A drag or pinch begins.
+    callback gesture-started();
 
     property <float> position: root.position-of(root.value);
     property <float> notch-travel: root.logarithmic ? Math.log(root.notch-step, root.maximum / root.minimum) : root.notch-step / (root.maximum - root.minimum);
@@ -100,18 +96,20 @@ export component Knob inherits Rectangle {
         property <float> start-value;
         started => {
             self.start-value = root.value;
+            root.gesture-started();
         }
         updated => {
             root.edited(self.start-value * Math.pow(self.scale, root.pinch-exponent));
         }
 
-        TouchArea {
+        SteppedTouchArea {
             enabled: root.enabled;
             mouse-cursor: ns-resize;
             property <float> start-position;
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down {
                     self.start-position = root.position;
+                    root.gesture-started();
                 }
             }
             moved => {
@@ -119,19 +117,11 @@ export component Knob inherits Rectangle {
                     root.edited(root.value-at(self.start-position + (self.pressed-y - self.mouse-y) / root.drag-range));
                 }
             }
-            scroll-event(event) => {
-                if event.delta-y == 0 {
-                    return reject;
-                }
-                // Positive delta-y is scrolling up.
-                root.scroll-carry += event.delta-y;
-                let quantum = root.notch / root.steps-per-notch;
-                let steps = root.scroll-carry > 0 ? Math.floor(root.scroll-carry / quantum) : Math.ceil(root.scroll-carry / quantum);
-                if steps != 0 {
-                    root.scroll-carry -= steps * quantum;
-                    root.edited(root.value-at(root.position + steps * root.notch-travel / root.steps-per-notch));
-                }
-                accept
+            accepts-wheel => {
+                true
+            }
+            wheel-steps(notches) => {
+                root.edited(root.value-at(root.position + notches * root.notch-travel));
             }
         }
     }

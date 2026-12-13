@@ -1,0 +1,30 @@
+// A TouchArea whose wheel input arrives in whole quarter-notch steps.
+// Slint reports one wheel notch as 60 px, while touchpads send many small
+// pixel deltas; owners round edited values, so applying each delta as it
+// comes either races (a fixed step per event) or stalls (steps below the
+// rounding). Deltas accumulate instead, and a quarter notch always moves
+// the value.
+export component SteppedTouchArea inherits TouchArea {
+    // Whether wheel input acts here now; otherwise it goes to the parent.
+    pure callback accepts-wheel() -> bool;
+    // Notches turned since the last call, in quarter steps; up is positive.
+    callback wheel-steps(float);
+
+    property <length> notch: 60px;
+    property <int> steps-per-notch: 4;
+    property <length> carry;
+
+    scroll-event(event) => {
+        if event.delta-y == 0 || !root.accepts-wheel() {
+            return reject;
+        }
+        root.carry += event.delta-y;
+        let quantum = root.notch / root.steps-per-notch;
+        let steps = root.carry > 0 ? Math.floor(root.carry / quantum) : Math.ceil(root.carry / quantum);
+        if steps != 0 {
+            root.carry -= steps * quantum;
+            root.wheel-steps(steps / root.steps-per-notch);
+        }
+        accept
+    }
+}
