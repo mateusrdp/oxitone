@@ -40,15 +40,25 @@ impl App {
 
         let tray = &self.tray;
         tray.on_toggle_window(self.handler0(App::toggle_window));
-        tray.on_set_output_enabled(
-            self.handler1(|app, enabled| app.set_enabled(PipelineKind::Output, enabled)),
-        );
-        tray.on_select_output_profile(self.handler1(|app, index| {
-            app.select_profile(PipelineKind::Output, index);
-            // The picked item toggled its own check mark; rebuilding the
-            // items restores their bindings, also when nothing changed.
-            app.push_tray_profiles(PipelineKind::Output);
-        }));
+        for kind in PipelineKind::ALL {
+            let set_enabled = self.handler1(move |app, enabled| app.set_enabled(kind, enabled));
+            let select_profile = self.handler1(move |app, index| {
+                app.select_profile(kind, index);
+                // The picked item toggled its own check mark; rebuilding the
+                // items restores their bindings, also when nothing changed.
+                app.push_tray_profiles(kind);
+            });
+            match kind {
+                PipelineKind::Output => {
+                    tray.on_set_output_enabled(set_enabled);
+                    tray.on_select_output_profile(select_profile);
+                }
+                PipelineKind::Input => {
+                    tray.on_set_input_enabled(set_enabled);
+                    tray.on_select_input_profile(select_profile);
+                }
+            }
+        }
         tray.on_quit(quit);
     }
 
@@ -162,31 +172,38 @@ impl App {
         self.with_window(|window| window.global::<Host>().set_tray_available(available));
     }
 
-    /// The tray shows only the output pipeline so far.
     pub(super) fn push_tray_profiles(&self, kind: PipelineKind) {
-        if kind != PipelineKind::Output {
-            return;
-        }
         let model = self.model.borrow();
         let pipeline = model.pipeline(kind);
         let index = pipeline
             .profiles
             .iter()
-            .position(|p| *p == pipeline.profile_name);
-        self.tray.set_output_profiles(string_model(
+            .position(|p| *p == pipeline.profile_name)
+            .map_or(-1, |i| i as i32);
+        let profiles = string_model(
             pipeline
                 .profiles
                 .iter()
                 .map(|p| p.as_str().into())
                 .collect(),
-        ));
-        self.tray.set_output_profile(index.map_or(-1, |i| i as i32));
+        );
+        match kind {
+            PipelineKind::Output => {
+                self.tray.set_output_profiles(profiles);
+                self.tray.set_output_profile(index);
+            }
+            PipelineKind::Input => {
+                self.tray.set_input_profiles(profiles);
+                self.tray.set_input_profile(index);
+            }
+        }
     }
 
     pub(super) fn push_tray_pipeline(&self, kind: PipelineKind) {
-        if kind == PipelineKind::Output {
-            let enabled = self.model.borrow().state.pipeline(kind).enabled;
-            self.tray.set_output_enabled(enabled);
+        let enabled = self.model.borrow().state.pipeline(kind).enabled;
+        match kind {
+            PipelineKind::Output => self.tray.set_output_enabled(enabled),
+            PipelineKind::Input => self.tray.set_input_enabled(enabled),
         }
     }
 

@@ -70,9 +70,14 @@ export component Tray inherits SystemTrayIcon {
     in-out property <bool> output-enabled;
     in property <[string]> output-profiles;
     in property <int> output-profile;
+    in-out property <bool> input-enabled;
+    in property <[string]> input-profiles;
+    in property <int> input-profile;
     callback toggle-window();
     callback set-output-enabled(bool);
     callback select-output-profile(int);
+    callback set-input-enabled(bool);
+    callback select-input-profile(int);
     callback quit();
 
     // The tray needs a bitmap; rendered from data/io.github.oxitone.OxiTone.svg.
@@ -111,6 +116,29 @@ export component Tray inherits SystemTrayIcon {
                 checked: index == root.output-profile;
                 activated => {
                     root.select-output-profile(index);
+                }
+            }
+        }
+
+        MenuSeparator { }
+
+        MenuItem {
+            title: "Input";
+            checkable: true;
+            checked <=> root.input-enabled;
+            activated => {
+                root.set-input-enabled(root.input-enabled);
+            }
+        }
+
+        Menu {
+            title: "Input profile";
+            for name[index] in root.input-profiles: MenuItem {
+                title: name;
+                checkable: true;
+                checked: index == root.input-profile;
+                activated => {
+                    root.select-input-profile(index);
                 }
             }
         }
