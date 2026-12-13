@@ -3,11 +3,12 @@
 //! profile changes.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::groups::ChannelGroups;
 use crate::layout::ChannelLayout;
 use crate::plugin::{ChannelSettings, Plugin, PluginControl, PluginSettings, Registry};
-use crate::processor::{Chain, Processor};
+use crate::processor::{Chain, GainProcessor, Processor};
 use crate::profile::Profile;
 
 pub struct ChainController {
@@ -16,6 +17,9 @@ pub struct ChainController {
     defaults: Vec<Box<dyn PluginSettings>>,
     profile: Profile,
     active: Option<Active>,
+    /// Linear gain applied after the plugins, as `f32` bits. Shared with
+    /// every chain built, so it also reaches chains built later.
+    output_gain: Arc<AtomicU32>,
 }
 
 /// The chain most recently built.
@@ -40,7 +44,14 @@ impl ChainController {
             defaults,
             profile,
             active: None,
+            output_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
         }
+    }
+
+    /// Sets the gain applied after the plugins; the audio thread ramps to it
+    /// over one block. Unlike a profile change it needs no rebuild.
+    pub fn set_output_gain(&self, linear: f32) {
+        self.output_gain.store(linear.to_bits(), Ordering::Relaxed);
     }
 
     pub fn profile(&self) -> &Profile {
@@ -71,6 +82,7 @@ impl ChainController {
                 applied: settings.map(|s| s.iter().map(|g| g.clone_box()).collect()),
             });
         }
+        processors.push(Box::new(GainProcessor::new(self.output_gain.clone())));
         self.active = Some(Active {
             layout: layout.clone(),
             groups,
