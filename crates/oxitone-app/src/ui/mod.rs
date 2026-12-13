@@ -629,9 +629,10 @@ impl App {
                 }
             }
             // During a normal quit the event loop has ended before this
-            // arrives, so it means the PipeWire thread ended on its own.
+            // arrives, so it means the PipeWire thread ended on its own or
+            // never connected.
             Event::Stopped => {
-                self.show_message("The PipeWire connection was lost; audio is not processed.");
+                self.show_message("Not connected to PipeWire; audio is not processed.");
             }
         }
     }

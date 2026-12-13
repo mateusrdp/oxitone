@@ -31,7 +31,7 @@ oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp
   - profiles, the store and the debounced `Saver`;
   - Equalizer APO import and export.
 - **`oxitone-pw`** holds the PipeWire integration: the engine thread, the safe `DspFilter` wrapper over `pw_filter`, the registry model (`Graph`) and the reconciliation shared by the output and input pipelines (`Pipeline`).
-- **`oxitone-app`** is the binary: the Slint UI (`src/ui`, `ui/*.slint`), the curve renderer, the tray (`src/ui/shell.rs`), single-instance handling (`src/bus.rs`), the autostart entry (`src/autostart.rs`), and start-up and shutdown.
+- **`oxitone-app`** is the binary: the Slint UI (`src/ui`, `ui/*.slint`), the curve renderer, the tray (`src/ui/shell.rs`), single-instance handling (`src/bus.rs`), the autostart entry (`src/autostart.rs`), and start-up and shutdown. Its manifest also carries the `.deb` and `.rpm` metadata.
 
 ## Real-time data flow
 
@@ -174,3 +174,27 @@ So OxiTone's links form two separate chains, from a real source to OxiTone Input
 **Sample rate.** The process callback publishes the graph rate in an atomic. A rate change renegotiates the graph, which changes the filter's state; that triggers a reconciliation, which builds a chain for the new rate off the audio thread. Until the new chain arrives, audio passes through unfiltered. The two pipelines can run in different driver groups, so each reports its own rate. This was verified with `clock.force-rate` 96000 and back to 48000; an idle input chain is rebuilt when it next runs. The quantum needs no handling, because the bank processes any block length in fixed 64-frame chunks without scratch allocation.
 
 **Shutdown** runs in three stages for both pipelines together, each confirmed by a server round-trip: restore the defaults and unlink, destroy the filters, destroy the virtual nodes, then quit. If the connection to the server is lost, the loop quits immediately.
+
+## Packaging and releases
+
+```
+data/                desktop entry, AppStream metainfo, SVG and hicolor PNG icons
+packaging/
+  install-build-deps.sh   build dependencies on apt or dnf systems
+  set-version.sh          stamps a release version into Cargo.toml and the metainfo
+  build-deb.sh            cargo-deb            → dist/oxitone_X.Y.Z-1_amd64.deb
+  build-rpm.sh            cargo-generate-rpm   → dist/oxitone-X.Y.Z-1.x86_64.rpm
+  build-appimage.sh       AppDir + appimagetool → dist/OxiTone-X.Y.Z-x86_64.AppImage{,.zsync}
+  sign-rpms.sh            rpmsign, verified against the exported key
+  build-apt-repo.sh, build-rpm-repo.sh, build-site.sh   the Pages site
+  check-installed.sh, test-repo.sh                      install tests
+.github/workflows/
+  ci.yml        check: fmt, clippy, tests (every push and PR)
+  packages.yml  build + install-test all formats (PRs touching packaging; called by release.yml)
+  release.yml   version → packages → signed GitHub release → repositories on Pages
+```
+
+- **One version source.** Versions live in the git tags. A build stamps the version into `Cargo.toml` and the metainfo inside its own checkout only, so the binary, both package managers and software centres report the same version and no branch is ever written (D21, D57).
+- **Dependencies.** The binary links libpipewire and fontconfig; the windowing stack opens the X11, Wayland, xkbcommon and GL/EGL libraries with `dlopen`, so the `.deb` names them in `Depends` and the `.rpm` requires their sonames (D56).
+- **AppImage.** It contains only the binary and its data; every library comes from the system, because PipeWire, the graphics stack and the display libraries must match it (D60). Built on AlmaLinux 9, it needs glibc 2.34 and PipeWire 1.0. The autostart entry points at the AppImage file (`APPIMAGE`) when the executable runs from inside the AppImage's mount (`APPDIR`).
+- **Repositories** (D59, D62). The Pages site is rebuilt on every final release from the assets of all final releases: apt at the root, dnf under `/rpm`, both signed with one key. The releases are the only state.

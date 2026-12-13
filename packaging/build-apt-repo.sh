@@ -3,8 +3,8 @@
 #
 # Usage: build-apt-repo.sh DEBS_DIR OUT_DIR SIGNING_KEY_ID
 #
-# The signing key must already be in the gpg keyring. The result is a static
-# site (served by GitHub Pages) with this layout:
+# The signing key must already be in the gpg keyring. The result, served by
+# GitHub Pages as part of the site build-site.sh makes, has this layout:
 #   oxitone-archive-keyring.gpg              public key for Signed-By
 #   pool/main/<package>_<version>_<arch>.deb
 #   dists/sid/{Release,Release.gpg,InRelease}
@@ -57,17 +57,4 @@ mv "dists/$SUITE/Release.tmp" "dists/$SUITE/Release"
 gpg --batch --yes --local-user "$key" --clearsign -o "dists/$SUITE/InRelease" "dists/$SUITE/Release"
 gpg --batch --yes --local-user "$key" --armor --detach-sign -o "dists/$SUITE/Release.gpg" "dists/$SUITE/Release"
 
-cat > index.html <<'HTML'
-<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>OxiTone apt repository</title></head>
-<body>
-<h1>OxiTone apt repository</h1>
-<p>Debian sid packages of <a href="https://github.com/mateusrdp/oxitone">OxiTone</a>.
-Installation instructions are in the project README.</p>
-</body>
-</html>
-HTML
-# Serve the files as they are; GitHub Pages would otherwise run Jekyll.
-touch .nojekyll
 echo "apt repository for: ${architectures% }"

@@ -2,7 +2,12 @@
 
 A performance-focused equalizer for PipeWire, written in Rust. It is the first stage of an EasyEffects-style multi-plugin app.
 
-> **Status:** early development (milestones M1 to M6 of [`docs/plan.md`](docs/plan.md)). The output and input pipelines run with both equalizers, profiles, a Slint UI and a tray icon. Packaging polish (M7) is next.
+> **Status:** the first stage is complete (milestones M1 to M7 of [`docs/plan.md`](docs/plan.md)): output and input pipelines with both equalizers, profiles, a Slint UI, a tray icon, and packages for Debian, Fedora and other distributions (AppImage). It has been verified against virtual devices; testing on real hardware and desktops is still open.
+
+| Output, light | Input, dark |
+|---|---|
+| ![The parametric equalizer on the output, light scheme](docs/screenshots/output-light.png) | ![The input pipeline, dark scheme](docs/screenshots/input-dark.png) |
+| ![The parametric equalizer on the output, dark scheme](docs/screenshots/output-dark.png) | ![The input pipeline, light scheme](docs/screenshots/input-light.png) |
 
 ## Features
 
@@ -26,11 +31,15 @@ Done:
 - One instance per session: launching OxiTone again shows the running one's window.
 - Settings: Appearance (follow the desktop, light or dark), and "Start at login", which adds an XDG autostart entry that starts OxiTone hidden in the tray.
 
-Planned (see the plan): packaging polish (M7).
+- Packages: a `.deb` and an apt repository for Debian sid, an `.rpm` and a dnf repository for Fedora, and an AppImage for other distributions, with a desktop entry, icons and AppStream metadata so the app appears in launchers and software centres.
 
-## Installing on Debian sid
+Next: the EasyEffects-style plugin set beyond the two equalizers.
 
-Releases are published in an apt repository (amd64):
+## Installing
+
+All packages are amd64/x86_64, need PipeWire with WirePlumber, and are attached to each [GitHub release](https://github.com/mateusrdp/oxitone/releases). The apt and dnf repositories are signed with the same key and get final releases only.
+
+### Debian sid (apt)
 
 ```sh
 sudo install -d -m 0755 /etc/apt/keyrings
@@ -47,20 +56,51 @@ sudo apt update
 sudo apt install oxitone
 ```
 
-Updates then arrive with `apt upgrade`. Each package is also attached to its [GitHub release](https://github.com/mateusrdp/oxitone/releases).
+Updates then arrive with `apt upgrade`. A downloaded package installs with `sudo apt install ./oxitone_*.deb`.
 
-## Building on Debian testing/sid
+### Fedora (dnf)
 
 ```sh
+sudo curl -fsSLo /etc/yum.repos.d/oxitone.repo https://mateusrdp.github.io/oxitone/rpm/oxitone.repo
+sudo dnf install oxitone
+```
+
+dnf asks once to import the repository key; both the packages and the repository metadata are checked against it. Updates arrive with `dnf upgrade`.
+
+### AppImage (other distributions)
+
+Download `OxiTone-<version>-x86_64.AppImage` from the latest release, make it executable and run it:
+
+```sh
+chmod +x OxiTone-*-x86_64.AppImage
+./OxiTone-*-x86_64.AppImage
+```
+
+It needs glibc 2.34 or newer and the system's PipeWire 1.0 or newer: for example RHEL/AlmaLinux/Rocky 9.4+, Ubuntu 24.04+, Debian 13+ and Fedora 40+. It bundles nothing that has to match the system (PipeWire, graphics drivers, X11 or Wayland), so it uses the system's. "Start at login" starts the AppImage file from where it is, so keep it in one place (for example `~/Applications`). AppImageUpdate and AppImageLauncher can update it in place from the GitHub releases.
+
+## Building
+
+Rust comes from rustup, not the distribution; `rust-toolchain.toml` pins stable.
+
+```sh
+# Debian testing/sid
 sudo apt install build-essential pkg-config libclang-dev libpipewire-0.3-dev libfontconfig-dev
-# Rust from rustup, not Debian's rustc; rust-toolchain.toml pins stable.
+# Fedora
+sudo dnf install gcc make pkgconf-pkg-config clang-devel pipewire-devel fontconfig-devel
+
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 cargo build --release
 ```
 
-The binary links only PipeWire and fontconfig. X11, Wayland, xkbcommon and OpenGL are loaded at runtime, so a desktop session needs no extra packages. File dialogs use the XDG desktop portal (or zenity).
+`packaging/install-build-deps.sh` installs the same packages (and, with `deb` or `appimage`, the packaging tools) on either; these lists were verified in `debian:sid` and `fedora:latest` containers. The binary links only PipeWire and fontconfig. X11, Wayland, xkbcommon and OpenGL/EGL are loaded at run time, and the packages depend on them. File dialogs use the XDG desktop portal (or zenity).
 
-> Verified so far in an Ubuntu 24.04 container (PipeWire 1.0.5), with the same package names. CI builds on `debian:sid`.
+The packages are built by scripts in `packaging/` (see [`docs/releasing.md`](docs/releasing.md)):
+
+```sh
+packaging/build-deb.sh        # dist/oxitone_*.deb       (cargo install cargo-deb)
+packaging/build-rpm.sh        # dist/oxitone-*.rpm       (cargo install cargo-generate-rpm)
+packaging/build-appimage.sh   # dist/OxiTone-*.AppImage  (appimagetool on PATH)
+```
 
 ## Running
 
@@ -71,7 +111,7 @@ RUST_LOG=debug ./target/release/oxitone
 RUST_LOG=info,oxitone::render=debug ./target/release/oxitone   # logs every rendered frame
 ```
 
-The tray icon is a StatusNotifierItem. KDE Plasma and most panels show it as is; GNOME needs the [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/) extension (`gnome-shell-extension-appindicator` on Debian). Panels that only support the old X11 tray protocol are not supported. Without a tray, closing the window still hides it: launch OxiTone again to show it, or quit from Settings.
+The tray icon is a StatusNotifierItem. KDE Plasma and most panels show it as is; GNOME needs the [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/) extension (`gnome-shell-extension-appindicator` on Debian and Fedora, which the packages suggest but do not install). Panels that only support the old X11 tray protocol are not supported. Without a tray, closing the window still hides it: launch OxiTone again to show it, or quit from Settings.
 
 Minimising works as usual (the window stays in the taskbar); only closing hides it to the tray.
 
@@ -97,7 +137,7 @@ Design documents:
 - [`docs/architecture.md`](docs/architecture.md): structure, threads, graph handling
 - [`docs/decisions.md`](docs/decisions.md): decisions with alternatives and reasons
 - [`docs/performance.md`](docs/performance.md): measurements
-- [`docs/releasing.md`](docs/releasing.md): release process and the apt repository
+- [`docs/releasing.md`](docs/releasing.md): release process, packages and repositories
 
 ## Licence
 

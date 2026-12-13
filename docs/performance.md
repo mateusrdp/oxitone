@@ -118,3 +118,12 @@ M6, with both pipelines processing (the release build, Xvfb, no window manager):
 
 0 frames were rendered in either 30 s period. The data-loop time covers two chains in this run, against one in M5. While nothing records from OxiTone Input, the input chain and the capture device stay idle (D52), so the input pipeline costs nothing then.
 
+
+M7, the AppImage on `debian:sid` (its libpipewire 1.6 against the test session's PipeWire 1.0.5 daemon), window shown and idle, a stereo tone through OxiTone Output (+12 dB, measured), OxiTone Input on but not recorded, 30 s:
+
+| Thread | CPU |
+|---|---:|
+| `data-loop.0` (the audio callback; PipeWire 1.6's name for `pw-data-loop`) | 30 ms (0.10 %) |
+| main (`AppRun`), `oxitone-pw`, `oxitone-saver`, `oxitone-signals`, `oxitone-tray-host`, zbus, `async-io`, `blocking-1`, Mesa `llvmpipe` | 0 ms |
+
+Packaging changes nothing at run time: the AppImage runs the same binary from its mount (or, with `APPIMAGE_EXTRACT_AND_RUN`, from an extracted copy). Package sizes: `.deb` 7.1 MB, `.rpm` 7.7 MB, AppImage 10.2 MB (zstd squashfs plus the runtime).

@@ -54,10 +54,8 @@ pub enum Event {
     },
     /// A pipeline's sample rate, once known and whenever it changes. The
     /// two pipelines can run in different driver groups at different rates.
-    SampleRate {
-        kind: PipelineKind,
-        rate: u32,
-    },
+    SampleRate { kind: PipelineKind, rate: u32 },
+    /// The PipeWire thread ended, or could not connect at all.
     Stopped,
 }
 
@@ -132,7 +130,17 @@ pub fn spawn(
     let (commands, receiver) = channel::channel();
     let thread = std::thread::Builder::new()
         .name("oxitone-pw".into())
-        .spawn(move || run(receiver, registry, config, Rc::new(events)))
+        .spawn(move || {
+            let events: Rc<dyn Fn(Event)> = Rc::new(events);
+            let result = run(receiver, registry, config, events.clone());
+            // A failed start (no daemon, or no client.conf when only the
+            // library is installed, as from an AppImage) must reach the UI too.
+            if let Err(e) = &result {
+                log::error!("{e}");
+                events(Event::Stopped);
+            }
+            result
+        })
         .expect("spawning the PipeWire thread");
     EngineHandle { commands, thread }
 }
