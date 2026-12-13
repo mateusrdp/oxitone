@@ -398,4 +398,5 @@ Each entry records the decision, the alternatives considered and the reason.
   - A device balance is not cancelled per channel: the mean of the channel volumes is.
   - Turning the pipeline off hands the sound back to the device's own volume, not OxiTone Output's.
   - Verified against a null sink only. ALSA sinks with a hardware volume have not been measured.
+- **WirePlumber 0.5:** its `state-stream.lua` restores Props on every new `Audio/*` node without `device.routes` (OxiTone Output is one), writing the stored volume or, with none stored, the default playback volume of 1.0. That could land after the carried-over volume and set OxiTone Output to 100%. OxiTone Output is therefore created with `state.restore-props = false`, which skips that restore and also stops WirePlumber storing its volume. OxiTone Input keeps WirePlumber's restore, since its volume is the user's recording level.
 
