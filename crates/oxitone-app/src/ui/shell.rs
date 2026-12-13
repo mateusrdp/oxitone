@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use slint::ComponentHandle;
+use slint::winit_030::WinitWindowAccessor;
 
 use oxitone_core::WindowState;
 
@@ -29,9 +30,18 @@ impl App {
             .is_some_and(|window| window.window().is_visible())
     }
 
-    /// Shows the window.
+    /// Shows the window, or raises it if it is already shown.
     pub(super) fn show_window(&self) {
         self.with_window(|window| {
+            let window = window.window();
+            if window.is_visible() {
+                // Slint has no raise call; winit's asks the window manager.
+                window.with_winit_window(|winit| {
+                    winit.set_minimized(false);
+                    winit.focus_window();
+                });
+                return;
+            }
             if let Err(e) = window.show() {
                 log::error!("cannot show the window: {e}");
             }

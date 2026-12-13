@@ -41,6 +41,8 @@ pub struct Context {
     pub profile_name: String,
     pub profile: Profile,
     pub engine: EngineHandle,
+    /// Start with the window hidden.
+    pub start_hidden: bool,
 }
 
 thread_local! {
@@ -64,6 +66,13 @@ pub fn post_event(event: Event) {
     }
 }
 
+/// Shows the window, or raises it. Callable from any thread.
+pub fn activate() {
+    if let Err(e) = slint::invoke_from_event_loop(|| with_app(|app| app.show_window())) {
+        log::warn!("cannot show the window: {e}");
+    }
+}
+
 /// Shows an error in the window. Callable from any thread.
 pub fn post_error(message: String) {
     let _ = slint::invoke_from_event_loop(move || with_app(|app| app.show_message(&message)));
@@ -76,10 +85,13 @@ pub fn run(
     window: MainWindow,
     context: Context,
 ) -> (EngineHandle, Result<(), slint::PlatformError>) {
+    let start_hidden = context.start_hidden;
     let app = App::new(&window, context);
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
     app.restore_geometry(&window);
-    app.show_window();
+    if !start_hidden {
+        app.show_window();
+    }
     let result = slint::run_event_loop_until_quit();
     // A hidden window saved its geometry when it hid.
     if app.is_window_shown() {
