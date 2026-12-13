@@ -1,50 +1,84 @@
 //! Lock-free hand-over of owned state to the audio thread.
 //!
-//! The control side sends boxed state through one single-producer
-//! single-consumer ring; the audio thread returns the state it replaces
-//! through a second ring, so nothing is ever dropped (deallocated) on the
-//! audio thread. The control side frees returned state whenever it next
-//! sends or explicitly collects; no thread ever waits.
+//! The control side publishes boxed state into a single-slot mailbox. A newer
+//! state replaces one the audio thread has not taken yet, and the replaced
+//! one is freed on the control side, so updates never pile up while the
+//! audio thread is idle (a suspended device runs no process callbacks) and
+//! sending never fails. The audio thread hands the state it replaces back
+//! through a single-producer single-consumer ring, so nothing is freed on
+//! the audio thread. No thread ever waits.
+
+use std::ptr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicPtr, Ordering};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-/// Pending updates; the latest one wins quickly, so a small queue suffices.
-const CAPACITY: usize = 4;
+/// Retired states waiting to be freed. The control side empties the ring on
+/// every send, and the audio thread adopts at most one state per send, so a
+/// few slots always suffice; if it were ever full the audio thread would
+/// simply keep its current state until the next send.
+const RETURN_CAPACITY: usize = 4;
 
 /// Creates a connected sender (control side) and receiver (audio side).
 pub fn handover<T: Send>() -> (StateSender<T>, StateReceiver<T>) {
-    // The return ring holds every state that can be in flight at once (all
-    // queued updates plus the one being replaced), so the audio thread can
-    // always retire without dropping.
-    let (to_rt, from_control) = RingBuffer::new(CAPACITY);
-    let (to_control, from_rt) = RingBuffer::new(CAPACITY + 1);
+    let slot = Arc::new(Slot {
+        ptr: AtomicPtr::new(ptr::null_mut()),
+    });
+    let (retire, retired) = RingBuffer::new(RETURN_CAPACITY);
     (
         StateSender {
-            to_rt,
-            retired: from_rt,
+            slot: slot.clone(),
+            retired,
         },
-        StateReceiver {
-            from_control,
-            retire: to_control,
-        },
+        StateReceiver { slot, retire },
     )
+}
+
+/// The mailbox: null, or a pointer obtained from `Box::into_raw` that only
+/// the side which swaps it out may turn back into a box.
+struct Slot<T> {
+    ptr: AtomicPtr<T>,
+}
+
+impl<T> Slot<T> {
+    fn swap(&self, new: *mut T, order: Ordering) -> Option<Box<T>> {
+        let old = self.ptr.swap(new, order);
+        // SAFETY: every non-null pointer in the slot came from
+        // `Box::into_raw`, and the atomic swap transfers it to exactly one
+        // owner.
+        (!old.is_null()).then(|| unsafe { Box::from_raw(old) })
+    }
+}
+
+impl<T> Drop for Slot<T> {
+    fn drop(&mut self) {
+        drop(self.swap(ptr::null_mut(), Ordering::Acquire));
+    }
 }
 
 /// Control-side end.
 pub struct StateSender<T> {
-    to_rt: Producer<Box<T>>,
+    slot: Arc<Slot<T>>,
     retired: Consumer<Box<T>>,
 }
 
 impl<T: Send> StateSender<T> {
-    /// Queues new state for the audio thread. Returns it unchanged if the
-    /// queue is full (the audio thread has not run for a while).
-    pub fn send(&mut self, state: Box<T>) -> Result<(), Box<T>> {
+    /// Publishes new state, replacing (and freeing) any state the audio
+    /// thread has not taken yet.
+    pub fn send(&mut self, state: Box<T>) {
         self.collect();
-        self.to_rt.push(state).map_err(|rtrb::PushError::Full(s)| s)
+        let unread = self.slot.swap(Box::into_raw(state), Ordering::AcqRel);
+        drop(unread);
     }
 
-    /// Drops all state the audio thread has handed back.
+    /// Number of handed-back states not yet freed.
+    #[cfg(test)]
+    pub(crate) fn retired_count(&self) -> usize {
+        self.retired.slots()
+    }
+
+    /// Frees all state the audio thread has handed back.
     pub fn collect(&mut self) {
         while let Ok(old) = self.retired.pop() {
             drop(old);
@@ -54,20 +88,26 @@ impl<T: Send> StateSender<T> {
 
 /// Audio-side end. All methods are wait-free and never allocate or free.
 pub struct StateReceiver<T> {
-    from_control: Consumer<Box<T>>,
+    slot: Arc<Slot<T>>,
     retire: Producer<Box<T>>,
 }
 
 impl<T: Send> StateReceiver<T> {
-    /// Takes the next queued state, if any.
+    /// Whether a state can be handed back right now. Take new state only
+    /// when this holds, so the state it replaces never has to be dropped.
+    pub fn can_retire(&self) -> bool {
+        self.retire.slots() > 0
+    }
+
+    /// Takes the latest published state, if any.
     pub fn try_recv(&mut self) -> Option<Box<T>> {
-        self.from_control.pop().ok()
+        self.slot.swap(ptr::null_mut(), Ordering::Acquire)
     }
 
     /// Hands state back to the control side, calling `take` only when there
-    /// is room in the return queue, so retired state is never dropped here.
+    /// is room in the return ring, so retired state is never dropped here.
     pub fn retire_with(&mut self, take: impl FnOnce() -> Option<Box<T>>) {
-        if self.retire.slots() > 0 {
+        if self.can_retire() {
             if let Some(state) = take() {
                 self.retire
                     .push(state)
@@ -76,45 +116,76 @@ impl<T: Send> StateReceiver<T> {
         }
     }
 
-    /// Replaces `current` with the most recent queued state, retiring every
-    /// state it replaces. Returns whether anything was replaced.
+    /// Replaces `current` with the latest published state, retiring the old
+    /// one. Returns whether anything was replaced.
     pub fn swap_latest(&mut self, current: &mut Box<T>) -> bool {
-        let mut swapped = false;
-        while self.retire.slots() > 0 {
-            let Some(next) = self.try_recv() else { break };
-            let old = std::mem::replace(current, next);
-            self.retire_with(|| Some(old));
-            swapped = true;
+        if !self.can_retire() {
+            return false;
         }
-        swapped
+        let Some(next) = self.try_recv() else {
+            return false;
+        };
+        let old = std::mem::replace(current, next);
+        self.retire_with(|| Some(old));
+        true
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
-    #[test]
-    fn state_round_trips_without_dropping_on_receiver() {
-        let (mut tx, mut rx) = handover::<u32>();
-        let mut current = Box::new(0);
-        tx.send(Box::new(1)).unwrap();
-        tx.send(Box::new(2)).unwrap();
-        assert!(rx.swap_latest(&mut current));
-        assert_eq!(*current, 2);
-        // Both replaced boxes (0 and 1) came back to the sender.
-        assert_eq!(tx.retired.slots(), 2);
-        tx.collect();
-        assert_eq!(tx.retired.slots(), 0);
-        assert!(!rx.swap_latest(&mut current));
+    /// Counts drops, to check where and whether states are freed.
+    struct Tracked(u32, Arc<AtomicUsize>);
+
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     #[test]
-    fn full_queue_returns_state() {
-        let (mut tx, _rx) = handover::<u32>();
-        for i in 0..CAPACITY as u32 {
-            tx.send(Box::new(i)).unwrap();
+    fn latest_state_wins_and_unread_states_are_freed_by_sender() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let (mut tx, mut rx) = handover::<Tracked>();
+        for i in 1..=10 {
+            tx.send(Box::new(Tracked(i, drops.clone())));
         }
-        assert_eq!(tx.send(Box::new(99)).map_err(|b| *b), Err(99));
+        // Nine states were superseded before the receiver ran.
+        assert_eq!(drops.load(Ordering::Relaxed), 9);
+        let mut current = Box::new(Tracked(0, drops.clone()));
+        assert!(rx.swap_latest(&mut current));
+        assert_eq!(current.0, 10);
+        assert!(!rx.swap_latest(&mut current));
+        // The replaced state waits in the return ring, not freed yet.
+        assert_eq!(drops.load(Ordering::Relaxed), 9);
+        tx.collect();
+        assert_eq!(drops.load(Ordering::Relaxed), 10);
+    }
+
+    #[test]
+    fn full_return_ring_defers_adoption() {
+        let (mut tx, mut rx) = handover::<u32>();
+        let mut current = Box::new(0);
+        for i in 1..=RETURN_CAPACITY as u32 {
+            // Fill the ring without letting the sender collect.
+            rx.slot.swap(Box::into_raw(Box::new(i)), Ordering::AcqRel);
+            assert!(rx.swap_latest(&mut current));
+        }
+        tx.send(Box::new(99));
+        // `send` collected the ring first, so the update is adopted.
+        assert!(rx.swap_latest(&mut current));
+        assert_eq!(*current, 99);
+    }
+
+    #[test]
+    fn pending_state_is_freed_with_the_channel() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let (mut tx, rx) = handover::<Tracked>();
+        tx.send(Box::new(Tracked(1, drops.clone())));
+        drop(tx);
+        drop(rx);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
 }

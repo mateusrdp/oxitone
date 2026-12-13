@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "grouping": "roles",
+  "ui_hint": { "collapsed": ["parametric_eq"] },
+  "plugins": {
+    "convolver": {
+      "settings_version": 3,
+      "bypass": true,
+      "groups": { "all": { "impulse": "hall.wav" } }
+    },
+    "graphic_eq": {
+      "settings_version": 99,
+      "groups": { "all": { "gains": "a future encoding" } }
+    },
+    "parametric_eq": {
+      "settings_version": 1,
+      "bypass": false,
+      "groups": {
+        "front": { "bands": [{ "kind": "bell", "freq": 1000.0, "gain_db": -4.0, "q": 2.0, "enabled": true, "solo": false }], "preamp_db": 0.0 }
+      }
+    }
+  }
+}

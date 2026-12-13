@@ -2,6 +2,15 @@
 
 Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused work.
 
+## Status
+
+| Milestone | State |
+|---|---|
+| M1 | done |
+| M2 | done (hardware listening test of the crossfade and automatic rate switching still open) |
+| M3 | done (verified with null sinks; hardware listening test still open) |
+| M4–M7 | not started |
+
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
 
@@ -31,6 +40,12 @@ Acceptance criteria
 - Equalizer APO / AutoEQ import and export (edge cases cross-checked against EasyEffects `src/equalizer_apo.cpp`).
 
 Acceptance: profile round-trip tests; unknown plugin sections are kept; migration hook exercised by a v0 fixture; APO import fixtures parsed correctly; switching profiles in a running pipeline is click-free.
+
+Met by:
+- `oxitone-core/tests/profiles.rs`: round trips through JSON and disk; `profile_future.json` (unknown and newer sections kept); `profile_v0.json` (migration); store CRUD, state and the saver.
+- `oxitone-core/tests/apo.rs`: an AutoEQ file and an edge-case fixture with CRLF and a BOM, plus an export round trip.
+- `oxitone-core/tests/chain.rs`: the largest sample step while switching profiles or bypassing stays within the sine's own slope, and the test fails with the crossfade disabled.
+- Live checks with null sinks. In stereo, switching to a +12 dB profile mid-stream measured +12.0 dB, with the largest step at the switch at 0.0519 against a slope bound of 0.0521. In 7.1, per-role groups were measured exactly on the right channels.
 
 ## M4: Slint UI with curves (L)
 - Main window: pipeline tabs, plugin list with bypass toggles, group selector.

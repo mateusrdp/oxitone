@@ -11,8 +11,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use oxitone_core::{BankProcessor, Chain, ChannelLayout, Processor, StateSender};
-use oxitone_dsp::BankData;
+use oxitone_core::{Chain, ChainController, ChannelLayout, Profile, StateSender};
 use pipewire::core::CoreRc;
 use pipewire::link::Link;
 use pipewire::metadata::Metadata;
@@ -109,14 +108,14 @@ struct ChainSlot {
     filter: DspFilter,
     chain_sender: StateSender<Chain>,
     chain_rate: u32,
-    /// Control ends of the graphic and parametric banks (flat for now).
-    _bank_senders: Vec<StateSender<BankData>>,
 }
 
 pub struct OutputPipeline {
     core: CoreRc,
     scheduler: Rc<Scheduler>,
     events: Rc<dyn Fn(Event)>,
+    /// Builds chains and keeps the current one in sync with the profile.
+    controller: ChainController,
     /// Name of the device the chain plays to.
     target: Option<String>,
     sink: Option<VirtualSink>,
@@ -128,17 +127,29 @@ pub struct OutputPipeline {
 }
 
 impl OutputPipeline {
-    pub fn new(core: CoreRc, scheduler: Rc<Scheduler>, events: Rc<dyn Fn(Event)>) -> Self {
+    pub fn new(
+        core: CoreRc,
+        scheduler: Rc<Scheduler>,
+        events: Rc<dyn Fn(Event)>,
+        controller: ChainController,
+    ) -> Self {
         OutputPipeline {
             core,
             scheduler,
             events,
+            controller,
             target: None,
             sink: None,
             chain: None,
             removed_filter: None,
             links: HashMap::new(),
         }
+    }
+
+    /// Applies a profile to the running chain (and to chains built later).
+    /// New coefficients reach the audio thread lock-free and crossfade in.
+    pub fn set_profile(&mut self, profile: Profile) {
+        self.controller.set_profile(profile);
     }
 
     pub fn reconcile(&mut self, graph: &Graph, defaults: &Defaults, metadata: Option<&Metadata>) {
@@ -310,7 +321,9 @@ impl OutputPipeline {
         if self.chain.is_some() {
             return;
         }
-        let (chain, bank_senders) = build_chain(INITIAL_RATE, layout);
+        let chain = self
+            .controller
+            .build(f64::from(INITIAL_RATE), MAX_FRAMES, layout);
         let scheduler = self.scheduler.clone();
         let config = FilterConfig {
             node_name: OUTPUT_FILTER_NAME,
@@ -325,7 +338,6 @@ impl OutputPipeline {
                     filter,
                     chain_sender,
                     chain_rate: INITIAL_RATE,
-                    _bank_senders: bank_senders,
                 });
             }
             Err(e) => log::error!("cannot create filter: {e}"),
@@ -345,15 +357,12 @@ impl OutputPipeline {
         if rate == slot.chain_rate {
             return;
         }
-        let (chain, bank_senders) = build_chain(rate, slot.filter.layout());
-        match slot.chain_sender.send(chain) {
-            Ok(()) => {
-                log::info!("chain prepared for {rate} Hz");
-                slot.chain_rate = rate;
-                slot._bank_senders = bank_senders;
-            }
-            Err(_) => log::warn!("chain update queue full; retrying on next change"),
-        }
+        let chain = self
+            .controller
+            .build(f64::from(rate), MAX_FRAMES, slot.filter.layout());
+        slot.chain_sender.send(chain);
+        log::info!("chain prepared for {rate} Hz");
+        slot.chain_rate = rate;
     }
 
     fn apply_links(&mut self, desired: Vec<(u32, u32)>) {
@@ -436,17 +445,6 @@ fn desired_links(
     let mut links = match_ports(&monitor, &filter_in);
     links.extend(match_ports(&filter_out, &device_in));
     links
-}
-
-/// The output chain: Graphic EQ → Parametric EQ, both flat until profiles
-/// arrive in M3.
-fn build_chain(rate: u32, layout: &ChannelLayout) -> (Box<Chain>, Vec<StateSender<BankData>>) {
-    let rate = f64::from(rate);
-    let (graphic, graphic_tx) = BankProcessor::new(layout.channels(), rate);
-    let (parametric, parametric_tx) = BankProcessor::new(layout.channels(), rate);
-    let processors: Vec<Box<dyn Processor>> = vec![Box::new(graphic), Box::new(parametric)];
-    let chain = Chain::new(rate, MAX_FRAMES, layout.clone(), processors);
-    (Box::new(chain), vec![graphic_tx, parametric_tx])
 }
 
 #[cfg(test)]
