@@ -11,7 +11,8 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M3 | done (verified with null sinks; hardware listening test still open) |
 | M4 | done (verified under Xvfb with null sinks; checking on a real desktop, with the file dialogs and HiDPI, still open) |
 | M5 | done (verified under Xvfb with a test StatusNotifierWatcher; minimising stays a normal minimise (D46), and checking on KDE and GNOME is still open) |
-| M6–M7 | not started |
+| M6 | done (verified under Xvfb with null sinks and remapped test sources; a real microphone is still to be tried) |
+| M7 | not started |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -92,6 +93,16 @@ Met by (under Xvfb with PipeWire 1.0.5, null sinks and a minimal StatusNotifierW
 Capture device → chain → "OxiTone Input" virtual source, with its own device selector, chain, profile and on/off toggle.
 
 Acceptance: recording from "OxiTone Input" captures processed audio; feedback loops are impossible by construction.
+
+Met by (under Xvfb with PipeWire 1.0.5 and WirePlumber 0.4.17; the capture device was a null sink "mic" whose monitor `module-remap-source` exposes as the source "TestMic", carrying a 1 kHz tone at −23.01 dBFS; output went to a null sink "Speakers"):
+- **Processed capture:** recording OxiTone Input with `pw-record` (`node.dont-reconnect=true`) measured −11.01 dBFS with a +12 dB band in the input profile, so +12.00 dB. Bypassing the parametric EQ gave 0.00 dB, the Flat profile 0.00 dB, and turning the input off removed `oxitone_input` and `oxitone_input_chain` and gave the default source back to TestMic. Throughout, the output measured its own +6 dB profile (+6.00 dB) at the same time.
+- **Layouts:** mono (`module-remap-source channels=1`) and stereo capture both measured +12.00 dB. Switching the default source between them recreated the virtual source with the new layout, and an app recording from the default source followed it each time.
+- **Sample rate:** with `clock.force-rate` 96000 and back, each chain was rebuilt for the new rate and both still measured +12 / +6 dB.
+- **No feedback** (D53): the unit test `devices_exclude_own_nodes_and_monitors`, and live with `pw-link -l` after each step: setting the default source to `oxitone_output.monitor`, `speakers.monitor` and `mic.monitor`, writing `oxitone_output` and `oxitone_input` straight into the default metadata, and pinning OxiTone's nodes, a sink as input and a source as output in `state.json`. The input chain was only ever fed by TestMic or MonoMic, the output chain only fed Speakers, and the selectors listed only TestMic (input) and the two real sinks (output).
+- **UI:** the Input tab shows its own device, profile, plugins, groups and curve; each tab keeps its selected plugin. Profiles created and deleted on the Input tab showed in the tray at once, and a tray pick for Input left the Output tab untouched.
+- **Tray** over `com.canonical.dbusmenu`: the Input check item turned the pipeline off and on (0 dB, then +12 dB), and the "Input profile" items switched profiles with the right check marks.
+- **Quit** from the tray, and SIGTERM, removed all four nodes and handed both defaults back; with the input off, quitting left the user's default source alone.
+- **Idle:** see `docs/performance.md`.
 
 ## M7: polish and packaging (M)
 `.deb` via cargo-deb, desktop file and icon, README with screenshots, finished architecture and decision documents.
