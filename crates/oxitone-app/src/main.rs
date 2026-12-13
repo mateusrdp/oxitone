@@ -175,6 +175,7 @@ fn main() -> ExitCode {
         saver,
         state,
         output,
+        input,
         engine,
         start_hidden: options.hidden,
         tray_host,

@@ -8,9 +8,9 @@ use std::rc::Rc;
 use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
 
-use oxitone_core::{ColorScheme, WindowState};
+use oxitone_core::{ColorScheme, PipelineKind, WindowState};
 
-use super::{App, Host, KIND, MainWindow, string_model};
+use super::{App, Host, MainWindow, string_model};
 
 /// In the order of the settings' Appearance choices.
 const COLOR_SCHEMES: [ColorScheme; 3] =
@@ -40,12 +40,14 @@ impl App {
 
         let tray = &self.tray;
         tray.on_toggle_window(self.handler0(App::toggle_window));
-        tray.on_set_output_enabled(self.handler1(App::set_enabled));
+        tray.on_set_output_enabled(
+            self.handler1(|app, enabled| app.set_enabled(PipelineKind::Output, enabled)),
+        );
         tray.on_select_output_profile(self.handler1(|app, index| {
-            app.select_profile(index);
+            app.select_profile(PipelineKind::Output, index);
             // The picked item toggled its own check mark; rebuilding the
             // items restores their bindings, also when nothing changed.
-            app.push_tray_profiles();
+            app.push_tray_profiles(PipelineKind::Output);
         }));
         tray.on_quit(quit);
     }
@@ -160,18 +162,32 @@ impl App {
         self.with_window(|window| window.global::<Host>().set_tray_available(available));
     }
 
-    pub(super) fn push_tray_profiles(&self) {
+    /// The tray shows only the output pipeline so far.
+    pub(super) fn push_tray_profiles(&self, kind: PipelineKind) {
+        if kind != PipelineKind::Output {
+            return;
+        }
         let model = self.model.borrow();
-        let index = model.profiles.iter().position(|p| *p == model.profile_name);
+        let pipeline = model.pipeline(kind);
+        let index = pipeline
+            .profiles
+            .iter()
+            .position(|p| *p == pipeline.profile_name);
         self.tray.set_output_profiles(string_model(
-            model.profiles.iter().map(|p| p.as_str().into()).collect(),
+            pipeline
+                .profiles
+                .iter()
+                .map(|p| p.as_str().into())
+                .collect(),
         ));
         self.tray.set_output_profile(index.map_or(-1, |i| i as i32));
     }
 
-    pub(super) fn push_tray_pipeline(&self) {
-        let enabled = self.model.borrow().state.pipeline(KIND).enabled;
-        self.tray.set_output_enabled(enabled);
+    pub(super) fn push_tray_pipeline(&self, kind: PipelineKind) {
+        if kind == PipelineKind::Output {
+            let enabled = self.model.borrow().state.pipeline(kind).enabled;
+            self.tray.set_output_enabled(enabled);
+        }
     }
 
     // ---- settings -------------------------------------------------------
