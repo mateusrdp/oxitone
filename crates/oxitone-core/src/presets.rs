@@ -1,82 +1,71 @@
 //! Built-in profiles: Flat, Music, Movie, Game and Voice.
 //!
-//! Each is a graphic EQ curve given by a few anchor points and interpolated
-//! linearly over log frequency to the 32 slider positions. The preamp
-//! cancels the largest boost, so a full-scale signal never clips.
+//! Each curve is defined once, as a few parametric bands. The graphic EQ
+//! gets the same curve by sampling the bands' response at its 32 centres,
+//! so either EQ gives the same sound; only the graphic one runs by default.
+//! Each EQ's preamp is set so the curve is loudness-neutral (see
+//! [`oxitone_dsp::loudness`]): it changes the tonal balance, not the level.
 
-use oxitone_dsp::GraphicSettings;
-use oxitone_dsp::graphic::{BAND_COUNT, NOMINAL_CENTRES};
+use oxitone_dsp::graphic::{BAND_COUNT, exact_centre};
+use oxitone_dsp::loudness::loudness_change_db;
+use oxitone_dsp::response::cascade_db;
+use oxitone_dsp::{
+    Coefficients, FilterKind, GraphicDesigner, GraphicSettings, ParametricBand, ParametricSettings,
+};
 
 use crate::BiquadPlugin;
 use crate::groups::ALL;
 use crate::plugin::Registry;
-use crate::plugins::GraphicEq;
+use crate::plugins::{GraphicEq, ParametricEq};
 use crate::profile::Profile;
 
-/// Anchor points `(Hz, dB)` of each built-in curve, in ascending frequency.
-const CURVES: [(&str, &[(f64, f64)]); 5] = [
+use FilterKind::{Bell, HighShelf, LowShelf};
+
+/// `(kind, Hz, dB, Q)`.
+type Band = (FilterKind, f64, f64, f64);
+
+/// The bands of each built-in curve. They were fitted to the anchor curves
+/// of the first release and rounded; each stays within 0.5 dB of it.
+const CURVES: [(&str, &[Band]); 5] = [
     ("Flat", &[]),
     // Warm low end and air on top, mids untouched.
     (
         "Music",
-        &[
-            (16.0, 5.0),
-            (63.0, 4.0),
-            (160.0, 1.5),
-            (400.0, 0.0),
-            (2000.0, 0.0),
-            (5000.0, 1.0),
-            (10000.0, 3.0),
-            (20000.0, 3.5),
-        ],
+        &[(LowShelf, 110.0, 4.9, 0.55), (HighShelf, 6400.0, 3.5, 0.6)],
     ),
     // Effects bass plus a dialogue lift.
     (
         "Movie",
         &[
-            (16.0, 3.0),
-            (50.0, 4.0),
-            (125.0, 1.0),
-            (250.0, 0.0),
-            (1000.0, 1.0),
-            (2500.0, 2.5),
-            (4000.0, 2.0),
-            (8000.0, 0.5),
-            (20000.0, 0.0),
+            (LowShelf, 100.0, 3.0, 0.7),
+            (Bell, 45.0, 1.2, 1.1),
+            (Bell, 2500.0, 2.4, 0.5),
         ],
     ),
     // Upper mids, where footsteps and positional cues sit.
     (
         "Game",
         &[
-            (16.0, -1.0),
-            (63.0, 1.0),
-            (250.0, 0.0),
-            (1000.0, 0.0),
-            (2000.0, 2.0),
-            (4000.0, 4.0),
-            (6300.0, 3.0),
-            (10000.0, 1.0),
-            (20000.0, 0.0),
+            (LowShelf, 20.0, -1.7, 0.6),
+            (Bell, 63.0, 1.0, 0.9),
+            (Bell, 4200.0, 3.9, 0.65),
         ],
     ),
     // Speech: rumble removed, presence lifted, sibilance tamed.
     (
         "Voice",
         &[
-            (16.0, -12.0),
-            (63.0, -9.0),
-            (125.0, -3.0),
-            (200.0, 0.0),
-            (1000.0, 1.0),
-            (2500.0, 3.5),
-            (5000.0, 2.0),
-            (8000.0, 0.0),
-            (12500.0, -2.0),
-            (20000.0, -3.0),
+            (LowShelf, 100.0, -9.5, 0.75),
+            (LowShelf, 25.0, -3.0, 0.65),
+            (Bell, 2700.0, 3.3, 0.55),
+            (HighShelf, 10000.0, -3.0, 0.65),
         ],
     ),
 ];
+
+/// Rate the curves are evaluated at; the responses involved are the same
+/// at every common rate within a few hundredths of a dB.
+const DESIGN_RATE: f64 = 48_000.0;
 
 /// Names of the built-in profiles, in display order.
 pub fn builtin_names() -> impl Iterator<Item = &'static str> {
@@ -85,20 +74,18 @@ pub fn builtin_names() -> impl Iterator<Item = &'static str> {
 
 /// The built-in profiles with their names.
 pub fn builtin_profiles(registry: &Registry) -> Vec<(&'static str, Profile)> {
+    let designer = GraphicDesigner::new(DESIGN_RATE);
     CURVES
         .iter()
-        .map(|(name, anchors)| {
+        .map(|(name, bands)| {
             let mut profile = Profile::flat();
-            if !anchors.is_empty() {
-                let gains_db = interpolate(anchors);
-                let boost = gains_db.iter().copied().fold(0.0, f64::max);
-                let settings = GraphicSettings {
-                    gains_db,
-                    preamp_db: -boost,
-                    ..GraphicSettings::default()
-                };
+            if !bands.is_empty() {
+                let (parametric, graphic) = curve_settings(bands, &designer);
                 profile
-                    .set_group_settings(registry, GraphicEq::INFO.id, ALL, Box::new(settings))
+                    .set_group_settings(registry, ParametricEq::INFO.id, ALL, Box::new(parametric))
+                    .expect("the parametric EQ is a built-in plugin");
+                profile
+                    .set_group_settings(registry, GraphicEq::INFO.id, ALL, Box::new(graphic))
                     .expect("the graphic EQ is a built-in plugin");
             }
             (*name, profile)
@@ -106,53 +93,125 @@ pub fn builtin_profiles(registry: &Registry) -> Vec<(&'static str, Profile)> {
         .collect()
 }
 
-/// Slider gains from anchors, linear in log frequency, held flat beyond
-/// the outermost anchors. Rounded to 0.1 dB, the slider resolution.
-fn interpolate(anchors: &[(f64, f64)]) -> [f64; BAND_COUNT] {
-    NOMINAL_CENTRES.map(|f| {
-        let gain = match anchors.iter().position(|&(af, _)| af >= f) {
-            Some(0) => anchors[0].1,
-            None => anchors[anchors.len() - 1].1,
-            Some(i) => {
-                let ((f0, g0), (f1, g1)) = (anchors[i - 1], anchors[i]);
-                let t = (f / f0).ln() / (f1 / f0).ln();
-                g0 + t * (g1 - g0)
-            }
-        };
-        (gain * 10.0).round() / 10.0
+/// Level-matched settings of both EQs for one curve.
+fn curve_settings(
+    bands: &[Band],
+    designer: &GraphicDesigner,
+) -> (ParametricSettings, GraphicSettings) {
+    let mut parametric = ParametricSettings {
+        bands: bands
+            .iter()
+            .map(|&(kind, freq, gain_db, q)| ParametricBand::new(kind, freq, gain_db, q))
+            .collect(),
+        preamp_db: 0.0,
+    };
+    let stages = parametric.coefficients(DESIGN_RATE);
+    let mut graphic = GraphicSettings {
+        gains_db: sliders_for(&stages),
+        ..GraphicSettings::default()
+    };
+    parametric.preamp_db = neutral_preamp(&stages);
+    // The graphic EQ's own realised response, ripple included, sets its preamp.
+    graphic.preamp_db = neutral_preamp(&designer.coefficients(&graphic));
+    (parametric, graphic)
+}
+
+/// Slider gains reproducing `stages`, rounded to the 0.1 dB slider step.
+fn sliders_for(stages: &[Coefficients]) -> [f64; BAND_COUNT] {
+    std::array::from_fn(|band| {
+        let db = cascade_db(stages, exact_centre(band), DESIGN_RATE);
+        (db * 10.0).round() / 10.0
     })
+}
+
+/// The preamp that cancels the loudness change of `stages`, rounded to
+/// 0.1 dB, below what is audible.
+fn neutral_preamp(stages: &[Coefficients]) -> f64 {
+    let change = loudness_change_db(stages, DESIGN_RATE);
+    (-change * 10.0).round() / 10.0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxitone_dsp::response::log_frequencies;
 
-    #[test]
-    fn interpolation_hits_anchors_and_holds_ends() {
-        let g = interpolate(&[(31.5, 2.0), (1000.0, -4.0)]);
-        assert_eq!(g[0], 2.0); // 16 Hz, below the first anchor
-        assert_eq!(g[3], 2.0); // 31.5 Hz
-        assert_eq!(g[18], -4.0); // 1 kHz
-        assert_eq!(g[31], -4.0);
-        assert!(g[10] < 2.0 && g[10] > -4.0);
+    fn curve(name: &str) -> &'static [Band] {
+        CURVES.iter().find(|(n, _)| *n == name).unwrap().1
     }
 
     #[test]
-    fn builtins_never_boost_above_unity() {
+    fn builtins_are_listed_in_order() {
         let registry = Registry::builtin();
         let profiles = builtin_profiles(&registry);
         assert_eq!(
             profiles.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
             builtin_names().collect::<Vec<_>>()
         );
-        for (name, profile) in &profiles {
-            let Some(s) = profile.settings::<GraphicSettings>(GraphicEq::INFO.id, ALL) else {
-                assert_eq!(*name, "Flat");
-                continue;
-            };
-            let peak = s.gains_db.iter().copied().fold(f64::MIN, f64::max);
-            assert!(peak + s.preamp_db <= 1e-9, "{name}");
-            assert!(s.gains_db.iter().all(|g| g.abs() <= s.range_db), "{name}");
+        let flat = &profiles[0].1;
+        assert!(flat.section(GraphicEq::INFO.id).is_none());
+        assert!(flat.section(ParametricEq::INFO.id).is_none());
+    }
+
+    #[test]
+    fn only_the_graphic_eq_runs() {
+        let registry = Registry::builtin();
+        let graphic = registry.get(GraphicEq::INFO.id).unwrap();
+        let parametric = registry.get(ParametricEq::INFO.id).unwrap();
+        for (name, profile) in builtin_profiles(&registry) {
+            assert!(!profile.is_bypassed(graphic), "{name}");
+            assert!(profile.is_bypassed(parametric), "{name}");
         }
+    }
+
+    #[test]
+    fn both_eqs_have_the_same_curve_and_no_level_change() {
+        let registry = Registry::builtin();
+        let designer = GraphicDesigner::new(DESIGN_RATE);
+        for (name, profile) in builtin_profiles(&registry).into_iter().skip(1) {
+            let p = profile
+                .settings::<ParametricSettings>(ParametricEq::INFO.id, ALL)
+                .unwrap();
+            let g = profile
+                .settings::<GraphicSettings>(GraphicEq::INFO.id, ALL)
+                .unwrap();
+            assert!(g.gains_db.iter().all(|x| x.abs() <= g.range_db), "{name}");
+
+            let p_stages = p.coefficients(DESIGN_RATE);
+            let g_stages = designer.coefficients(g);
+            for stages in [&p_stages, &g_stages] {
+                let change = loudness_change_db(stages, DESIGN_RATE);
+                assert!(change.abs() <= 0.05, "{name}: {change} dB");
+            }
+            // Up to the graphic EQ's ripple between its centres, largest
+            // on Voice's steep low cut.
+            let mut freqs = [0.0; 200];
+            log_frequencies(20.0, 20_000.0, &mut freqs);
+            for f in freqs {
+                let diff = cascade_db(&p_stages, f, DESIGN_RATE)
+                    - cascade_db(&g_stages, f, DESIGN_RATE)
+                    - (p.preamp_db - g.preamp_db);
+                assert!(diff.abs() < 1.0, "{name} at {f:.0} Hz: {diff} dB");
+            }
+        }
+    }
+
+    #[test]
+    fn curves_keep_their_character() {
+        let at = |name, f| cascade_db(&curve_stages(curve(name)), f, DESIGN_RATE);
+        assert!(at("Music", 40.0) > 4.0 && at("Music", 12_000.0) > 3.0);
+        assert!(at("Music", 1000.0).abs() < 0.5);
+        assert!(at("Movie", 2500.0) > 2.0);
+        assert!(at("Game", 4000.0) > 3.5);
+        assert!(at("Voice", 40.0) < -8.0 && at("Voice", 2700.0) > 3.0);
+    }
+
+    fn curve_stages(bands: &[Band]) -> Vec<Coefficients> {
+        curve_settings(bands, &GraphicDesigner::new(DESIGN_RATE))
+            .0
+            .bands
+            .iter()
+            .map(|b| Coefficients::design(&b.spec(), DESIGN_RATE))
+            .collect()
     }
 }
