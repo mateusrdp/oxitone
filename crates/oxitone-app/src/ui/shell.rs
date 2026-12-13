@@ -8,9 +8,13 @@ use std::rc::Rc;
 use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
 
-use oxitone_core::WindowState;
+use oxitone_core::{ColorScheme, WindowState};
 
 use super::{App, Host, KIND, MainWindow, string_model};
+
+/// In the order of the settings' Appearance choices.
+const COLOR_SCHEMES: [ColorScheme; 3] =
+    [ColorScheme::System, ColorScheme::Light, ColorScheme::Dark];
 
 impl App {
     pub(super) fn bind_shell(self: &Rc<Self>, window: &MainWindow) {
@@ -23,6 +27,7 @@ impl App {
         });
 
         let host = window.global::<Host>();
+        host.on_set_color_scheme(self.handler1(App::set_color_scheme));
         host.on_set_autostart(self.handler1(App::set_autostart));
         // Another tool may have changed the entry since the last look.
         let weak = Rc::downgrade(self);
@@ -174,8 +179,22 @@ impl App {
     /// Shows the autostart entry's real state, whatever wrote or removed it.
     pub(super) fn push_settings(&self, window: &MainWindow) {
         let host = window.global::<Host>();
+        let scheme = self.model.borrow().state.color_scheme;
+        let index = COLOR_SCHEMES.iter().position(|&s| s == scheme);
+        host.set_color_scheme_index(index.unwrap_or(0) as i32);
         host.set_autostart(self.autostart.is_enabled());
         host.set_tray_available(self.model.borrow().tray_host);
+    }
+
+    fn set_color_scheme(&self, index: i32) {
+        let Some(&scheme) = usize::try_from(index)
+            .ok()
+            .and_then(|i| COLOR_SCHEMES.get(i))
+        else {
+            return;
+        };
+        self.model.borrow_mut().state.color_scheme = scheme;
+        self.save_state();
     }
 
     fn set_autostart(&self, enabled: bool) {

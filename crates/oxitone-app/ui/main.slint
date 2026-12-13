@@ -43,7 +43,10 @@ export global Host {
     callback set-grouping(int);
     callback select-group(int);
     callback dismiss-message();
-    // Settings: the XDG autostart entry, and whether a tray icon can show.
+    // Settings: the colour scheme (follow the desktop, light, dark), the XDG
+    // autostart entry, and whether a tray icon can show.
+    in-out property <int> color-scheme-index;
+    callback set-color-scheme(int);
     in-out property <bool> autostart;
     in property <bool> tray-available: true;
     callback set-autostart(bool);
@@ -197,6 +200,14 @@ export component MainWindow inherits Window {
     property <NameAction> name-action: NameAction.none;
     property <bool> confirm-delete;
 
+    // Forces the scheme of the std widgets and every Palette colour;
+    // `unknown` follows the desktop again.
+    property <int> color-scheme-index: Host.color-scheme-index;
+    changed color-scheme-index => {
+        Palette.color-scheme = self.color-scheme-index == 1 ? ColorScheme.light
+            : self.color-scheme-index == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+
     settings := PopupWindow {
         x: root.width - self.width - 12px;
         y: 50px;
@@ -218,6 +229,24 @@ export component MainWindow inherits Window {
                 Label {
                     text: "Settings";
                     font-weight: 600;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Label {
+                        text: "Appearance";
+                        horizontal-stretch: 1;
+                    }
+
+                    ComboBox {
+                        min-width: 160px;
+                        model: ["Follow system", "Light", "Dark"];
+                        current-index <=> Host.color-scheme-index;
+                        selected => {
+                            Host.set-color-scheme(self.current-index);
+                        }
+                    }
                 }
 
                 Switch {

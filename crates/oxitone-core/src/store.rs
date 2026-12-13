@@ -119,8 +119,21 @@ pub struct AppState {
     /// Main window geometry; `None` until the window was first closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowState>,
+    #[serde(default)]
+    pub color_scheme: ColorScheme,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// The UI's colour scheme.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorScheme {
+    /// Follows the desktop's light or dark preference.
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 /// Main window geometry in logical pixels.
@@ -147,6 +160,7 @@ impl Default for AppState {
             output: PipelineState::default(),
             input: input_default(),
             window: None,
+            color_scheme: ColorScheme::default(),
             extra: Map::new(),
         }
     }
