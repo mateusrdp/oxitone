@@ -78,6 +78,8 @@ pub struct Graph {
     nodes: BTreeMap<u32, NodeInfo>,
     ports: BTreeMap<u32, PortInfo>,
     links: BTreeMap<u32, LinkInfo>,
+    /// Linear gain each watched sink applies, once it has reported one.
+    volumes: BTreeMap<u32, f32>,
 }
 
 impl Graph {
@@ -95,6 +97,7 @@ impl Graph {
 
     /// Removes a global of any kind. Returns whether it was tracked.
     pub fn remove(&mut self, id: u32) -> bool {
+        self.volumes.remove(&id);
         self.nodes.remove(&id).is_some()
             || self.ports.remove(&id).is_some()
             || self.links.remove(&id).is_some()
@@ -102,6 +105,25 @@ impl Graph {
 
     pub fn node(&self, id: u32) -> Option<&NodeInfo> {
         self.nodes.get(&id)
+    }
+
+    /// Records the gain a sink applies. Returns whether it changed.
+    pub fn set_volume(&mut self, node: u32, gain: f32) -> bool {
+        self.volumes.insert(node, gain) != Some(gain)
+    }
+
+    /// Takes a sink that reported no volume as unity. Returns whether it
+    /// changed anything.
+    pub fn settle_volume(&mut self, node: u32) -> bool {
+        self.nodes.contains_key(&node) && !self.volumes.contains_key(&node) && {
+            self.volumes.insert(node, 1.0);
+            true
+        }
+    }
+
+    /// The gain a sink applies; `None` until it has reported one.
+    pub fn volume(&self, node: u32) -> Option<f32> {
+        self.volumes.get(&node).copied()
     }
 
     pub fn node_by_name(&self, name: &str) -> Option<&NodeInfo> {
@@ -300,6 +322,18 @@ mod tests {
             names(PipelineKind::Input),
             ["alsa_input.mic", "echo_cancel_source"]
         );
+    }
+
+    #[test]
+    fn volumes_are_reported_changed_and_forgotten_with_the_node() {
+        let mut g = Graph::default();
+        g.insert_node(node(3, "alsa_output.speakers", "Audio/Sink"));
+        assert_eq!(g.volume(3), None);
+        assert!(g.set_volume(3, 0.343));
+        assert!(!g.set_volume(3, 0.343));
+        assert_eq!(g.volume(3), Some(0.343));
+        assert!(g.remove(3));
+        assert_eq!(g.volume(3), None);
     }
 
     #[test]
