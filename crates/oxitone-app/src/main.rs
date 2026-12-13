@@ -1,7 +1,7 @@
 //! OxiTone binary: the Slint UI on the main thread, the PipeWire engine on
-//! its own thread, and a thread waiting for termination signals. Closing
-//! the window or SIGINT, SIGTERM or SIGHUP removes OxiTone's nodes and
-//! exits.
+//! its own thread, and a thread waiting for termination signals. Closing the
+//! window hides it and audio keeps being processed; quitting or SIGINT,
+//! SIGTERM or SIGHUP removes OxiTone's nodes and exits.
 
 mod signals;
 mod ui;
@@ -13,6 +13,9 @@ use std::sync::Arc;
 use oxitone_core::{AppState, Debounce, PipelineKind, Profile, ProfileStore, Registry, Saver};
 use oxitone_pw::OutputConfig;
 use signals::Signals;
+
+/// The application id: the desktop entry's name and the X11/Wayland app id.
+pub const APP_ID: &str = "io.github.oxitone.OxiTone";
 
 fn main() -> ExitCode {
     // zbus (accessibility, desktop settings) logs every handshake at info.
@@ -58,6 +61,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Matches the desktop entry, so docks and task switchers find its icon.
+    if let Err(e) = slint::set_xdg_app_id(APP_ID) {
+        log::warn!("cannot set the application id: {e}");
+    }
     let saver = Saver::spawn(store, Debounce::default(), |e| {
         log::error!("{e}");
         ui::post_error(format!("Saving failed: {e}"));

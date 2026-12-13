@@ -7,6 +7,7 @@
 
 mod curves;
 mod plugins;
+mod shell;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use oxitone_core::groups::ALL;
 use oxitone_core::{
     AppState, ChannelGroups, ChannelLayout, Grouping, PipelineKind, Plugin, PluginSettings,
-    Profile, Registry, Saver, WindowState,
+    Profile, Registry, Saver,
 };
 use oxitone_pw::{Device, EngineHandle, Event};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -68,9 +69,9 @@ pub fn post_error(message: String) {
     let _ = slint::invoke_from_event_loop(move || with_app(|app| app.show_message(&message)));
 }
 
-/// Shows the window and runs the event loop until the window is closed or
-/// the loop is quit. Returns the engine handle for shutdown, whatever the
-/// outcome; pending saves are written before this returns.
+/// Shows the window and runs the event loop until it is quit (the window
+/// only hides). Returns the engine handle for shutdown, whatever the outcome;
+/// pending saves are written before this returns.
 pub fn run(
     window: MainWindow,
     context: Context,
@@ -78,9 +79,13 @@ pub fn run(
     let app = App::new(&window, context);
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
     app.restore_geometry(&window);
-    let result = window.show().and_then(|()| slint::run_event_loop());
-    app.save_geometry(&window);
-    let _ = window.hide();
+    app.show_window();
+    let result = slint::run_event_loop_until_quit();
+    // A hidden window saved its geometry when it hid.
+    if app.is_window_shown() {
+        app.save_geometry(&window);
+        let _ = window.hide();
+    }
     APP.with(|slot| slot.borrow_mut().take());
     let engine = app.engine.take().expect("the engine is taken only here");
     // Callbacks hold weak references, so this drops the app and with it the
@@ -190,6 +195,7 @@ impl App {
             views,
         });
         app.bind(window);
+        app.bind_shell(window);
         app.count_frames(window);
         app.push_all(window);
         app
@@ -797,42 +803,6 @@ impl App {
         if let Some(Some(view)) = self.views.get(index) {
             self.with_window(|window| view.edited(window, settings.as_ref()));
         }
-    }
-
-    // ---- window geometry ------------------------------------------------
-
-    fn restore_geometry(&self, window: &MainWindow) {
-        let Some(geometry) = self.model.borrow().state.window else {
-            return;
-        };
-        window
-            .window()
-            .set_size(slint::LogicalSize::new(geometry.width, geometry.height));
-        window.window().set_maximized(geometry.maximized);
-    }
-
-    fn save_geometry(&self, window: &MainWindow) {
-        let maximized = window.window().is_maximized();
-        let size = window
-            .window()
-            .size()
-            .to_logical(window.window().scale_factor());
-        {
-            let mut model = self.model.borrow_mut();
-            let previous = model.state.window;
-            // A maximized window's size is the screen's; keep the size it
-            // returns to.
-            let (width, height) = match (maximized, previous) {
-                (true, Some(p)) => (p.width, p.height),
-                _ => (size.width, size.height),
-            };
-            model.state.window = Some(WindowState {
-                width,
-                height,
-                maximized,
-            });
-        }
-        self.save_state();
     }
 }
 
