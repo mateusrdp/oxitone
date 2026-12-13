@@ -16,13 +16,16 @@ path = "src/main.rs"
 oxitone-pw.workspace = true
 oxitone-core.workspace = true
 oxitone-dsp.workspace = true
-slint = "1.19"
+# unstable-winit-030: raising an already visible window needs winit's focus_window.
+slint = { version = "1.19", features = ["unstable-winit-030"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 rfd = "0.18"
 directories = "6"
 log.workspace = true
 env_logger.workspace = true
 libc = "0.2"
+# The version Slint's tray already uses, so it is built once.
+zbus = "5"
 
 [build-dependencies]
 slint-build = "1.19"

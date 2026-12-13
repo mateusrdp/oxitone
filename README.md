@@ -2,7 +2,7 @@
 
 A performance-focused equalizer for PipeWire, written in Rust. It is the first stage of an EasyEffects-style multi-plugin app.
 
-> **Status:** early development (milestones M1 to M4 of [`docs/plan.md`](docs/plan.md)). The output pipeline runs with both equalizers, profiles and a Slint UI. The tray icon, single-instance handling and the input pipeline are still to come.
+> **Status:** early development (milestones M1 to M5 of [`docs/plan.md`](docs/plan.md)). The output pipeline runs with both equalizers, profiles, a Slint UI and a tray icon. The input pipeline is still to come.
 
 ## Features
 
@@ -21,8 +21,11 @@ Done:
   - graphic EQ sliders, and a parametric band table with Equalizer APO import and export;
   - response curves for each plugin and for the whole chain. The parametric curve is editable: drag a point for frequency and gain, scroll for Q, double-click to add a band, right-click for type and delete, and use the arrow keys (Shift for fine steps) and Page Up/Down to nudge the selected band.
 - The UI renders only when something it shows changes, and a curve redraw takes under 1 ms at 1920 px.
+- A tray icon: a left click shows or hides the window, and its menu turns the output pipeline on or off, picks its profile and quits. Closing the window hides it and audio keeps being processed; a hidden window renders nothing.
+- One instance per session: launching OxiTone again shows the running one's window.
+- Settings: Appearance (follow the desktop, light or dark), and "Start at login", which adds an XDG autostart entry that starts OxiTone hidden in the tray.
 
-Planned (see the plan): a tray icon, single-instance handling, autostart and the input pipeline.
+Planned (see the plan): the input pipeline.
 
 ## Installing on Debian sid
 
@@ -61,12 +64,17 @@ The binary links only PipeWire and fontconfig. X11, Wayland, xkbcommon and OpenG
 ## Running
 
 ```sh
-./target/release/oxitone          # closing the window or Ctrl-C removes OxiTone's nodes
+./target/release/oxitone          # closing the window hides it; Quit or Ctrl-C removes OxiTone's nodes
+./target/release/oxitone --hidden # start with only the tray icon
 RUST_LOG=debug ./target/release/oxitone
 RUST_LOG=info,oxitone::render=debug ./target/release/oxitone   # logs every rendered frame
 ```
 
-Profiles live in `$XDG_CONFIG_HOME/oxitone/profiles/{output,input}/<name>.json` (default `~/.config/oxitone`), and the built-ins are created on first start. `state.json` next to them keeps the active profiles, the selected devices, whether each pipeline is on, and the window size.
+The tray icon is a StatusNotifierItem. KDE Plasma and most panels show it as is; GNOME needs the [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/) extension (`gnome-shell-extension-appindicator` on Debian). Panels that only support the old X11 tray protocol are not supported. Without a tray, closing the window still hides it: launch OxiTone again to show it, or quit from Settings.
+
+Minimising works as usual (the window stays in the taskbar); only closing hides it to the tray.
+
+Profiles live in `$XDG_CONFIG_HOME/oxitone/profiles/{output,input}/<name>.json` (default `~/.config/oxitone`), and the built-ins are created on first start. `state.json` next to them keeps the active profiles, the selected devices, whether each pipeline is on, the window size and the colour scheme. "Start at login" writes `$XDG_CONFIG_HOME/autostart/io.github.oxitone.OxiTone.desktop`.
 
 Inspect the graph with `pw-link -l`, `pw-dump` or `wpctl status`.
 

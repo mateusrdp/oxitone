@@ -7,6 +7,7 @@
 
 mod curves;
 mod plugins;
+mod shell;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -15,11 +16,12 @@ use std::sync::Arc;
 use oxitone_core::groups::ALL;
 use oxitone_core::{
     AppState, ChannelGroups, ChannelLayout, Grouping, PipelineKind, Plugin, PluginSettings,
-    Profile, Registry, Saver, WindowState,
+    Profile, Registry, Saver,
 };
 use oxitone_pw::{Device, EngineHandle, Event};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
+use crate::autostart::Autostart;
 use curves::CurveSet;
 use plugins::{Editor, PluginUi};
 
@@ -40,6 +42,11 @@ pub struct Context {
     pub profile_name: String,
     pub profile: Profile,
     pub engine: EngineHandle,
+    /// Start with the window hidden.
+    pub start_hidden: bool,
+    /// Whether a tray host is on the bus at start.
+    pub tray_host: bool,
+    pub autostart: Autostart,
 }
 
 thread_local! {
@@ -63,24 +70,49 @@ pub fn post_event(event: Event) {
     }
 }
 
+/// Shows the window, or raises it. Callable from any thread.
+pub fn activate() {
+    if let Err(e) = slint::invoke_from_event_loop(|| with_app(|app| app.show_window())) {
+        log::warn!("cannot show the window: {e}");
+    }
+}
+
 /// Shows an error in the window. Callable from any thread.
 pub fn post_error(message: String) {
     let _ = slint::invoke_from_event_loop(move || with_app(|app| app.show_message(&message)));
 }
 
-/// Shows the window and runs the event loop until the window is closed or
-/// the loop is quit. Returns the engine handle for shutdown, whatever the
-/// outcome; pending saves are written before this returns.
+/// Reports whether a tray host is on the bus. Callable from any thread.
+pub fn post_tray_host(available: bool) {
+    let _ = slint::invoke_from_event_loop(move || with_app(|app| app.set_tray_host(available)));
+}
+
+/// Shows the window and runs the event loop until it is quit (the window
+/// only hides). Returns the engine handle for shutdown, whatever the outcome;
+/// pending saves are written before this returns.
 pub fn run(
     window: MainWindow,
+    tray: Tray,
     context: Context,
 ) -> (EngineHandle, Result<(), slint::PlatformError>) {
-    let app = App::new(&window, context);
+    let (start_hidden, tray_host) = (context.start_hidden, context.tray_host);
+    let app = App::new(&window, tray, context);
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
     app.restore_geometry(&window);
-    let result = window.show().and_then(|()| slint::run_event_loop());
-    app.save_geometry(&window);
-    let _ = window.hide();
+    if !start_hidden {
+        app.show_window();
+    } else if !tray_host {
+        // Hidden with no tray, the window could only come back by
+        // launching OxiTone again.
+        log::warn!("no system tray: showing the window despite --hidden");
+        app.show_window();
+    }
+    let result = slint::run_event_loop_until_quit();
+    // A hidden window saved its geometry when it hid.
+    if app.is_window_shown() {
+        app.save_geometry(&window);
+        let _ = window.hide();
+    }
     APP.with(|slot| slot.borrow_mut().take());
     let engine = app.engine.take().expect("the engine is taken only here");
     // Callbacks hold weak references, so this drops the app and with it the
@@ -102,6 +134,7 @@ struct Model {
     devices: Vec<Device>,
     device_status: String,
     selected_plugin: usize,
+    tray_host: bool,
 }
 
 impl Model {
@@ -148,10 +181,12 @@ pub struct App {
     /// a view.
     views: Vec<Option<Box<dyn PluginUi>>>,
     curves: RefCell<CurveSet>,
+    tray: Tray,
+    autostart: Autostart,
 }
 
 impl App {
-    fn new(window: &MainWindow, context: Context) -> Rc<App> {
+    fn new(window: &MainWindow, tray: Tray, context: Context) -> Rc<App> {
         let mut views: Vec<Option<Box<dyn PluginUi>>> =
             context.registry.iter().map(|_| None).collect();
         for view in plugins::all() {
@@ -178,6 +213,7 @@ impl App {
             devices: Vec::new(),
             device_status: String::new(),
             selected_plugin: 0,
+            tray_host: context.tray_host,
         };
         model.regroup();
         let app = Rc::new(App {
@@ -188,9 +224,13 @@ impl App {
             engine: RefCell::new(Some(context.engine)),
             model: RefCell::new(model),
             views,
+            tray,
+            autostart: context.autostart,
         });
         app.bind(window);
+        app.bind_shell(window);
         app.count_frames(window);
+        app.tray.set_host_available(app.model.borrow().tray_host);
         app.push_all(window);
         app
     }
@@ -288,6 +328,7 @@ impl App {
         self.push_profiles(window);
         self.push_plugins(window);
         self.push_groups(window);
+        self.push_settings(window);
         self.refresh_plugin_state();
     }
 
@@ -296,6 +337,8 @@ impl App {
         let host = window.global::<Host>();
         host.set_enabled(model.state.pipeline(KIND).enabled);
         host.set_device_status(model.device_status.as_str().into());
+        drop(model);
+        self.push_tray_pipeline();
     }
 
     fn push_devices(&self, window: &MainWindow) {
@@ -331,6 +374,8 @@ impl App {
             model.profiles.iter().map(|p| p.as_str().into()).collect(),
         ));
         host.set_profile_index(index.map_or(-1, |i| i as i32));
+        drop(model);
+        self.push_tray_profiles();
     }
 
     fn push_plugins(&self, window: &MainWindow) {
@@ -504,10 +549,12 @@ impl App {
 
     // ---- host actions ---------------------------------------------------
 
+    /// Turns the pipeline on or off, from the window or the tray.
     fn set_enabled(&self, enabled: bool) {
         self.model.borrow_mut().state.pipeline_mut(KIND).enabled = enabled;
         self.with_engine(|engine| engine.set_enabled(enabled));
         self.save_state();
+        self.with_window(|window| self.push_pipeline(window));
     }
 
     fn select_device(&self, index: i32) {
@@ -797,42 +844,6 @@ impl App {
         if let Some(Some(view)) = self.views.get(index) {
             self.with_window(|window| view.edited(window, settings.as_ref()));
         }
-    }
-
-    // ---- window geometry ------------------------------------------------
-
-    fn restore_geometry(&self, window: &MainWindow) {
-        let Some(geometry) = self.model.borrow().state.window else {
-            return;
-        };
-        window
-            .window()
-            .set_size(slint::LogicalSize::new(geometry.width, geometry.height));
-        window.window().set_maximized(geometry.maximized);
-    }
-
-    fn save_geometry(&self, window: &MainWindow) {
-        let maximized = window.window().is_maximized();
-        let size = window
-            .window()
-            .size()
-            .to_logical(window.window().scale_factor());
-        {
-            let mut model = self.model.borrow_mut();
-            let previous = model.state.window;
-            // A maximized window's size is the screen's; keep the size it
-            // returns to.
-            let (width, height) = match (maximized, previous) {
-                (true, Some(p)) => (p.width, p.height),
-                _ => (size.width, size.height),
-            };
-            model.state.window = Some(WindowState {
-                width,
-                height,
-                maximized,
-            });
-        }
-        self.save_state();
     }
 }
 

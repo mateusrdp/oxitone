@@ -9,3 +9,4 @@ Terminal=false
 Categories=AudioVideo;Audio;Mixer;
 Keywords=equalizer;eq;pipewire;audio;sound;
 StartupNotify=false
+StartupWMClass=io.github.oxitone.OxiTone

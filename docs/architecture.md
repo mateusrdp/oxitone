@@ -7,6 +7,9 @@ OxiTone is one process that owns both its PipeWire graph objects and its UI. It 
 | Main (Slint) | UI, the edited profile, curve evaluation and drawing | `EngineHandle` (commands), `slint::invoke_from_event_loop` (events) |
 | `oxitone-saver` | debounced profile and state writes, file operations | an `mpsc` channel |
 | `oxitone-signals` | waits for SIGINT, SIGTERM and SIGHUP | `slint::invoke_from_event_loop` |
+| zbus (its executor and I/O threads) | the session bus: `Activate` from a later launch | `slint::invoke_from_event_loop` |
+| `oxitone-tray-host` | blocks on `NameOwnerChanged` for the tray host | `slint::invoke_from_event_loop` |
+| ksni (inside Slint's tray) | the StatusNotifierItem and its menu | Slint's own channel into the event loop |
 | `oxitone-pw` | PipeWire main loop: registry, metadata, nodes, links | the command channel, an event callback |
 | PipeWire data loop | the filter's real-time `process` callback | lock-free hand-over rings only |
 
@@ -28,7 +31,7 @@ oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp
   - profiles, the store and the debounced `Saver`;
   - Equalizer APO import and export.
 - **`oxitone-pw`** holds the PipeWire integration: the engine thread, the safe `DspFilter` wrapper over `pw_filter`, the registry model (`Graph`) and the output pipeline's reconciliation.
-- **`oxitone-app`** is the binary: the Slint UI (`src/ui`, `ui/*.slint`), the curve renderer, and start-up and shutdown. The tray and single-instance handling arrive in M5.
+- **`oxitone-app`** is the binary: the Slint UI (`src/ui`, `ui/*.slint`), the curve renderer, the tray (`src/ui/shell.rs`), single-instance handling (`src/bus.rs`), the autostart entry (`src/autostart.rs`), and start-up and shutdown.
 
 ## Real-time data flow
 
@@ -98,8 +101,11 @@ Slint callbacks ──► App (main thread)
                      │                                  ├─ EngineHandle::set_profile ──► PipeWire thread
                      │                                  ├─ Saver::save_profile (debounced)
                      │                                  └─ CurveSet::update(plugin) → render → Curves.image
-                     └─ engine events ◄── invoke_from_event_loop ◄── PipeWire thread
-                         OutputDevice (target + layout), Devices, SampleRate, Stopped
+                     ├─ engine events ◄── invoke_from_event_loop ◄── PipeWire thread
+                     │   OutputDevice (target + layout), Devices, SampleRate, Stopped
+                     ├─ Tray (SystemTrayIcon) ◄── pushes ── window state, pipeline, profiles
+                     │        └── menu and clicks ──► the same App actions as the window
+                     └─ Activate, tray host ◄── invoke_from_event_loop ◄── zbus threads
 ```
 
 - **Host and plugins.** The host (`ui/main.slint`, `src/ui/mod.rs`) shows the pipeline switch, the device and profile selectors, the plugin list from the registry with bypass switches, and the channel-group selector. Plugin views (`ui/plugins/`) talk to their Rust bindings through their own globals and edit settings only through an `Editor`. The selected plugin's view is chosen by plugin id in `views.slint`.
@@ -107,7 +113,13 @@ Slint callbacks ──► App (main thread)
 - **Profiles.** Switching loads the profile through `Saver::with_store`, after pending writes. Create, rename, duplicate and delete run there too and re-read the list. The active profile, the device choice, the pipeline switch and the window size are kept in `state.json`.
 - **Curves.** `CurveSet` keeps one dB array per plugin, evaluated at one frequency per pixel column, and re-evaluates only the edited plugin. `CurveRenderer` draws the selected plugin's curve, filled to 0 dB, over the combined curve of the plugins that are not bypassed, with tiny-skia into one of two reused `SharedPixelBuffer`s. Slint draws the grid, labels and band handles on top, using the same axis mapping (`Curves` global, `curves::x_for` and `y_for`).
 - **Rendering** happens only when a shown property changes. The view reports its physical size through `Curves.resized`, and the image is redrawn on edits, profile or group changes, rate changes and resizes. Nothing polls.
-- **Shutdown.** Closing the window, or a termination signal through the signal thread, ends the event loop. The window geometry is saved, the app drops (the saver writes what is pending), and the engine tears down the graph.
+- **Window and tray** (`src/ui/shell.rs`, D44–D46):
+  - The event loop runs until it is quit, so closing the window only hides it (no taskbar entry) and audio keeps being processed. A hidden window renders nothing. The geometry is saved whenever the window hides.
+  - The tray is a separate Slint component without shared globals. The app pushes the window state, the pipeline switch and the profile list to it wherever it pushes them to the window, and the tray's menu calls the same `App` actions as the window, so both always agree.
+  - The tray icon is registered only while a StatusNotifierWatcher owns its bus name.
+- **Single instance** (`src/bus.rs`, D47). At start-up, after the signals are blocked, the app claims `io.github.oxitone.OxiTone` on the session bus. If another instance owns it, the app calls its `Activate` (unless started with `--hidden`) and exits before touching profiles or the graph.
+- **Settings.** A popup from the header holds the Appearance choice (D50), the autostart switch (`src/autostart.rs`, D48) and Quit.
+- **Shutdown.** Quit from the tray or the settings, or a termination signal through the signal thread, ends the event loop. The geometry is saved if the window is still shown, the app drops (the saver writes what is pending), the engine tears down the graph, and the bus name is released last.
 
 ## PipeWire graph (output pipeline)
 

@@ -94,3 +94,17 @@ With `RUST_LOG=oxitone::render=debug` every rendered frame is logged (FemtoVG re
 
 Frames appear only for changes to what is shown and for pointer interaction.
 
+M5, with the window hidden through the tray (the release build with LTO, Xvfb, openbox):
+
+- 0 frames while hidden, also while sinks were added and removed. A minimised window rendered nothing either.
+- CPU time per thread over 30 s, from `/proc/<pid>/task/*/stat` (10 ms resolution), while a 1 kHz tone played through the +12 dB profile:
+
+| Thread | Window hidden | Window shown, idle |
+|---|---:|---:|
+| `pw-data-loop` (the audio callback) | 20 ms (0.07 %) | 30 ms (0.10 %) |
+| main (Slint), `oxitone-pw`, `oxitone-saver`, `oxitone-signals` | 0 ms | 0 ms |
+| zbus, `async-io`, `oxitone-tray-host`, ksni | 0 ms | 0 ms |
+| Mesa `llvmpipe` render threads | 0 ms | 0 ms |
+
+With the window hidden, the only CPU use is audio processing, which is the M5 acceptance criterion. A second launch handing over to the running instance took 9 ms from start to exit.
+
