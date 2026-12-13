@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.oxitone.OxiTone</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>OxiTone</name>
+  <summary>Equalizer for PipeWire</summary>
+  <developer id="io.github.mateusrdp">
+    <name>mateusrdp</name>
+  </developer>
+
+  <description>
+    <p>
+      OxiTone equalizes everything your computer plays and, if you turn it on, what your
+      microphone records. It sits in PipeWire as a virtual output and input device and adds
+      no latency.
+    </p>
+    <ul>
+      <li>A 32-band graphic equalizer and a parametric equalizer with any number of bands</li>
+      <li>Any channel layout, from mono to 7.1 and beyond, with settings per speaker group</li>
+      <li>Response curves you can edit with the mouse and keyboard</li>
+      <li>Profiles for output and input, and Equalizer APO / AutoEQ import and export</li>
+      <li>A tray icon to switch profiles and turn each pipeline on or off</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">io.github.oxitone.OxiTone.desktop</launchable>
+  <provides>
+    <binary>oxitone</binary>
+    <id>io.github.oxitone.OxiTone.desktop</id>
+  </provides>
+
+  <url type="homepage">https://github.com/mateusrdp/oxitone</url>
+  <url type="bugtracker">https://github.com/mateusrdp/oxitone/issues</url>
+  <url type="vcs-browser">https://github.com/mateusrdp/oxitone</url>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Mixer</category>
+  </categories>
+  <keywords>
+    <keyword>equalizer</keyword>
+    <keyword>EQ</keyword>
+    <keyword>PipeWire</keyword>
+    <keyword>AutoEQ</keyword>
+  </keywords>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>The parametric equalizer on the output</caption>
+      <image>https://raw.githubusercontent.com/mateusrdp/oxitone/main/docs/screenshots/output-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The input pipeline in the dark scheme</caption>
+      <image>https://raw.githubusercontent.com/mateusrdp/oxitone/main/docs/screenshots/input-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The graphic equalizer</caption>
+      <image>https://raw.githubusercontent.com/mateusrdp/oxitone/main/docs/screenshots/output-dark.png</image>
+    </screenshot>
+  </screenshots>
+
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+
+  <content_rating type="oars-1.1"/>
+
+  <!-- The release entry is stamped in by packaging/set-version.sh during the build,
+       because versions live in the git tags. -->
+  <releases/>
+</component>
