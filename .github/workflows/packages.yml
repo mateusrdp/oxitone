@@ -28,6 +28,11 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    # Containers default to sh, which is dash on Debian.
+    shell: bash
+
 env:
   # Pull requests and manual runs get a pre-release version.
   VERSION: ${{ inputs.version || format('0.0.0-ci.{0}', github.run_number) }}
