@@ -29,26 +29,31 @@ pub fn props_pod(gain: f32, channels: usize) -> Option<Vec<u8>> {
 }
 
 /// The gain a `Props` parameter applies: the master volume times the mean
-/// channel volume. A parameter that carries neither is at unity, and
-/// `None` means it is not a `Props` object at all.
+/// channel volume. `None` for a parameter that carries no volume: a device
+/// node reports its converter's Props (the volumes) and then its driver's
+/// (for an ALSA sink: device, card and latency settings), and the second
+/// must not be read as unity.
 pub fn gain_of(props: &[u8]) -> Option<f32> {
     let (_, Value::Object(object)) = PodDeserializer::deserialize_any_from(props).ok()? else {
         return None;
     };
-    let mut master = 1.0;
-    let mut channels = 1.0;
+    let mut master = None;
+    let mut channels = None;
     for property in &object.properties {
         match (property.key, &property.value) {
-            (spa_sys::SPA_PROP_volume, Value::Float(v)) => master = *v,
+            (spa_sys::SPA_PROP_volume, Value::Float(v)) => master = Some(*v),
             (spa_sys::SPA_PROP_channelVolumes, Value::ValueArray(ValueArray::Float(v)))
                 if !v.is_empty() =>
             {
-                channels = v.iter().sum::<f32>() / v.len() as f32;
+                channels = Some(v.iter().sum::<f32>() / v.len() as f32);
             }
             _ => {}
         }
     }
-    Some(master * channels)
+    if master.is_none() && channels.is_none() {
+        return None;
+    }
+    Some(master.unwrap_or(1.0) * channels.unwrap_or(1.0))
 }
 
 #[cfg(test)]
@@ -83,15 +88,19 @@ mod tests {
     }
 
     #[test]
-    fn a_parameter_without_volumes_is_unity_and_a_non_object_is_rejected() {
+    fn a_driver_parameter_without_volumes_and_a_non_object_are_ignored() {
+        // What an ALSA sink's driver reports after the converter's volumes.
         let object = Value::Object(Object {
             type_: spa_sys::SPA_TYPE_OBJECT_Props,
             id: spa_sys::SPA_PARAM_Props,
-            properties: vec![Property::new(spa_sys::SPA_PROP_mute, Value::Bool(false))],
+            properties: vec![
+                Property::new(spa_sys::SPA_PROP_device, Value::String("hw:1,9".into())),
+                Property::new(spa_sys::SPA_PROP_latencyOffsetNsec, Value::Long(0)),
+            ],
         });
         let (cursor, _) =
             PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &object).unwrap();
-        assert_eq!(gain_of(&cursor.into_inner()), Some(1.0));
+        assert_eq!(gain_of(&cursor.into_inner()), None);
         let (cursor, _) =
             PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Int(3)).unwrap();
         assert_eq!(gain_of(&cursor.into_inner()), None);
