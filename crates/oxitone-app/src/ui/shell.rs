@@ -1,6 +1,7 @@
 //! The window's life around the editor: showing and hiding it, its
-//! geometry and the tray icon. Closing hides the window; the app keeps
-//! processing until it is quit from the tray or a signal.
+//! geometry, the tray icon and the settings. Closing hides the window; the
+//! app keeps processing until it is quit from the tray, the settings or a
+//! signal.
 
 use std::rc::Rc;
 
@@ -9,7 +10,7 @@ use slint::winit_030::WinitWindowAccessor;
 
 use oxitone_core::WindowState;
 
-use super::{App, KIND, MainWindow, string_model};
+use super::{App, Host, KIND, MainWindow, string_model};
 
 impl App {
     pub(super) fn bind_shell(self: &Rc<Self>, window: &MainWindow) {
@@ -20,6 +21,17 @@ impl App {
             }
             slint::CloseRequestResponse::HideWindow
         });
+
+        let host = window.global::<Host>();
+        host.on_set_autostart(self.handler1(App::set_autostart));
+        // Another tool may have changed the entry since the last look.
+        let weak = Rc::downgrade(self);
+        host.on_settings_opened(move || {
+            if let Some(app) = weak.upgrade() {
+                app.with_window(|window| app.push_settings(window));
+            }
+        });
+        host.on_quit(quit);
 
         let tray = &self.tray;
         tray.on_toggle_window(self.handler0(App::toggle_window));
@@ -140,6 +152,7 @@ impl App {
         log::info!("system tray {state}");
         self.model.borrow_mut().tray_host = available;
         self.tray.set_host_available(available);
+        self.with_window(|window| window.global::<Host>().set_tray_available(available));
     }
 
     pub(super) fn push_tray_profiles(&self) {
@@ -154,6 +167,24 @@ impl App {
     pub(super) fn push_tray_pipeline(&self) {
         let enabled = self.model.borrow().state.pipeline(KIND).enabled;
         self.tray.set_output_enabled(enabled);
+    }
+
+    // ---- settings -------------------------------------------------------
+
+    /// Shows the autostart entry's real state, whatever wrote or removed it.
+    pub(super) fn push_settings(&self, window: &MainWindow) {
+        let host = window.global::<Host>();
+        host.set_autostart(self.autostart.is_enabled());
+        host.set_tray_available(self.model.borrow().tray_host);
+    }
+
+    fn set_autostart(&self, enabled: bool) {
+        let path = self.autostart.path().display();
+        match self.autostart.set_enabled(enabled) {
+            Ok(()) => log::info!("autostart {}: {path}", if enabled { "on" } else { "off" }),
+            Err(e) => self.show_message(&format!("Cannot change {path}: {e}")),
+        }
+        self.with_window(|window| self.push_settings(window));
     }
 }
 

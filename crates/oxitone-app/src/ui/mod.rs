@@ -21,6 +21,7 @@ use oxitone_core::{
 use oxitone_pw::{Device, EngineHandle, Event};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
+use crate::autostart::Autostart;
 use curves::CurveSet;
 use plugins::{Editor, PluginUi};
 
@@ -45,6 +46,7 @@ pub struct Context {
     pub start_hidden: bool,
     /// Whether a tray host is on the bus at start.
     pub tray_host: bool,
+    pub autostart: Autostart,
 }
 
 thread_local! {
@@ -180,6 +182,7 @@ pub struct App {
     views: Vec<Option<Box<dyn PluginUi>>>,
     curves: RefCell<CurveSet>,
     tray: Tray,
+    autostart: Autostart,
 }
 
 impl App {
@@ -222,6 +225,7 @@ impl App {
             model: RefCell::new(model),
             views,
             tray,
+            autostart: context.autostart,
         });
         app.bind(window);
         app.bind_shell(window);
@@ -324,6 +328,7 @@ impl App {
         self.push_profiles(window);
         self.push_plugins(window);
         self.push_groups(window);
+        self.push_settings(window);
         self.refresh_plugin_state();
     }
 

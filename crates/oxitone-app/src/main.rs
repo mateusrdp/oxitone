@@ -4,15 +4,16 @@
 //! SIGTERM or SIGHUP removes OxiTone's nodes and exits. Only one instance
 //! runs per session: a later launch shows the running one's window.
 
+mod autostart;
 mod bus;
 mod signals;
 mod ui;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use autostart::Autostart;
 use bus::Instance;
 use oxitone_core::{AppState, Debounce, PipelineKind, Profile, ProfileStore, Registry, Saver};
 use oxitone_pw::OutputConfig;
@@ -91,10 +92,13 @@ fn main() -> ExitCode {
             None
         }
     };
-    let Some(root) = config_root() else {
+    // `$XDG_CONFIG_HOME`, defaulting to `~/.config`.
+    let Some(config_dir) = directories::BaseDirs::new().map(|dirs| dirs.config_dir().to_owned())
+    else {
         log::error!("cannot determine the configuration directory (is HOME set?)");
         return ExitCode::FAILURE;
     };
+    let root = config_dir.join("oxitone");
     let registry = Arc::new(Registry::builtin());
     let store = ProfileStore::new(root);
     for kind in PipelineKind::ALL {
@@ -173,6 +177,7 @@ fn main() -> ExitCode {
         engine,
         start_hidden: options.hidden,
         tray_host,
+        autostart: Autostart::new(&config_dir, std::env::current_exe().ok().as_deref()),
     };
     let (engine, ui_result) = ui::run(window, tray, context);
     let engine_result = engine.shutdown();
@@ -190,11 +195,6 @@ fn main() -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
-}
-
-/// `$XDG_CONFIG_HOME/oxitone`, defaulting to `~/.config/oxitone`.
-fn config_root() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|dirs| dirs.config_dir().join("oxitone"))
 }
 
 /// Hands over to the instance that is already running: shows its window,
