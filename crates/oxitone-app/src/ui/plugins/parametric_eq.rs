@@ -237,7 +237,7 @@ impl PluginUi for ParametricEqView {
         ui.on_import_file({
             let (editor, window) = (editor.clone(), window.as_weak());
             move || {
-                let (editor, window) = (editor.clone(), window.clone());
+                let (editor, window) = (editor.pinned(), window.clone());
                 spawn_dialog(async move {
                     let Some(file) = rfd::AsyncFileDialog::new()
                         .set_title("Import Equalizer APO / AutoEQ preset")
@@ -269,7 +269,7 @@ impl PluginUi for ParametricEqView {
         ui.on_export_file({
             let window = window.as_weak();
             move || {
-                let (editor, window) = (editor.clone(), window.clone());
+                let (editor, window) = (editor.pinned(), window.clone());
                 spawn_dialog(async move {
                     let Some(file) = rfd::AsyncFileDialog::new()
                         .set_title("Export Equalizer APO preset")

@@ -7,7 +7,7 @@ pub mod filter;
 pub mod graph;
 pub mod pipeline;
 
-pub use engine::{Command, Device, EngineHandle, Event, OutputConfig, spawn};
+pub use engine::{Command, Device, EngineConfig, EngineHandle, Event, PipelineConfig, spawn};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -10,7 +10,7 @@ use std::rc::Weak;
 
 use oxitone_core::PluginSettings;
 
-use super::{App, MainWindow};
+use super::{App, MainWindow, Target};
 
 /// Binding between a plugin's settings and its Slint view.
 pub trait PluginUi {
@@ -40,17 +40,34 @@ pub fn all() -> Vec<Box<dyn PluginUi>> {
     ]
 }
 
-/// Edits the selected channel group's settings of one plugin. Every edit
-/// is applied to the running chain, saved (debounced) and redrawn.
+/// Edits one plugin's settings in the shown pipeline and channel group.
+/// Every edit is applied to the running chain, saved (debounced) and
+/// redrawn.
 #[derive(Clone)]
 pub struct Editor {
     app: Weak<App>,
     plugin: usize,
+    /// Fixed pipeline and group; `None` follows what the window shows.
+    target: Option<Target>,
 }
 
 impl Editor {
     pub(super) fn new(app: Weak<App>, plugin: usize) -> Self {
-        Editor { app, plugin }
+        Editor {
+            app,
+            plugin,
+            target: None,
+        }
+    }
+
+    /// An editor fixed to the pipeline and group shown now, for edits that
+    /// complete later (file dialogs): switching tabs or groups meanwhile
+    /// must not send them elsewhere.
+    pub fn pinned(&self) -> Self {
+        Editor {
+            target: self.app.upgrade().map(|app| app.target()),
+            ..self.clone()
+        }
     }
 
     /// Changes the settings in place. Nothing happens if `f` leaves them
@@ -58,7 +75,7 @@ impl Editor {
     pub fn edit<S: PluginSettings>(&self, f: impl FnOnce(&mut S)) {
         if let Some(app) = self.app.upgrade() {
             let mut f = Some(f);
-            app.edit_plugin(self.plugin, &mut |settings| {
+            app.edit_plugin(self.plugin, self.target.as_ref(), &mut |settings| {
                 if let (Some(s), Some(f)) = (settings.as_any_mut().downcast_mut::<S>(), f.take()) {
                     f(s);
                 }
@@ -70,12 +87,8 @@ impl Editor {
     pub fn settings<S: PluginSettings + Clone + Default>(&self) -> S {
         self.app
             .upgrade()
-            .and_then(|app| {
-                app.plugin_settings(self.plugin)
-                    .as_any()
-                    .downcast_ref::<S>()
-                    .cloned()
-            })
+            .and_then(|app| app.plugin_settings(self.plugin, self.target.as_ref()))
+            .and_then(|settings| settings.as_any().downcast_ref::<S>().cloned())
             .unwrap_or_default()
     }
 

@@ -108,3 +108,13 @@ M5, with the window hidden through the tray (the release build with LTO, Xvfb, o
 
 With the window hidden, the only CPU use is audio processing, which is the M5 acceptance criterion. A second launch handing over to the running instance took 9 ms from start to exit.
 
+M6, with both pipelines processing (the release build, Xvfb, no window manager): a stereo 1 kHz tone played through OxiTone Output (+6 dB profile) while `pw-record` recorded OxiTone Input (+12 dB profile), 30 s per column:
+
+| Thread | Window hidden | Window shown, idle |
+|---|---:|---:|
+| `pw-data-loop` (both filters' callbacks) | 60 ms (0.20 %) | 60 ms (0.20 %) |
+| main (Slint) and the other six `oxitone` threads, `oxitone-pw`, `oxitone-saver`, `oxitone-signals`, `oxitone-tray-host` | 0 ms | 0 ms |
+| zbus, `async-io`, `blocking-1`, Mesa `llvmpipe` | 0 ms | 0 ms |
+
+0 frames were rendered in either 30 s period. The data-loop time covers two chains in this run, against one in M5. While nothing records from OxiTone Input, the input chain and the capture device stay idle (D52), so the input pipeline costs nothing then.
+

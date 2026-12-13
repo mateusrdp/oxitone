@@ -2,7 +2,7 @@
 
 A performance-focused equalizer for PipeWire, written in Rust. It is the first stage of an EasyEffects-style multi-plugin app.
 
-> **Status:** early development (milestones M1 to M5 of [`docs/plan.md`](docs/plan.md)). The output pipeline runs with both equalizers, profiles, a Slint UI and a tray icon. The input pipeline is still to come.
+> **Status:** early development (milestones M1 to M6 of [`docs/plan.md`](docs/plan.md)). The output and input pipelines run with both equalizers, profiles, a Slint UI and a tray icon. Packaging polish (M7) is next.
 
 ## Features
 
@@ -11,21 +11,22 @@ Done:
 - A 32-band 1/3-octave graphic EQ with band-interaction compensation, and a parametric EQ with an unlimited number of bands (bell, shelves, pass filters, notch, band pass, all pass).
 - Click-free parameter changes through a 10 ms crossfade.
 - PipeWire output pipeline: apps → virtual sink "OxiTone Output" → one N-channel `pw_filter` running Graphic EQ → Parametric EQ → the default device. It handles any channel layout the device exposes and follows default-device changes.
+- PipeWire input pipeline (off until turned on): the capture device → its own chain → virtual source "OxiTone Input", which becomes the default source so apps record the processed microphone. Neither pipeline ever uses OxiTone's own nodes or a sink monitor as its device, so they cannot feed each other.
 - A plugin registry: a new plugin needs only its implementation plus one registration line. Each plugin can be bypassed without clicks.
 - Channel groups: settings are linked across all channels by default and can be split by speaker role (front, centre, LFE, surrounds, rears) or into individual channels.
 - Profiles per pipeline, stored as versioned JSON, with the built-ins Flat, Music, Movie, Game and Voice. Writes are atomic and debounced.
 - Equalizer APO / AutoEQ `ParametricEQ.txt` import and export.
 - A Slint UI:
-  - an on/off switch for the pipeline, a device selector (follow the system default or a fixed device) and profile management (create, rename, duplicate, delete);
+  - Output and Input tabs, each with its own on/off switch, device selector (follow the system default or a fixed device) and profile management (create, rename, duplicate, delete);
   - the plugin list with bypass switches and a channel-group selector that follows the device's layout;
   - graphic EQ sliders, and a parametric band table with Equalizer APO import and export;
   - response curves for each plugin and for the whole chain. The parametric curve is editable: drag a point for frequency and gain, scroll for Q, double-click to add a band, right-click for type and delete, and use the arrow keys (Shift for fine steps) and Page Up/Down to nudge the selected band.
 - The UI renders only when something it shows changes, and a curve redraw takes under 1 ms at 1920 px.
-- A tray icon: a left click shows or hides the window, and its menu turns the output pipeline on or off, picks its profile and quits. Closing the window hides it and audio keeps being processed; a hidden window renders nothing.
+- A tray icon: a left click shows or hides the window, and its menu turns each pipeline on or off, picks each pipeline's profile and quits. Closing the window hides it and audio keeps being processed; a hidden window renders nothing.
 - One instance per session: launching OxiTone again shows the running one's window.
 - Settings: Appearance (follow the desktop, light or dark), and "Start at login", which adds an XDG autostart entry that starts OxiTone hidden in the tray.
 
-Planned (see the plan): the input pipeline.
+Planned (see the plan): packaging polish (M7).
 
 ## Installing on Debian sid
 

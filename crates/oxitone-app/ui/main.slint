@@ -17,6 +17,9 @@ export enum NameAction { none, create, rename, duplicate }
 // list and channel groups. Plugin-specific state lives in each plugin's
 // own global.
 export global Host {
+    // The pipeline shown and edited: 0 output, 1 input.
+    in-out property <int> tab;
+    callback select-tab(int);
     in property <[PluginItem]> plugins;
     in property <int> selected-plugin;
     in-out property <bool> enabled: true;
@@ -67,9 +70,14 @@ export component Tray inherits SystemTrayIcon {
     in-out property <bool> output-enabled;
     in property <[string]> output-profiles;
     in property <int> output-profile;
+    in-out property <bool> input-enabled;
+    in property <[string]> input-profiles;
+    in property <int> input-profile;
     callback toggle-window();
     callback set-output-enabled(bool);
     callback select-output-profile(int);
+    callback set-input-enabled(bool);
+    callback select-input-profile(int);
     callback quit();
 
     // The tray needs a bitmap; rendered from data/io.github.oxitone.OxiTone.svg.
@@ -115,6 +123,29 @@ export component Tray inherits SystemTrayIcon {
         MenuSeparator { }
 
         MenuItem {
+            title: "Input";
+            checkable: true;
+            checked <=> root.input-enabled;
+            activated => {
+                root.set-input-enabled(root.input-enabled);
+            }
+        }
+
+        Menu {
+            title: "Input profile";
+            for name[index] in root.input-profiles: MenuItem {
+                title: name;
+                checkable: true;
+                checked: index == root.input-profile;
+                activated => {
+                    root.select-input-profile(index);
+                }
+            }
+        }
+
+        MenuSeparator { }
+
+        MenuItem {
             title: "Quit";
             activated => {
                 root.quit();
@@ -131,7 +162,6 @@ component Label inherits Text {
 component PipelineTab inherits Rectangle {
     in property <string> title;
     in property <bool> active;
-    in property <bool> available: true;
     callback clicked();
     min-width: 96px;
     height: 32px;
@@ -140,13 +170,11 @@ component PipelineTab inherits Rectangle {
 
     Text {
         text: root.title;
-        color: !root.available ? Palette.foreground.with-alpha(0.4)
-            : root.active ? Palette.accent-foreground : Palette.foreground;
+        color: root.active ? Palette.accent-foreground : Palette.foreground;
         font-weight: 600;
     }
 
     TouchArea {
-        enabled: root.available;
         clicked => {
             root.clicked();
         }
@@ -297,13 +325,18 @@ export component MainWindow inherits Window {
 
             PipelineTab {
                 title: "Output";
-                active: true;
+                active: Host.tab == 0;
+                clicked => {
+                    Host.select-tab(0);
+                }
             }
 
-            // The input pipeline arrives with M6.
             PipelineTab {
                 title: "Input";
-                available: false;
+                active: Host.tab == 1;
+                clicked => {
+                    Host.select-tab(1);
+                }
             }
 
             Rectangle {
@@ -311,7 +344,9 @@ export component MainWindow inherits Window {
             }
 
             Label {
-                text: Host.enabled ? "Processing" : "Off: audio plays directly to the device";
+                text: Host.enabled ? "Processing"
+                    : Host.tab == 0 ? "Off: audio plays directly to the device"
+                    : "Off: apps record directly from the device";
             }
 
             Switch {

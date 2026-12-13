@@ -16,7 +16,7 @@ use std::sync::Arc;
 use autostart::Autostart;
 use bus::Instance;
 use oxitone_core::{AppState, Debounce, PipelineKind, Profile, ProfileStore, Registry, Saver};
-use oxitone_pw::OutputConfig;
+use oxitone_pw::{EngineConfig, PipelineConfig};
 use signals::Signals;
 
 /// The application id: the desktop entry's name and the X11/Wayland app id.
@@ -112,12 +112,8 @@ fn main() -> ExitCode {
         log::error!("cannot read the state, using defaults: {e}");
         AppState::default()
     });
-    let profiles = store.list(PipelineKind::Output).unwrap_or_else(|e| {
-        log::error!("cannot list the output profiles: {e}");
-        Vec::new()
-    });
-    let profile_name = state.output.active_profile.clone();
-    let profile = load_profile(&store, &registry, &profile_name);
+    let [output, input] =
+        PipelineKind::ALL.map(|kind| load_pipeline(&store, &registry, &state, kind));
 
     let window = match ui::MainWindow::new() {
         Ok(window) => window,
@@ -147,12 +143,19 @@ fn main() -> ExitCode {
         log::error!("{e}");
         ui::post_error(format!("Saving failed: {e}"));
     });
-    let output = OutputConfig {
-        profile: profile.clone(),
-        device: state.output.device.clone(),
-        enabled: state.output.enabled,
+    let pipeline_config = |kind, start: &ui::PipelineStart| {
+        let state = state.pipeline(kind);
+        PipelineConfig {
+            profile: start.profile.clone(),
+            device: state.device.clone(),
+            enabled: state.enabled,
+        }
     };
-    let engine = oxitone_pw::spawn(registry.clone(), output, ui::post_event);
+    let config = EngineConfig {
+        output: pipeline_config(PipelineKind::Output, &output),
+        input: pipeline_config(PipelineKind::Input, &input),
+    };
+    let engine = oxitone_pw::spawn(registry.clone(), config, ui::post_event);
 
     std::thread::Builder::new()
         .name("oxitone-signals".into())
@@ -171,9 +174,8 @@ fn main() -> ExitCode {
         registry,
         saver,
         state,
-        profiles,
-        profile_name,
-        profile,
+        output,
+        input,
         engine,
         start_hidden: options.hidden,
         tray_host,
@@ -216,17 +218,33 @@ fn show_running(connection: &zbus::blocking::Connection, options: &Options) -> E
     }
 }
 
-/// A profile from disk, or a flat one if it cannot be read.
-fn load_profile(store: &ProfileStore, registry: &Registry, name: &str) -> Profile {
-    match store.load(PipelineKind::Output, name, registry) {
+/// A pipeline's profile list and active profile from disk, with a flat
+/// profile if it cannot be read.
+fn load_pipeline(
+    store: &ProfileStore,
+    registry: &Registry,
+    state: &AppState,
+    kind: PipelineKind,
+) -> ui::PipelineStart {
+    let profiles = store.list(kind).unwrap_or_else(|e| {
+        log::error!("cannot list the {kind:?} profiles: {e}");
+        Vec::new()
+    });
+    let profile_name = state.pipeline(kind).active_profile.clone();
+    let profile = match store.load(kind, &profile_name, registry) {
         Ok(profile) => {
-            log::info!("output profile: {name}");
+            log::info!("{kind:?} profile: {profile_name}");
             profile
         }
         Err(e) => {
-            log::error!("cannot load output profile {name:?}, using a flat one: {e}");
+            log::error!("cannot load {kind:?} profile {profile_name:?}, using a flat one: {e}");
             Profile::flat()
         }
+    };
+    ui::PipelineStart {
+        profiles,
+        profile_name,
+        profile,
     }
 }
 
