@@ -7,7 +7,7 @@ pub mod filter;
 pub mod graph;
 pub mod pipeline;
 
-pub use engine::{Command, EngineHandle, Event, spawn};
+pub use engine::{Command, Device, EngineConfig, EngineHandle, Event, PipelineConfig, spawn};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -21,4 +21,6 @@ pub enum Error {
     InvalidName,
     #[error("the PipeWire thread panicked")]
     ThreadPanicked,
+    #[error("the PipeWire thread has stopped")]
+    Stopped,
 }

@@ -50,10 +50,10 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Decision:** solo applies among enabled bands. If any enabled band is soloed, only the enabled soloed bands are audible.
 - **Reason:** this matches common EQ behaviour, and a disabled band never becomes audible by surprise.
 
-## D11: lock-free hand-over with a return ring
-- **Decision:** control → audio state travels as `Box<T>` through an `rtrb` SPSC ring. Replaced state goes back through a second ring sized for every state that can be in flight, and the control side frees it the next time it sends or collects.
-- **Alternatives:** `triple_buffer` (needs `Clone` state and keeps three copies); an `ArcSwap`-style pointer (the audio thread could drop the last reference); a mutex with `try_lock`.
-- **Reason:** wait-free in both directions, and the audio thread never frees memory. The receiver only accepts new state when it can retire the old.
+## D11: lock-free hand-over through a latest-value mailbox and a return ring
+- **Decision:** control → audio state travels as `Box<T>` through a single-slot mailbox (an `AtomicPtr` swapped by both sides). A newer state replaces one the audio thread has not taken yet, and the replaced one is freed on the control side. State the audio thread replaces goes back through an `rtrb` SPSC ring, which the control side empties on every send. The audio thread takes new state only when the ring has room.
+- **Alternatives:** an `rtrb` queue in both directions (the M2 design); `triple_buffer` (needs `Clone` state and keeps three copies); an `ArcSwap`-style pointer (the audio thread could drop the last reference); a mutex with `try_lock`.
+- **Reason:** wait-free in both directions, and the audio thread never frees memory. With a queue, updates piled up while the device was suspended (the passive filter, D16, runs no process callbacks), and the fifth change was lost. With the mailbox, sending never fails and only the latest state matters. *(Amended in M3.)*
 
 ## D12: one `pw_filter` per pipeline, through a thin unsafe wrapper
 - **Decision:** `DspFilter` wraps `pw_filter` directly through `pipewire-sys`. It registers two listeners with separate user data: state events on the main loop touch only `StatusData`, and `process` on the data loop touches only `RtData`. The filter is created with `RT_PROCESS`, MAP_BUFFERS DSP ports and ProcessLatency 0.
@@ -68,7 +68,7 @@ Each entry records the decision, the alternatives considered and the reason.
 ## D14: OxiTone's sink becomes the configured default; the target follows real-device defaults
 - **Decision:** set `default.configured.audio.sink` to `oxitone_output`. When `default.audio.sink` names a real device (because the user picked one in system settings), make it the target and take the default back. On quit, hand the configured default to the target device.
 - **Alternatives:** move each stream with `target.object` metadata; never touch the default.
-- **Reason:** apps reach the virtual sink without per-stream bookkeeping, and "follow system default" keeps working because the user's selection is reinterpreted as the output device. Device choice inside the app (M4) will set the target explicitly instead.
+- **Reason:** apps reach the virtual sink without per-stream bookkeeping, and "follow system default" keeps working because the user's selection is reinterpreted as the output device. A device chosen inside the app sets the target explicitly instead (D36).
 
 ## D15: destroy owned objects only by dropping their proxy
 - **Decision:** every object OxiTone creates (virtual sink, links) is destroyed only by dropping its proxy. The filter is destroyed only by `pw_filter_destroy`. Nodes are retired step by step, each step confirmed by the registry: unlink, filter, sink.
@@ -92,3 +92,285 @@ Each entry records the decision, the alternatives considered and the reason.
 ## D19: application id
 - **Decision:** the desktop entry uses the id `io.github.oxitone.OxiTone`. The repository is `github.com/mateusrdp/oxitone`.
 - **Open:** whether to change the id to match the repository owner (`io.github.mateusrdp.OxiTone`). This is cheap now and harder after packaging (M7).
+
+## D20: branch model
+- **Decision:** work happens in feature branches off `develop`, merged back into `develop` by PR (squash or rebase). `develop` is the default branch. At milestones, a PR from `develop` into `main` is merged with a merge commit, and releases are built from `main`. `scripts/create-github-repo.sh` applies these rulesets:
+  - `develop`: no deletion, no force-push, linear history and CI must pass. Admins may bypass.
+  - `main`: no deletion, no force-push, changes only through PRs, merge commits only and CI must pass. Nobody may bypass.
+  - `v*` tags: cannot be deleted or moved. Admins may bypass.
+- **Alternatives:** squash or rebase merges into `main`; fast-forwarding `main` with a direct push; an admin bypass on `main`.
+- **Reason:** squash and rebase merges create new commits, so `main` would no longer share history with `develop`, and later release PRs would replay old changes. Merge commits keep `develop` an ancestor of `main`, and the linear-history rule keeps merge commits out of `develop`. Claude works through the repository owner's account, so an admin bypass on `main` would also let its pushes skip the protection.
+
+## D21: releases and the apt repository *(what is built and published: superseded by D62)*
+- **Decision:** a manually started `Release` workflow, on `main` only. The version comes from the git tags (`packaging/next-version.sh`: patch, minor, major or a custom version). The workflow then:
+  1. builds the `.deb` with cargo-deb in a `debian:sid` container;
+  2. creates the tag and a GitHub release with the package;
+  3. rebuilds a signed apt repository from every final release (`packaging/build-apt-repo.sh`) and deploys it to GitHub Pages.
+- **Alternatives:** committing version bumps to `main`, which needs write access to a branch nobody may push to; a `gh-pages` branch holding the pool, which is extra state; an unsigned repository with `[trusted=yes]`.
+- **Reason:** `main` stays untouched by automation. The releases are the only state, so the site can always be rebuilt from them. apt verifies the repository's signature through `Signed-By`, which was tested locally, including rejection with the wrong key. Pre-releases go to the releases page but not to the apt repository. The version is stamped into `Cargo.toml` only inside the build, so `Cargo.toml` on the branches keeps a placeholder version.
+- **Open:** packages are amd64 only. *(The desktop entry and icon are packaged since M4, now that the program has a window.)*
+
+## D22: plugin model, an object-safe trait plus a typed biquad shortcut
+- **Decision:** `Plugin` is object-safe: id, display name and settings version (`PluginInfo`); default settings; decoding with migration; and `instantiate(rate, layout, initial)`, which returns a `Processor` and a `PluginControl`. Native EQs implement the typed `BiquadPlugin` instead (a settings type, a per-rate designer and coefficient computation) and are registered through the `Biquad<P>` adapter. Settings are held typed in memory behind `dyn PluginSettings`, with a blanket implementation for every serde type. The `Registry` order is the chain order. The built-in plugins live in `oxitone-core::plugins`.
+- **Alternatives:** settings kept as `serde_json::Value` and decoded on every change; a host that knows the concrete settings types; an enum of all plugins.
+- **Reason:** adding a plugin means one module plus one line in `register_builtin`; the chain, persistence and controller never change. A plugin backed by LV2 or a C library implements `Plugin` directly, and its control sends whatever state its processor needs. Typed settings make change detection a cheap `PartialEq` and avoid re-parsing JSON on every slider move. A per-rate designer keeps expensive set-up (the graphic EQ's interaction matrix) out of the update path.
+
+## D23: bypass crossfades to an empty bank
+- **Decision:** bypassing a plugin hands its bank an empty stage list. The bank crossfades to it and then skips processing entirely.
+- **Alternatives:** a bypass flag on the audio thread with its own ramp.
+- **Reason:** it reuses the click-free crossfade (D6) and costs nothing while bypassed (D9). `switching_profiles_while_running_is_click_free` covers it, and fails with the crossfade disabled.
+
+## D24: channel groups keyed by name, with fallbacks
+- **Decision:** the grouping (`linked`, `roles` or `individual`) is stored per profile and shared by all plugins. Groups are keyed `all`, by role (`front`, `center`, `lfe`, `surround`, `rear`, `other`), or by position name (`FL`, `AUX3`). A group without settings uses the broader groups that contain it (`FL` → `front` → `all`), then the plugin's defaults. Switching the grouping seeds each new group with the settings its channels used until then; settings of other groupings are kept.
+- **Alternatives:** groups keyed by channel index; a grouping per plugin.
+- **Reason:** profiles do not depend on the device: a profile written for 7.1 still works on stereo or on a pro-audio interface. Splitting never changes the sound by itself, and each group then owns its settings. One grouping per profile keeps the UI simple (one group selector).
+
+## D25: profile schema and preservation
+- **Decision:** a profile is `{ "version": 1, "grouping", "plugins": { "<id>": { "settings_version", "bypass", "groups": { "<group>": settings } } } }`. `profile::migrate` upgrades older files one version at a time. v0 is the unversioned pre-release shape (one linked settings object per plugin), exercised by a fixture. Files with a newer schema version are refused, so they are never overwritten. A plugin section that fails to decode (for example a newer `settings_version`), sections of unknown plugins, and unknown top-level fields are kept verbatim and written back. Editing such a known plugin replaces its preserved section. Duplicating copies the file byte for byte.
+- **Alternatives:** dropping what cannot be decoded; one file holding every profile.
+- **Reason:** files stay readable and diffable, older OxiTone versions do not destroy settings written by newer ones, and new plugins only add sections.
+
+## D26: built-in profiles are seeded once as ordinary files
+- **Decision:** Flat, Music, Movie, Game and Voice are written the first time a pipeline's profile directory is created. After that they are ordinary profiles that can be edited, renamed or deleted, and deleted ones stay deleted. They are graphic EQ curves (anchor points interpolated over log frequency), with the preamp set to cancel the largest boost. A missing or unreadable active profile falls back to an in-memory flat profile.
+- **Alternatives:** read-only built-ins compiled into the binary, with "save as" to edit them.
+- **Reason:** users can create, rename, duplicate and delete every profile in the same way, with no special cases in the UI. The preamp keeps every built-in from clipping at full scale.
+
+## D27: atomic, durable writes; profile names are file names
+- **Decision:** every write goes to a hidden `.<file>.tmp` in the same directory. It is fsynced, renamed over the target, and then the directory is fsynced. Profile names are used as file names, so they must be non-empty, at most 200 bytes, without `/`, control characters, a leading `.` or surrounding whitespace.
+- **Alternatives:** an escaped or slugged file name with the display name stored inside the file.
+- **Reason:** a crash or power loss leaves either the old or the new file, never a truncated one. Plain names keep the files easy to find and back up, which matches the requested layout (`<name>.json`). The fixed temporary name relies on the single writer of D28.
+
+## D28: debounced saving on a writer thread with an event-armed deadline
+- **Decision:** `Saver` owns a writer thread. Changes arrive as snapshots over a channel; the writer keeps the latest one per file and writes after a 500 ms quiet period, at most 5 s after the first unsaved change. While nothing is pending, the thread blocks on `recv()` with no deadline. File operations that must not race with pending saves (rename, delete, duplicate) run on the same thread through `with_store`, after everything pending has been written. Dropping the `Saver` writes what is pending.
+- **Alternatives:** saving on every change; saving only at interaction boundaries (slider released, profile switched, quit); a periodic flush timer.
+- **Reason:** a quiet period cannot be measured without a deadline, but this one exists only between a change and its write, so an idle app never wakes up. It is not polling and not a periodic timer. Fsync and serialisation stay off the UI and PipeWire threads. Ordering file operations behind pending writes means a late save cannot bring back a renamed or deleted profile. The 5 s cap keeps continuous editing from postponing a save indefinitely.
+
+## D29: Equalizer APO import, where it differs from EasyEffects
+- **Decision:** the parser follows EasyEffects' `equalizer_apo.cpp`: case-insensitive matching, filter numbers ignored, thousands separators in `Fc`, Q 2/3 for `LS`/`HS`, the shifted corner frequencies of the `6dB`/`12dB` shelves, and Q 100/3 for `NO`. It deviates in these ways:
+  - Several `Preamp` lines add up, as in Equalizer APO.
+  - A comma followed by anything other than groups of three digits is a decimal comma: `1,5` is 1.5, not 15.
+  - `BW Oct` is converted to Q.
+  - A Q given for `NO` or `AP` is used.
+  - `LS`/`HS 12dB` use Q 1/√2.
+  - `OFF` filters import as disabled bands.
+  - Gain on gainless types is dropped.
+  - Every skipped line or token is returned as a warning; `Channel:`, `GraphicEQ:` and other directives are reported, not applied.
+
+  Export writes `PK/LSC/HSC/LPQ/HPQ/BP/NO/AP`, with Gain only for bell and shelves, disabled bands as `OFF`, and no solo.
+- **Alternatives:** follow EasyEffects exactly; implement `Channel:` scoping by mapping it to groups.
+- **Reason:** the deviations either match Equalizer APO itself or keep information that EasyEffects drops, and AutoEQ files parse identically either way. Silently ignoring a `Channel:` line would apply per-channel filters to every channel; reporting it lets the UI warn. `Channel:` scoping can map onto groups (D24) later.
+
+## D30: profile changes go through the PipeWire thread
+- **Decision:** `ChainController` (in `oxitone-core`) owns the active profile and the per-plugin controls of the current chain. The engine holds it inside `OutputPipeline`; `Command::SetProfile` hands it a new profile, and only plugins whose effective settings changed compute new state. Chains rebuilt for a rate change start in the profile's state, with no fade-in.
+- **Alternatives:** computing coefficients on the UI thread and sending bank states to the engine.
+- **Reason:** only the PipeWire thread knows the current rate and layout, and it needs the profile anyway to rebuild chains. Applying a profile costs 50–70 µs per distinct group (`docs/performance.md`), which is negligible on that thread. The audio thread still receives everything lock-free (D11).
+
+## D31: SIGUSR1 reloads the active profile until the UI exists *(superseded by D34)*
+- **Decision:** the headless binary re-reads `state.json` and the active output profile on SIGUSR1. SIGHUP still quits.
+- **Alternatives:** repurpose SIGHUP (the daemon convention); a command-line client.
+- **Reason:** it makes profile switching on a running pipeline usable and testable before M4, with no extra code paths. SIGHUP is what a closing terminal sends, so it must keep removing OxiTone's nodes. The UI will replace this.
+
+## D32: configuration directory resolved by the app
+- **Decision:** `oxitone-app` resolves `$XDG_CONFIG_HOME/oxitone` (default `~/.config/oxitone`) with the `directories` crate. `oxitone-core` takes the root as a path.
+- **Reason:** core stays free of environment lookups and fully testable with temporary directories.
+
+## D33: Slint 1.19 with its default features and the Fluent style
+- **Decision:** use Slint 1.19 with its default features (winit with the FemtoVG OpenGL renderer and the software renderer as fallback, accessibility, system tray) and the Fluent style, which follows the desktop's light or dark scheme. Only `oxitone-app` requires Rust 1.95, which Slint needs; the library crates keep the workspace minimum of 1.85.
+- **Alternatives:** trimming features to winit and FemtoVG only; the Qt backend; raising the workspace minimum.
+- **Reason:** the defaults add no build dependencies beyond fontconfig (X11, Wayland, xkbcommon and OpenGL are loaded at runtime, as `ldd` confirms), and M5 needs the system tray. Raising the workspace minimum would switch on lints for let-chains across code the UI does not touch.
+
+## D34: threads and event delivery in the app
+- **Decision:** Slint owns the main thread. The PipeWire engine keeps its thread and delivers events with `slint::invoke_from_event_loop`. The UI state (`App`) lives in a thread-local slot on the Slint thread, which those closures (they must be `Send`) use to reach it; UI callbacks hold weak references to it. A dedicated thread waits for SIGINT, SIGTERM or SIGHUP with `sigwait` (D18) and quits the event loop the same way. After the loop ends, the window geometry is saved, the saver writes everything pending, and the engine shuts down. SIGUSR1 is gone: the UI switches profiles (supersedes D31).
+- **Alternatives:** an `mpsc` channel drained by the UI on a timer (polling); `Rc` state captured in closures (not `Send`); keeping the signal wait on the main thread (Slint needs it).
+- **Reason:** no polling and no timers. The UI wakes only for events. Weak references in callbacks let the app drop, and with it the saver, as soon as the loop ends.
+
+## D35: the UI owns the edited profile
+- **Decision:** the UI holds the active profile and the application state. Every edit updates the profile, then sends the whole profile with `EngineHandle::set_profile` and schedules saving it with `Saver::save_profile`. `ChainController` applies only the plugins whose effective settings changed (D30). Loading a profile, and creating, renaming, duplicating and deleting one, run through `Saver::with_store`, so pending writes of that profile reach the disk first.
+- **Alternatives:** sending per-parameter commands to the engine; loading profiles directly on the UI thread.
+- **Reason:** one code path for every kind of edit (sliders, curve, import, profile switch). A profile clone costs a few microseconds, far less than computing coefficients. Loading directly could read a profile while its latest edits still wait in the saver.
+
+## D36: device selection
+- **Decision:** the device selector offers "Follow system default" and every real sink (OxiTone's own nodes are never listed). Choosing a device pins the target (`Command::SetDevice`), stored as its node name in `state.json`. While a pinned device is missing, the pipeline follows the default as in D14 and the selector shows the device as "(not connected)"; it returns to the device when it reappears.
+- **Alternatives:** dropping the pin when the device disappears; moving streams with `target.object`.
+- **Reason:** unplugging a USB DAC should not lose the user's choice, and audio keeps playing on another device meanwhile.
+
+## D37: turning a pipeline off removes OxiTone from the path
+- **Decision:** the pipeline switch (`Command::SetEnabled`) hands the configured default back to the target device, then removes the filter and the virtual sink in the confirmed steps used for layout changes (D15). Turning it on recreates them. The default is taken back only once every link of the path to the device exists in the registry, so WirePlumber moves streams to a sink that already reaches the device.
+- **Alternatives:** bypassing every plugin while keeping the nodes.
+- **Reason:** "off" then means audio plays straight to the device, with no OxiTone node in between. Verified live: a stream playing throughout measured +12 dB (a +12 dB band) → 0 dB (off) → +12 dB (on).
+- **Learning:** a recording stream with `stream.capture.sink=true` targeted at the device is moved by WirePlumber along with the default, so it ends up on OxiTone's monitor and measures the unprocessed signal. Measurements need `node.dont-reconnect=true`.
+
+## D38: plugin views
+- **Decision:** each plugin's UI is a Slint view (`ui/plugins/<id>.slint`) with its own global, plus a Rust binding implementing `PluginUi` (`bind`, `show`, `edited`). Bindings edit settings only through an `Editor`, which applies the change to the selected channel group, the running chain, the saved profile and the curve. The host's plugin list, persistence and curves come from the registry. A new plugin's UI needs its view, its binding, and one line each in `ui/plugins/views.slint`, `ui/plugins/globals.slint` and `src/ui/plugins/mod.rs`; the host never changes. A plugin without a view shows a placeholder.
+- **Alternatives:** loading views at runtime with `slint-interpreter`; generating the dispatch in `build.rs`.
+- **Reason:** compiled views keep Slint's type checking and performance. The three registration lines are explicit and sit with the plugin views, not in the host.
+
+## D39: curves drawn with tiny-skia into a pixel buffer
+- **Decision:** curves are evaluated analytically at one frequency per pixel column (10 Hz to 22 kHz, log axis, ±24 dB) through an optional `Plugin::response`, which returns a `ResponseModel` built once per sample rate. They are drawn with tiny-skia into a `SharedPixelBuffer`. Only the edited plugin is re-evaluated; the combined curve is the sum of the plugins that are not bypassed. The grid and labels are static Slint items.
+- **Alternatives:** a Slint `Path` built from the same points.
+- **Reason:** measured through Slint's software renderer at 1920 × 400 px (`curve_redraw`), from an edit to finished pixels: tiny-skia 1.50 ms against 2.41 ms for `Path`. Building the path string alone cost 0.22 ms, and rasterising it 2.16 ms. The first tiny-skia version took 3.9 ms to draw. These changes brought it to 0.71 ms:
+  - The grid moved to Slint (0.8 ms for semi-transparent rectangles in tiny-skia).
+  - The two buffers are reused, and only the rows the previous frame touched are cleared (a fresh zeroed buffer cost 0.75 ms).
+  - Polylines are simplified to within 0.25 px.
+  - The combined curve is a 1 px hairline (a 1.25 px stroke cost 4× as much).
+  - The fill under the curve is not anti-aliased.
+
+## D40: two-way bindings for values pushed from Rust
+- **Decision:** controls that show values pushed from Rust (sliders, table cells, check boxes, combo boxes) are bound two-way to the plugin's global or to model rows. Band rows are updated in place when the band count is unchanged.
+- **Alternatives:** one-way bindings and replacing models on every push.
+- **Reason:** in Slint, a user interaction assigns the property and removes a one-way binding, so later pushes (a profile switch) would not show. Replacing the band model while a curve handle is dragged would recreate the handle under the pointer.
+
+## D41: editable curve interactions
+- **Decision:** band handles sit at the band's frequency and its gain plus the preamp (gainless types at the preamp), so they ride on the curve. One touch area over the curve handles every gesture: press to select the nearest handle within 12 px, drag for frequency and gain (gain is ignored for gainless types), scroll for Q (×1.1 per step), double-click on empty space to add a bell, and right-click to select the band under the pointer and open the context menu (type, enabled, solo, delete). A focus scope nudges the selected band: arrows for frequency (1/12 octave, Shift 1/48) and gain (0.5 dB, Shift 0.1 dB), Page Up/Down for Q, Delete to remove it. The hit test is a pure callback implemented in Rust, because Slint functions cannot loop. Values are rounded to 4 significant digits for frequency, 0.1 dB and 3 significant digits for Q.
+- **Reason:** the `ContextMenuArea` sits below the touch area and is opened by it with `show()`: when the menu area received the right-click itself, the band was not selected first and the menu acted on the previous selection.
+
+## D42: file dialogs awaited on the UI event loop
+- **Decision:** import and export use `rfd::AsyncFileDialog` awaited inside `slint::spawn_local`. rfd asks the XDG desktop portal and falls back to zenity, on a thread of its own. Import shows the importer's warnings above the band table.
+- **Alternatives:** the blocking dialog on a thread of our own, with the result sent back through `invoke_from_event_loop`.
+- **Reason:** awaiting the future on the event loop keeps the UI responsive, and the result is applied on the UI thread without making the editor `Send`. Verified under Xvfb with the zenity fallback: an AutoEQ file imported with warnings for its `Channel:` and `GraphicEQ:` lines, and the export matched the edited bands.
+
+## D43: window geometry and the frame counter *(saving at exit superseded by D46)*
+- **Decision:** the window size and maximized state are saved to `state.json` when the event loop ends; a maximized window keeps the size it returns to. With `RUST_LOG=oxitone::render=debug` every rendered frame is logged through Slint's rendering notifier, which the FemtoVG renderer supports. The software renderer has no notifier.
+- **Reason:** saving on resize would need resize events or a timer; saving at exit is enough. The frame log shows the M4 acceptance criterion directly. Under Xvfb it showed 7 frames at start-up and none while idle, and none while the window was unmapped, even as device events arrived.
+
+## D44: the tray is Slint's `SystemTrayIcon`
+- **Decision:** the tray icon is a Slint `SystemTrayIcon` component (`Tray` in `ui/main.slint`). On Linux, Slint 1.19.1 implements it with `ksni` 0.3: a StatusNotifierItem with a `com.canonical.dbusmenu` menu, reactive to the properties it binds. The menu has Show/Hide window, a check item that turns the output pipeline on or off, an "Output profile" submenu with the active profile checked, and Quit. A left click (`Activate`) toggles the window. M6 added the same Input items (D55).
+- **Alternatives:** `ksni` directly; the `tray-icon` crate.
+- **Reason:** Slint's tray speaks the same protocol as `ksni`, which it uses underneath, and its menu is declared and kept up to date like the rest of the UI. Its gaps, and how they are handled:
+  - It creates the item once and never retries if no StatusNotifierWatcher was on the bus then, as can happen at login. D45 covers this.
+  - The icon must be a bitmap, so `ui/tray-icon.png` is rendered from the SVG (64 px).
+  - The SNI `Id` is always `slint-tray`, and menus have check items but no radio items.
+
+  None of these called for `ksni` directly. GNOME shows SNI items only with the AppIndicator extension, and plain X11 trays (XEmbed) are not supported; the README says so.
+
+## D45: tray visibility and state come from Rust
+- **Decision:**
+  - The tray's `visible` follows whether `org.kde.StatusNotifierWatcher` has an owner. The app asks once at start and then follows `NameOwnerChanged` on a thread blocked on the bus. Changes reach the UI through `invoke_from_event_loop`. `--hidden` with no tray shows the window, which could otherwise only come back by launching OxiTone again.
+  - The tray shares no globals with the window, so the app pushes the window state, the pipeline switch and the profile list to it wherever it pushes them to the window. Profiles changed in the window (created, renamed, duplicated, deleted, switched) and the pipeline switch therefore show in the menu at once, and the other way round.
+  - Activating a checkable menu item toggles its `checked` itself, which removes a one-way binding (D40). The pipeline item is therefore bound two-way, and the profile items are rebuilt after every pick, even when the profile did not change.
+- **Alternatives:** binding `visible` to true and accepting a missing icon after a login race; polling for the watcher.
+- **Reason:** with the icon hidden until a watcher exists, Slint creates the platform item when the watcher appears. Verified under Xvfb with a minimal watcher started after OxiTone. The menu then showed the right check marks after every change made from either side.
+
+## D46: closing hides the window; minimising stays a normal minimise
+- **Decision:**
+  - The event loop runs until it is quit (`run_event_loop_until_quit`). Closing the window hides it with no taskbar entry, and audio keeps being processed. Quit comes from the tray, the settings popup or a signal.
+  - The geometry is saved whenever the window hides, and at exit only if it is still shown.
+  - Activation raises an already visible window through winit's `focus_window`, which needs Slint's `unstable-winit-030` feature; Slint has no raise call of its own.
+  - Minimising is not turned into hiding. A minimised window keeps its taskbar entry and renders nothing; a tray click restores it.
+- **Alternatives for minimise:**
+  - Hide when Slint's `minimized` property turns true.
+  - The same, plus the ICCCM withdraw (a synthetic `UnmapNotify` to the root, as `XWithdrawWindow` sends) through x11rb, because winit only unmaps.
+- **Reason:** Wayland never tells a client that it was minimised, so it can't work there. On X11, unmapping an iconified window does nothing, so the window manager keeps listing it. With the withdraw added, 2 of 6 minimises under openbox still left the window iconic, depending on whether the withdraw overtook the window manager's own unmap. A window the window manager still lists but the app considers hidden is worse than a plain minimise.
+- **Deviation:** the requirements asked for minimising to hide the window as well; this needs the user's agreement.
+
+## D47: single instance through the session bus (zbus)
+- **Decision:** the first instance owns `io.github.oxitone.OxiTone` on the session bus and serves `Activate` on `/io/github/oxitone/OxiTone` (interface `io.github.oxitone.OxiTone`). A later launch finds the name taken, calls `Activate` and exits; with `--hidden` it exits without calling. The name is requested without `AllowReplacement` and `ReplaceExisting`, which zbus sets by default and which let the second instance take the name over in the first test. zbus runs the method on its own thread, which reaches the UI through `invoke_from_event_loop`. Without a session bus, OxiTone runs without the check. The name is released last at shutdown, so a launch during shutdown does not start a second engine next to the first.
+- **Alternatives:** an abstract Unix socket; `org.freedesktop.Application` with D-Bus activation (`DBusActivatable=true`).
+- **Reason:**
+  - zbus 5 is already built for Slint's tray, so it adds no crate.
+  - The session bus is per user, and the tray needs it anyway.
+  - An abstract socket name is shared by every user in a network namespace. It would need the uid in its name and a peer-credential check, and another user could still take the name first.
+  - D-Bus activation needs a service file and a decided app id (D19). The method can move to `org.freedesktop.Application` when that is settled.
+- **Measured:** a second launch shows the window and exits in 9 ms.
+
+## D48: autostart entry and settings popup *(`Exec` from an AppImage: D60)*
+- **Decision:**
+  - A Settings button in the header opens a popup with "Start at login" and Quit. Without a tray, the popup also says how to get the window back.
+  - The switch writes or removes `$XDG_CONFIG_HOME/autostart/io.github.oxitone.OxiTone.desktop`. Writing is atomic (`write_atomic`: temporary file, fsync, rename), and removal is a single `unlink`.
+  - `Exec` is this executable's absolute path, quoted by the Desktop Entry rules, with `--hidden`. If the path can't be written there, `Exec` is plain `oxitone`.
+  - The switch shows whether the entry exists and is not turned off by `Hidden=true` or `X-GNOME-Autostart-enabled=false`. That state is read at start and whenever the popup opens.
+- **Alternatives:** `Exec=oxitone` from `PATH`; the XDG Background portal (`RequestBackground` with autostart).
+- **Reason:**
+  - An absolute path works for the `.deb` (`/usr/bin/oxitone`) and for a build run from the source tree alike.
+  - The Background portal matters for sandboxed apps, and OxiTone is not sandboxed.
+  - Reading the state again catches changes made by GNOME Tweaks or System Settings.
+  - The write happens on the UI thread only when the switch is clicked, and the file is a few hundred bytes. `desktop-file-validate` accepts the entry.
+
+## D49: the windowing app id matches the desktop entry
+- **Decision:** the app calls `slint::set_xdg_app_id("io.github.oxitone.OxiTone")`, which sets the Wayland app id and the X11 `WM_CLASS` class. The desktop entry adds `StartupWMClass=io.github.oxitone.OxiTone`. The id itself stays as it is, because D19 is still open.
+- **Reason:** docks and task switchers match windows to desktop entries by these, so the window gets the right icon and name. Verified under X11: `WM_CLASS = "", "io.github.oxitone.OxiTone"`.
+
+## D50: Appearance setting (follow the desktop, light, dark)
+- **Decision:** the settings popup has an Appearance choice: Follow system, Light or Dark. It sets `Palette.color-scheme`, which recolours the Fluent widgets and every colour the views take from `Palette`; `ColorScheme.unknown` follows the desktop again. The choice is stored as `color_scheme` (`system`, `light`, `dark`) in `state.json`, `system` by default, and applied before the window first shows. The curve panel keeps its own dark background in both schemes.
+- **Alternatives:** relying on the desktop's scheme only.
+- **Reason:** Fluent follows the desktop's preference, but only where Slint can read it (the XDG settings portal or the desktop's own settings). A forced choice gives a dark UI on desktops where that fails and lets users prefer one scheme regardless. The key is `color_scheme`, not `theme`, so it cannot clash with a future theme section (the store test keeps an unknown `theme` object).
+- **Verified** under Xvfb: started with `dark` saved, the main window, the parametric view and the settings popup were dark from the first frame, and switching to Light in the popup recoloured the window at once and saved `light`. Following a real desktop's scheme is still to be checked on KDE and GNOME.
+
+## D51: one pipeline implementation for output and input
+- **Decision:** the output pipeline's code became `Pipeline` (`oxitone-pw/src/pipeline.rs`), shared by both pipelines. A static `Spec` per kind holds only what differs: node names and descriptions, the virtual node's media class, which nodes qualify as devices (`NodeInfo::is_device_for`), the default-device metadata keys, and which ports form the path (`Pipeline::desired_links`). Reconciliation, the device choice and fallback, layout handling, the confirmed unlink → filter → virtual node retirement, on/off, rate changes and the three teardown stages are the same code. The engine owns `Pipelines { output, input }`, reconciles both after every coalesced batch, and runs each teardown stage for both before confirming it. Commands and events carry `PipelineKind`.
+- **Alternatives:** a second `InputPipeline` type; a trait with one implementation per direction.
+- **Reason:** the two differ only in data and in which end of the filter the device sits, so a struct of constants plus one `match` on the kind in `desired_links` and `device_ports` covers it. Everything verified for the output in M2–M5 (D13–D17, D37) applies to the input without a second copy that could drift. The audio thread is untouched: each pipeline still has its own `DspFilter`, chain and hand-over.
+
+## D52: the virtual source is a `support.null-audio-sink` with `media.class = Audio/Source/Virtual`
+- **Decision:** "OxiTone Input" (`oxitone_input`) is created like the output's sink, through the `adapter` factory with `factory.name = support.null-audio-sink`, but with `media.class = Audio/Source/Virtual`, `audio.position` from the capture device, `node.virtual = true` and `monitor.channel-volumes = true`. The input chain links into its `input_*` ports; apps record from its `capture_*` ports, which PipeWire flags as monitor ports. The filter stays passive (D16).
+- **Alternatives:** a `pw_stream` or a second filter as the source; EasyEffects' extra properties `monitor.passthrough`, `node.group`/`node.link-group` and `priority.session = 0`.
+- **Reason:** this is what EasyEffects' `pw_node_manager.cpp` does for its source, and it reuses the output's tested creation, layout and teardown path. `monitor.channel-volumes` makes the source's own volume apply to what apps record. The link groups serve EasyEffects' own stream routing, and OxiTone sets the default instead (D54). A passive filter keeps the capture device idle until an app records from OxiTone Input: turning the input pipeline on does not start the microphone. Verified: with nothing recording, the device, the chain and OxiTone Input were idle; an app recording from OxiTone Input started all three, and the +12 dB profile measured +12.00 dB.
+
+## D53: input devices are sources only; feedback is impossible by construction
+- **Decision:** the input pipeline accepts nodes of class `Audio/Source` or `Audio/Source/Virtual` whose name does not start with `oxitone_`; the output pipeline accepts `Audio/Sink` nodes with the same name rule. The selector, a device pinned in `state.json` and the default metadata all pass through this one predicate. Sink monitors are never offered, including real sinks' monitors. `Audio/Duplex` nodes are left out of both, as before.
+- **Alternatives:** offering real sinks' monitors as input devices, to equalise what the computer plays for a recording; filtering by name suffix (`.monitor`).
+- **Reason:** in PipeWire a monitor is a set of ports on the sink node, so requiring a source class excludes every monitor without guessing from names, and it is what guarantees that neither chain can be fed from OxiTone's other node. No reason strong enough for sink monitors came up: capturing playback is what the output pipeline already processes, and a user who wants it can create a loopback source, which then is an ordinary source. With these rules OxiTone's links form two separate chains (architecture: "Feedback loops are impossible by construction"). Verified live: setting the default source to `oxitone_output.monitor`, `speakers.monitor` and `mic.monitor`, writing `oxitone_output`/`oxitone_input` straight into the default metadata, and pinning `oxitone_output` or a sink as the input device and `oxitone_input` or a source as the output device never linked a monitor or an OxiTone node into a chain; `pw-link -l` showed the same two paths throughout.
+
+## D54: OxiTone Input becomes the configured default source while on
+- **Decision:** as for the output (D14, D37), a running input pipeline makes `oxitone_input` the configured default source once its whole path is linked, follows real-device defaults as its target, and hands the default back to the target when it is turned off or at quit. The hand-back at quit now happens only while OxiTone holds the default (for both pipelines), so a pipeline that is off never overwrites the user's choice. The input pipeline stays opt-in: `input.enabled` defaults to false in `state.json`.
+- **Alternatives:** leaving the default alone, so users pick "OxiTone Input" in each app (EasyEffects' model, which moves streams itself); moving recording streams with `target.object`.
+- **Reason:** turning the input on is the user's explicit choice, so every app that records from the default (calls, browsers, recorders) should get the processed microphone, and the same mental model as the output applies. Taking the default rather than moving streams needs no per-stream bookkeeping, and WirePlumber moves existing recordings itself. Verified: a recording app followed OxiTone Input across layout changes, and turning the input off moved the default back to the device, which then measured the unprocessed level.
+
+## D55: Input tab and tray items
+- **Decision:**
+  - The window's Output and Input tabs switch which pipeline the device selector, profile controls, plugin list, channel groups, curves and plugin views show and edit. The UI model keeps a `PipelineModel` per pipeline (profiles, active profile, layout and groups, devices and status, selected plugin and group, sample rate). The tab is not saved: the window opens on Output.
+  - Plugin edits name a `Target` (pipeline and group). Normal edits target what the window shows; file dialogs pin the target before opening (`Editor::pinned`), and an edit for a group that no longer exists is dropped.
+  - One `CurveSet` serves both tabs and is re-evaluated for the shown pipeline on a tab switch, at that pipeline's rate.
+  - The tray has an Input check item and an "Input profile" submenu, kept in sync as in D45; they act on the input pipeline whatever the window shows.
+- **Alternatives:** a `CurveSet` per pipeline; storing the tab in `state.json`.
+- **Reason:** the per-pipeline model makes it impossible for one pipeline's events, rate or selection to change what the other shows. Re-evaluating all curves costs about what one redraw costs (under 1 ms at 1920 px, M4), so a second set of buffers would only add memory and a second resize path. Pinning matters because the file dialogs are asynchronous.
+
+
+## D56: run-time libraries are package dependencies
+- **Decision:**
+  - The `.deb` adds to `$auto` (which covers the linked libpipewire and fontconfig) the libraries the windowing stack opens with `dlopen`: `libx11-6`, `libx11-xcb1`, `libxcursor1`, `libxi6`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libwayland-client0`, `libwayland-cursor0`, `libwayland-egl1`, `libegl1` and `libgl1`. They are `Depends`.
+  - The `.rpm` requires the same libraries by soname (`libX11.so.6()(64bit)` and so on), the form rpm's own automatic dependencies take, so any distribution's package that provides them satisfies it.
+  - `xdg-desktop-portal` is recommended (the file dialogs use it), and `gnome-shell-extension-appindicator` is suggested.
+- **How they were found:** `LD_DEBUG=files` names the object that asked for each library. Under Xvfb the binary itself opened libX11, libX11-xcb, libXcursor, libXi, libxkbcommon-x11 (which brings libxkbcommon) and libGL. Under a headless Weston it opened libwayland-client, libwayland-egl and libEGL; winit opens libwayland-cursor and libxkbcommon once a pointer and keyboard exist, which a headless compositor has neither of. Everything else that loaded came from these or from libpipewire's own plugins.
+- **Alternatives:** `Recommends` for the display libraries, because a session uses either X11 or Wayland; recommending the AppIndicator extension; leaving them out, as before, because every desktop already has them.
+- **Reason:** without one of these libraries the window cannot open, and the package manager can only guarantee what is declared. The X11 and Wayland libraries are small, every desktop installs them, and XWayland sessions use both. The AppIndicator extension depends on gnome-shell, so recommending it would pull GNOME onto KDE and other desktops whose panels already host the tray; on GNOME it is what makes the tray visible, which a suggestion and the README explain. The portal is the normal file dialog path, but OxiTone works without it, so a recommendation fits.
+- **Verified:** on a clean `debian:sid`, `apt install ./oxitone_*.deb` pulled everything, `check-installed.sh` found each soname with `ldconfig -p`, and the installed app ran and processed audio (M7 in the plan). In CI, `dnf install ./oxitone-*.rpm` on a clean `fedora:latest` did the same for the sonames.
+
+## D57: AppStream metainfo, hicolor icons and screenshots
+- **Decision:** `data/io.github.oxitone.OxiTone.metainfo.xml` describes the app for software centres, with three screenshots from `docs/screenshots/` linked through `raw.githubusercontent.com` on `main`. PNG icons at 16–512 px are committed under `data/icons/hicolor/`, rendered from the SVG by `packaging/render-icons.sh`, and installed next to the scalable icon. The metainfo's `<releases>` entry is written during the build by `set-version.sh`, as `Cargo.toml`'s version is, with `type="development"` for pre-releases.
+- **Alternatives:** rendering the icons during each package build; keeping a release history in the metainfo by hand.
+- **Reason:** committed icons make the three builds identical and need no SVG renderer in three containers; the script makes them reproducible. The version lives in the tags (D21), so the release entry has to be stamped at build time like everything else that carries the version. Screenshot URLs on `main` change only with releases. `appstreamcli validate` accepts the file (pedantic notes only for the uppercase id and the empty releases on the branches), and CI validates it with the desktop entry.
+- **App id:** the metainfo uses `io.github.oxitone.OxiTone`, as the M7 brief named the file. D19 is still open, and changing the id is now costlier: software centres and AppImage tools key on it.
+
+## D58: the RPM is built with cargo-generate-rpm in fedora:latest
+- **Decision:** `packaging/build-rpm.sh` builds the release binary and packages it with cargo-generate-rpm, from `[package.metadata.generate-rpm]` in `crates/oxitone-app/Cargo.toml`: the same files as the `.deb` plus the licence under `/usr/share/licenses`. Pre-release versions become `X.Y.Z~pre`, which rpm sorts before `X.Y.Z`. It runs in a `fedora:latest` container and produces an unsigned package; the Release workflow signs it.
+- **Alternatives:** a spec file built with rpmbuild.
+- **Reason:** cargo-generate-rpm reads its files from the crate's metadata next to cargo-deb's, needs no spec file, `%install` section or rpmbuild tree, and takes its automatic library requirements the way rpm does. A spec file would duplicate the build (`cargo build` inside `%build`) and the file list. Signing is separate so the build job holds no secret.
+
+## D59: a dnf repository next to the apt repository, signed with the same key
+- **Decision:**
+  - The Pages site keeps the apt repository at its root, so existing sources keep working, and adds a dnf repository under `/rpm`: the packages (signed with `rpmsign --addsign`), `createrepo_c` metadata with an armored detached signature `repodata/repomd.xml.asc`, the public key `RPM-GPG-KEY-oxitone`, and `oxitone.repo` with `gpgcheck=1` and `repo_gpgcheck=1`. `packaging/build-site.sh` builds both from one directory of packages.
+  - Like the apt repository it is rebuilt on every final release from the assets of every final release; re-signing a package replaces its signature, so the result does not depend on how often it ran. Pre-releases are left out.
+  - Both repositories are signed with one Ed25519 key (the user's decision). The secret keeps its name, `APT_SIGNING_KEY`.
+- **Alternatives:** a second key for rpm; renaming the secret to something neutral; signing only the metadata, or only the packages.
+- **Reason:** one key means one secret to create, store offline and rotate, and both repositories are equally trusted anyway since they come from the same workflow. Keeping the secret's name spares a user who already created it a second step, at the cost of a name that now undersells it; the docs say it signs both. `gpgcheck` protects a package downloaded on its own and `repo_gpgcheck` protects the metadata (which a replayed old `repomd.xml` could otherwise downgrade), so both are on.
+- **Verified:** `rpm --checksig` accepted the Ed25519 signature against the exported key. Ubuntu's dnf 4 built its cache from a site served over HTTP with the right key and refused it ("repomd.xml GPG signature verification error") with a wrong one. In CI on `fedora:latest`, dnf5 refused the repository with a wrong key ("Signing key not found") and installed from it with the right one, importing the key once for the metadata and once for the package. On `debian:sid`, apt refused the wrong key and installed with the right one, over HTTP in this session and from `file://` in CI.
+
+## D60: the AppImage: appimagetool, AlmaLinux 9, nothing bundled
+- **Decision:**
+  - `packaging/build-appimage.sh` assembles an AppDir by hand (binary, desktop entry, metainfo, icons, `AppRun` as a symlink to the binary) and packs it with appimagetool, with update information `gh-releases-zsync|mateusrdp|oxitone|latest|OxiTone-*-x86_64.AppImage.zsync` and the `.zsync` file it generates.
+  - It is built in `almalinux:9`, so it needs **glibc 2.34** or newer, and it needs a system **PipeWire 1.0** or newer. That covers RHEL/AlmaLinux/Rocky 9.4+, Ubuntu 24.04+, Debian 13+ and Fedora 40+; Ubuntu 22.04 and Debian 12 have glibc that would do but ship PipeWire 0.3.
+  - **Nothing is bundled but the binary.** libpipewire and libspa must match the system's daemon and SPA plugins; GL/EGL, libdrm and the X11, XCB and Wayland client libraries must match the system's drivers and display server; fontconfig, FreeType and libc are on the AppImage exclude list. What is left, xkbcommon and the X cursor and input extensions, is on every desktop and opened by soname like the rest, so bundling it would add size and a second copy for no gain.
+  - "Start at login" writes the AppImage's own path. The runtime runs the binary from a temporary mount (`APPDIR`) and names the file in `APPIMAGE`, so the autostart entry uses `APPIMAGE`, but only while the executable is inside `APPDIR`: AppImages export both variables to everything they start, and an installed OxiTone launched from an AppImage terminal must not write that terminal's path. The executable path is used nowhere else.
+- **Alternatives:** linuxdeploy; an Ubuntu 22.04 or Debian 12 base; bundling xkbcommon and the X extensions; no update information.
+- **Reason:** linuxdeploy's strength is collecting and patching bundled libraries, and with nothing to bundle a plain AppDir and appimagetool are simpler. AlmaLinux 9 is the oldest base whose own packages provide PipeWire 1.0 headers (`pipewire-devel` in CRB), which the code is written against (D2); an older glibc would not widen the audience, because PipeWire 1.0 is required at run time anyway. Update information costs one argument and lets AppImageUpdate and AppImageLauncher update in place with zsync deltas, and `latest` points only at final releases, so pre-releases are never offered as updates.
+- **Verified:** CI builds the AppImage in `almalinux:9` and runs it on `debian:sid`, `fedora:latest` and `almalinux:9`; the build checks the glibc the binary needs. An AppImage built in this session (on Ubuntu 24.04, so needing glibc 2.39) started from a clean `debian:sid` with only PipeWire, fontconfig and the display libraries installed, processed audio (+12.00 dB on output and input), registered its tray icon, and its "Start at login" entry read `Exec=/opt/OxiTone-0.1.0-x86_64.AppImage --hidden`. Its runtime warned that the metainfo should be named `.appdata.xml`; the `.metainfo.xml` name is the current AppStream one and is kept.
+
+## D61: CI builds and install-tests the packages on PRs that touch packaging
+- **Decision:** a `Packages` workflow builds the `.deb`, `.rpm` and AppImage in their release containers, installs each package file on a clean system, builds both repositories with a throwaway key, installs from them (and checks that a wrong key is refused) on `debian:sid` and `fedora:latest`, and runs the AppImage on Debian sid, Fedora and AlmaLinux 9. It runs on pull requests that change `packaging/`, `data/`, the manifests, the app's build script or the two workflows, and by hand. The Release workflow calls the same workflow, so a release is published only after the same tests pass. It is not a required check, and the `check` job is unchanged.
+- **Alternatives:** building packages on every PR as part of `check`; building them only in the Release workflow.
+- **Reason:** packaging breaks through packaging files, dependencies and the container images, and finding that during a release from `main` (which nobody may push to) is the most expensive time. Three release builds take far longer than `check`, so running them on every PR would slow every change for a few. Calling one workflow from both places means what the PR tested is what the release builds.
+
+## D62: the Release workflow publishes three formats and two repositories *(supersedes D21's steps 1 and 3)*
+- **Decision:** after working out the version (unchanged), the Release workflow calls the Packages workflow (D61) with it, signs the `.rpm`, and creates the release with the `.deb`, the `.rpm`, the AppImage and its `.zsync`. For final releases it then downloads the `.deb` and `.rpm` assets of every final release and deploys one Pages site with both repositories (D59). Pre-releases get the release assets only.
+- **Reason:** as in D21, the releases are the only state: the site can always be rebuilt from them, and `main` is never written by automation.

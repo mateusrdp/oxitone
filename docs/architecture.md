@@ -4,9 +4,14 @@ OxiTone is one process that owns both its PipeWire graph objects and its UI. It 
 
 | Thread | Runs | Talks to others through |
 |---|---|---|
-| Main (Slint, from M4) | UI, tray, profiles, coefficient computation | `pipewire::channel` (commands), `slint::invoke_from_event_loop` (events) |
+| Main (Slint) | UI, the edited profile, curve evaluation and drawing | `EngineHandle` (commands), `slint::invoke_from_event_loop` (events) |
+| `oxitone-saver` | debounced profile and state writes, file operations | an `mpsc` channel |
+| `oxitone-signals` | waits for SIGINT, SIGTERM and SIGHUP | `slint::invoke_from_event_loop` |
+| zbus (its executor and I/O threads) | the session bus: `Activate` from a later launch | `slint::invoke_from_event_loop` |
+| `oxitone-tray-host` | blocks on `NameOwnerChanged` for the tray host | `slint::invoke_from_event_loop` |
+| ksni (inside Slint's tray) | the StatusNotifierItem and its menu | Slint's own channel into the event loop |
 | `oxitone-pw` | PipeWire main loop: registry, metadata, nodes, links | the command channel, an event callback |
-| PipeWire data loop | the filter's real-time `process` callback | lock-free hand-over rings only |
+| PipeWire data loop | the filters' real-time `process` callbacks (one filter per pipeline) | lock-free hand-over rings only |
 
 Everything is event-driven. The main loop wakes only for PipeWire events and commands, the UI only for its own events, and the audio thread only for graph cycles. Nothing polls and nothing waits on a timer.
 
@@ -18,27 +23,37 @@ oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp
 ```
 
 - **`oxitone-dsp`** holds the pure DSP. It covers RBJ biquad design, the analytic response used for curves, the SIMD multichannel `BiquadBank`, the graphic EQ solver with band-interaction compensation, and the parametric EQ. It has no I/O, and its processing path never allocates.
-- **`oxitone-core`** holds the host-independent model: `ChannelLayout`, the `Processor` trait, `Chain` and the lock-free `handover`. Plugins, channel groups and profiles arrive here in M3. It contains no PipeWire or UI code.
-- **`oxitone-pw`** holds the PipeWire integration: the engine thread, the safe `DspFilter` wrapper over `pw_filter`, the registry model (`Graph`) and the output pipeline's reconciliation.
-- **`oxitone-app`** is the binary. In M2 it runs headless and handles termination signals with `sigwait`. The Slint UI, tray and single-instance handling arrive in M4 and M5.
+- **`oxitone-core`** holds the host-independent model. It contains no PipeWire or UI code:
+  - `ChannelLayout` and channel groups;
+  - the `Processor` trait and `Chain`, and the lock-free `handover`;
+  - the plugin model, its registry and the built-in plugins;
+  - `ChainController`, which builds chains from the registry and the profile;
+  - profiles, the store and the debounced `Saver`;
+  - Equalizer APO import and export.
+- **`oxitone-pw`** holds the PipeWire integration: the engine thread, the safe `DspFilter` wrapper over `pw_filter`, the registry model (`Graph`) and the reconciliation shared by the output and input pipelines (`Pipeline`).
+- **`oxitone-app`** is the binary: the Slint UI (`src/ui`, `ui/*.slint`), the curve renderer, the tray (`src/ui/shell.rs`), single-instance handling (`src/bus.rs`), the autostart entry (`src/autostart.rs`), and start-up and shutdown. Its manifest also carries the `.deb` and `.rpm` metadata.
 
 ## Real-time data flow
 
 ```
-control side                                   audio thread (pw data loop)
-────────────                                   ───────────────────────────
-settings change
-  → coefficients (GraphicDesigner / Parametric)
-  → BankData::new (allocates, packs lanes)
-  → StateSender::send ── rtrb ──────────────►  BankProcessor: begin_transition
-                                               10 ms crossfade old → new
+control side (oxitone-pw thread)               audio thread (pw data loop)
+────────────────────────────────               ───────────────────────────
+Command::SetProfile(profile)
+  → ChainController::set_profile
+    → per changed plugin: PluginControl::apply
+      → coefficients per group (GraphicDesigner / Parametric)
+      → BankData::new (allocates, packs lanes)
+      → StateSender::send ── mailbox ───────►  BankProcessor: begin_transition
+        (replaces unread state)                10 ms crossfade old → new
   StateSender::collect ◄── rtrb ────────────   retire old BankData (no free here)
   (drops it)
 
 rate or layout change
-  → build a new Chain ── rtrb ──────────────►  DspFilter RtData::swap_latest
+  → ChainController::build ── mailbox ──────►  DspFilter RtData::swap_latest
   ◄── rtrb ─────────────────────────────────   retire the old Chain
 ```
+
+The mailbox holds at most one state: a newer one replaces an unread one, so a suspended device (whose process callback does not run) never makes updates pile up or get lost.
 
 Each callback of the audio thread does the following:
 
@@ -49,38 +64,137 @@ Each callback of the audio thread does the following:
 
 The callback takes no locks, does no logging, makes no system calls, never allocates or frees, and never drops the last reference to an `Arc`. Its per-cycle table of channel slices reuses one allocation.
 
-## Plugin model (target for M3)
-
-- The **control side** of a plugin holds a stable `id`, a display name, a settings version, serde settings, a UI description, and a function from settings, sample rate and layout to processor state.
-- The **real-time side** is a `Processor`, with `prepare(sample_rate, max_frames, layout)` and `process(&mut [&mut [f32]])`. A native plugin is a `BankProcessor` or its own type. An LV2 or C-library plugin would wrap its instance behind the same trait, so the chain and host stay unchanged.
-- **Persistence:** each plugin serialises its own section under its id. Unknown sections are preserved.
-
-## PipeWire graph (output pipeline)
+## Plugin model
 
 ```
-apps ──► oxitone_output (support.null-audio-sink, audio.position = device layout)
-              │ monitor_*
-              ▼
-         oxitone_output_chain (pw_filter, N in / N out DSP ports, RT_PROCESS,
-              │                ProcessLatency 0, node.passive)
-              ▼
-         target device (default sink, or the last real device)
+Registry (chain order) ── Plugin (object-safe)
+                            ├─ info(): id, name, settings_version
+                            ├─ default_settings() / decode_settings(version, json)
+                            └─ instantiate(rate, layout, initial) → (Processor, PluginControl)
+
+BiquadPlugin (typed) ──Biquad<P>──► Plugin
+   Settings (serde), Designer (per rate), stages(designer, settings)
 ```
 
-**Reconciliation.** Registry and metadata callbacks only record changes and call `Scheduler::request`. That call sends one core `sync`. When the server answers it, every event queued before it has been handled, and `OutputPipeline::reconcile` runs once against a consistent snapshot. Reconciliation is idempotent: it derives the desired graph and creates or removes only what differs. So startup, ports appearing one by one, unplugging, default changes and layout changes all take the same path. The first reconciliation waits until the default metadata's initial properties have arrived.
+- **Control side.** `Plugin` describes a plugin and is stateless. `instantiate` creates, for one prepared chain, the real-time `Processor` and a `PluginControl` whose `apply` turns settings into processor state and hands it over. Native EQs implement `BiquadPlugin`, which needs only a settings type, a designer built once per sample rate, and a function from settings to biquad stages.
+- **Real-time side.** A `Processor` has `prepare(sample_rate, max_frames, layout)` and `process(&mut [&mut [f32]])`. Biquad plugins use `BankProcessor`. An LV2 or C-library plugin wraps its instance behind the same trait and implements `Plugin` directly, so the chain and host stay unchanged.
+- **Adding a plugin:** implement it in `oxitone-core/src/plugins/`, then add one line to `register_builtin`. Its UI is a view in `oxitone-app/ui/plugins/` plus a `PluginUi` binding in `oxitone-app/src/ui/plugins/`, registered with one line each in `views.slint`, `globals.slint` and `plugins/mod.rs` (see the UI section).
+- **Curves.** `Plugin::response(rate)` optionally returns a `ResponseModel` that turns settings into biquad stages for drawing. `Biquad<P>` provides it for every biquad plugin.
+- **Bypass** hands a bank an empty state. The bank crossfades to it and then skips processing.
 
-**Following the default device.** OxiTone makes its sink the configured default (`default.configured.audio.sink`) so that applications play to it:
+## Channel groups and profiles
 
-- When `default.audio.sink` names a real device, that device becomes the target, and OxiTone takes the default back.
-- While OxiTone's own sink is the default, the last real device stays the target. If that device disappears, the highest-`priority.session` device takes over.
-- On quit, the configured default is handed back to the target device.
+- **Groups.** A profile's grouping is `linked` (`all`), `roles` (`front`, `center`, `lfe`, `surround`, `rear`, `other`) or `individual` (position names such as `FL` or `AUX3`). Settings are keyed by group name, not channel index, and a group without settings falls back to the broader groups that contain it, then to the plugin's defaults. So a profile written for one layout works on any other.
+- **Profiles.** Each profile is a JSON file under `$XDG_CONFIG_HOME/oxitone/profiles/{output,input}/<name>.json`, with app state in `state.json`. Each plugin's section sits under its stable id, with its own `settings_version`. `profile::migrate` upgrades older schemas. Unknown or undecodable sections and unknown fields are written back unchanged.
+- **Controller.** `ChainController` owns the active profile. It builds each chain already in the profile's state, and on a profile change it applies new settings only to plugins whose effective per-group settings changed. Each distinct group is computed once, not once per channel.
+- **Saving.** `Saver` runs a writer thread. Snapshots are coalesced per file and written atomically (temporary file, fsync, rename, directory fsync) after a quiet period, capped at a maximum delay. While nothing is pending the thread blocks with no deadline. Renames and deletes run on the same thread after pending writes.
+- **Built-ins.** Flat, Music, Movie, Game and Voice are written once, when a pipeline's profile directory is first created; from then on they are ordinary profiles.
+- **Equalizer APO.** `apo::import` and `apo::export` convert between `ParametricEQ.txt` and parametric EQ settings. Skipped lines come back as warnings.
 
-OxiTone's own nodes (prefix `oxitone_`) are never targets, so feedback loops cannot form.
+## UI
 
-**Layout changes.** When the target's playback-port layout changes, OxiTone retires its nodes step by step, each step waiting for the registry to confirm the previous one: unlink, destroy the filter, destroy the sink. It then recreates them with the new layout. The virtual sink is recreated only when the positions actually differ. The new sink keeps the same node name and stays the default, so WirePlumber moves playing streams onto it; this was verified with a stream playing across a stereo → 7.1 switch.
+```
+Slint callbacks ──► App (main thread)
+                     ├─ Model: AppState, current tab, and per pipeline: profiles, active
+                     │         profile, layout, groups, selected plugin and group, rate
+                     ├─ PluginUi bindings ──Editor──► App::edit_plugin
+                     │                                  ├─ Profile::set_group_settings
+                     │                                  ├─ EngineHandle::set_profile ──► PipeWire thread
+                     │                                  ├─ Saver::save_profile (debounced)
+                     │                                  └─ CurveSet::update(plugin) → render → Curves.image
+                     ├─ engine events ◄── invoke_from_event_loop ◄── PipeWire thread
+                     │   Device (target + layout), Devices, SampleRate (each per pipeline), Stopped
+                     ├─ Tray (SystemTrayIcon) ◄── pushes ── window state, pipeline, profiles
+                     │        └── menu and clicks ──► the same App actions as the window
+                     └─ Activate, tray host ◄── invoke_from_event_loop ◄── zbus threads
+```
+
+- **Pipelines and tabs** (D55). The Output and Input tabs choose which pipeline the host controls, plugin views and curves show and edit. Each pipeline keeps its own model: profiles and the active profile, the device's layout and channel groups, the device list and status, the selected plugin and group, and its sample rate. Engine events update their own pipeline's model and touch the window only when it shows that pipeline. A plugin edit names its target pipeline and group (`Target`); file dialogs pin the target before they open, so switching tabs while a dialog is open cannot send an import to the other pipeline. One `CurveSet` serves both tabs: switching re-evaluates every curve for the shown pipeline at its rate.
+- **Host and plugins.** The host (`ui/main.slint`, `src/ui/mod.rs`) shows the pipeline switch, the device and profile selectors, the plugin list from the registry with bypass switches, and the channel-group selector. Plugin views (`ui/plugins/`) talk to their Rust bindings through their own globals and edit settings only through an `Editor`. The selected plugin's view is chosen by plugin id in `views.slint`.
+- **Channel groups** come from the current device's layout: switching the grouping calls `Profile::set_grouping`, and the group selector chooses which group's settings the views edit. Until the engine reports a layout, edits go to the linked group.
+- **Profiles.** Switching loads the profile through `Saver::with_store`, after pending writes. Create, rename, duplicate and delete run there too and re-read the list. The active profile, the device choice, the pipeline switch and the window size are kept in `state.json`.
+- **Curves.** `CurveSet` keeps one dB array per plugin, evaluated at one frequency per pixel column, and re-evaluates only the edited plugin. `CurveRenderer` draws the selected plugin's curve, filled to 0 dB, over the combined curve of the plugins that are not bypassed, with tiny-skia into one of two reused `SharedPixelBuffer`s. Slint draws the grid, labels and band handles on top, using the same axis mapping (`Curves` global, `curves::x_for` and `y_for`).
+- **Rendering** happens only when a shown property changes. The view reports its physical size through `Curves.resized`, and the image is redrawn on edits, profile or group changes, rate changes and resizes. Nothing polls.
+- **Window and tray** (`src/ui/shell.rs`, D44–D46):
+  - The event loop runs until it is quit, so closing the window only hides it (no taskbar entry) and audio keeps being processed. A hidden window renders nothing. The geometry is saved whenever the window hides.
+  - The tray is a separate Slint component without shared globals. The app pushes the window state and both pipelines' switches and profile lists to it wherever they change, and the tray's menu calls the same `App` actions as the window, so both always agree. Its Output and Input items act on their own pipeline whatever tab the window shows.
+  - The tray icon is registered only while a StatusNotifierWatcher owns its bus name.
+- **Single instance** (`src/bus.rs`, D47). At start-up, after the signals are blocked, the app claims `io.github.oxitone.OxiTone` on the session bus. If another instance owns it, the app calls its `Activate` (unless started with `--hidden`) and exits before touching profiles or the graph.
+- **Settings.** A popup from the header holds the Appearance choice (D50), the autostart switch (`src/autostart.rs`, D48) and Quit.
+- **Shutdown.** Quit from the tray or the settings, or a termination signal through the signal thread, ends the event loop. The geometry is saved if the window is still shown, the app drops (the saver writes what is pending), the engine tears down the graph, and the bus name is released last.
+
+## PipeWire graph
+
+```
+output:  apps ──► oxitone_output (support.null-audio-sink, Audio/Sink, audio.position = device layout)
+                       │ monitor_*
+                       ▼
+                  oxitone_output_chain (pw_filter, N in / N out DSP ports, RT_PROCESS,
+                       │                ProcessLatency 0, node.passive)
+                       ▼
+                  target sink (default sink, or the last real sink)
+
+input:   target source (default source, or the last real source)
+                       │ capture_*
+                       ▼
+                  oxitone_input_chain (pw_filter, as above)
+                       │
+                       ▼ input_*
+                  oxitone_input (support.null-audio-sink, Audio/Source/Virtual) ──► apps
+                       capture_* (monitor ports of the null sink, carrying the source volume)
+```
+
+**One implementation, two specs** (D51). `Pipeline` holds the reconciliation, the device choice, layout handling, the confirmed step-by-step teardown and the on/off logic. A `Spec` holds only what differs: node names, the virtual node's media class, which nodes qualify as devices, the default-device metadata keys, and which ports form the path. The engine owns one output and one input pipeline and reconciles both after every coalesced batch of changes; commands and events carry the pipeline kind. The two share no state, so each has its own chain, profile, device, layout, rate and switch.
+
+**Reconciliation.** Registry and metadata callbacks only record changes and call `Scheduler::request`. That call sends one core `sync`. When the server answers it, every event queued before it has been handled, and `Pipeline::reconcile` runs once per pipeline against a consistent snapshot. Reconciliation is idempotent: it derives the desired graph and creates or removes only what differs. So startup, ports appearing one by one, unplugging, default changes and layout changes all take the same path. The first reconciliation waits until the default metadata's initial properties have arrived.
+
+**Following the default device.** While a pipeline is on, OxiTone makes its virtual node the configured default (`default.configured.audio.sink` or `default.configured.audio.source`), so that applications play to OxiTone Output and record from OxiTone Input (D54):
+
+- When the effective default (`default.audio.sink` or `default.audio.source`) names a real device, that device becomes the target, and OxiTone takes the default back.
+- While OxiTone's own node is the default, the last real device stays the target. If that device disappears, the highest-`priority.session` device takes over.
+- Turning a pipeline off, or quitting, hands the configured default back to the target device, but only if OxiTone still holds it, so a pipeline that is off never overwrites the user's choice.
+
+**Feedback loops are impossible by construction** (D53). Every link OxiTone creates lies on one of the two paths above, and their ends are fixed:
+
+- A pipeline's device is always chosen by `NodeInfo::is_device_for`: a node of media class `Audio/Sink` for output, or `Audio/Source` or `Audio/Source/Virtual` for input, and never a node whose name starts with `oxitone_`. The selector, a device pinned in `state.json` and the default metadata all go through it; a pin or default naming anything else is ignored.
+- PipeWire exposes a sink's monitor as monitor ports of the sink node, not as a node of its own (`speakers.monitor` exists only in the PulseAudio API). An input device must be a source, so the input chain can never be fed from a monitor: not OxiTone Output's, and not a real sink's.
+- OxiTone Input is an `Audio/Source/Virtual` node named `oxitone_input`, so it is neither a sink nor a non-OxiTone node and the output pipeline cannot play into it. OxiTone Output is named `oxitone_output`, so the input pipeline cannot record from it.
+- The only links that touch OxiTone's virtual nodes are its own: monitor of `oxitone_output` → output chain, and input chain → inputs of `oxitone_input`.
+
+So OxiTone's links form two separate chains, from a real source to OxiTone Input and from OxiTone Output to a real sink, and no OxiTone link joins them. The device filter is unit-tested (`graph::tests::devices_exclude_own_nodes_and_monitors`), and the live check steered the defaults and the pins at OxiTone's nodes and at monitors without one such link appearing. A loop would need links made outside OxiTone, for example a loopback source the user creates from OxiTone Output's monitor, chosen as the input device, while an app plays what it records from OxiTone Input back into OxiTone Output.
+
+**Device choice and on/off.** A device chosen in the app (`Command::SetDevice`) is the target while it exists; otherwise the rules above apply. The engine reports the selectable devices (`Event::Devices`) and the target with its layout once its ports are known (`Event::Device`). Turning a pipeline off (`Command::SetEnabled`) hands the configured default to the target and removes the filter and the virtual node step by step; turning it on recreates them, and the default is taken back once the whole path to the device is linked.
+
+**Layouts.** A sink's layout comes from its playback ports, a source's from its capture ports. A `support.null-audio-sink` virtual source flags its capture ports as monitor ports, so for a source without other outputs those count. When the target's layout changes, OxiTone retires its nodes step by step, each step waiting for the registry to confirm the previous one: unlink, destroy the filter, destroy the virtual node. It then recreates them with the new layout. The virtual node is recreated only when the positions actually differ. The new node keeps the same name and stays the default, so WirePlumber moves streams onto it; this was verified with a stream playing across a stereo → 7.1 switch of the output, and with a recording app across stereo → mono → stereo switches of the input.
 
 **Object ownership.** Every object OxiTone creates is held as a proxy, and dropping the proxy is the only way it is destroyed. `pw_proxy_destroy` already sends `core.destroy`, so destroying the object any other way as well would destroy it twice.
 
-**Sample rate.** The process callback publishes the graph rate in an atomic. A rate change renegotiates the graph, which changes the filter's state; that triggers a reconciliation, which builds a chain for the new rate off the audio thread. Until the new chain arrives, audio passes through unfiltered. This was verified with `clock.force-rate` 96000 and back to 48000. The quantum needs no handling, because the bank processes any block length in fixed 64-frame chunks without scratch allocation.
+**Idle input.** The filter is passive (D16), so the capture device and the input chain stay idle until an app records from OxiTone Input; turning the input pipeline on does not start the microphone by itself. If the device runs for another reason (an app recording from it directly), the chain runs with it.
 
-**Shutdown** runs in three stages, each confirmed by a server round-trip: restore the default and unlink, destroy the filter, destroy the sink, then quit. If the connection to the server is lost, the loop quits immediately.
+**Sample rate.** The process callback publishes the graph rate in an atomic. A rate change renegotiates the graph, which changes the filter's state; that triggers a reconciliation, which builds a chain for the new rate off the audio thread. Until the new chain arrives, audio passes through unfiltered. The two pipelines can run in different driver groups, so each reports its own rate. This was verified with `clock.force-rate` 96000 and back to 48000; an idle input chain is rebuilt when it next runs. The quantum needs no handling, because the bank processes any block length in fixed 64-frame chunks without scratch allocation.
+
+**Shutdown** runs in three stages for both pipelines together, each confirmed by a server round-trip: restore the defaults and unlink, destroy the filters, destroy the virtual nodes, then quit. If the connection to the server is lost, the loop quits immediately.
+
+## Packaging and releases
+
+```
+data/                desktop entry, AppStream metainfo, SVG and hicolor PNG icons
+packaging/
+  install-build-deps.sh   build dependencies on apt or dnf systems
+  set-version.sh          stamps a release version into Cargo.toml and the metainfo
+  build-deb.sh            cargo-deb            → dist/oxitone_X.Y.Z-1_amd64.deb
+  build-rpm.sh            cargo-generate-rpm   → dist/oxitone-X.Y.Z-1.x86_64.rpm
+  build-appimage.sh       AppDir + appimagetool → dist/OxiTone-X.Y.Z-x86_64.AppImage{,.zsync}
+  sign-rpms.sh            rpmsign, verified against the exported key
+  build-apt-repo.sh, build-rpm-repo.sh, build-site.sh   the Pages site
+  check-installed.sh, test-repo.sh                      install tests
+.github/workflows/
+  ci.yml        check: fmt, clippy, tests (every push and PR)
+  packages.yml  build + install-test all formats (PRs touching packaging; called by release.yml)
+  release.yml   version → packages → signed GitHub release → repositories on Pages
+```
+
+- **One version source.** Versions live in the git tags. A build stamps the version into `Cargo.toml` and the metainfo inside its own checkout only, so the binary, both package managers and software centres report the same version and no branch is ever written (D21, D57).
+- **Dependencies.** The binary links libpipewire and fontconfig; the windowing stack opens the X11, Wayland, xkbcommon and GL/EGL libraries with `dlopen`, so the `.deb` names them in `Depends` and the `.rpm` requires their sonames (D56).
+- **AppImage.** It contains only the binary and its data; every library comes from the system, because PipeWire, the graphics stack and the display libraries must match it (D60). Built on AlmaLinux 9, it needs glibc 2.34 and PipeWire 1.0. The autostart entry points at the AppImage file (`APPIMAGE`) when the executable runs from inside the AppImage's mount (`APPDIR`).
+- **Repositories** (D59, D62). The Pages site is rebuilt on every final release from the assets of all final releases: apt at the root, dnf under `/rpm`, both signed with one key. The releases are the only state.

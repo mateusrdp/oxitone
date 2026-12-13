@@ -37,6 +37,7 @@ impl ParametricBand {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct ParametricSettings {
     pub bands: Vec<ParametricBand>,
     pub preamp_db: f64,

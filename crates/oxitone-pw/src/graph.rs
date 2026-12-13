@@ -3,11 +3,14 @@
 
 use std::collections::BTreeMap;
 
-use oxitone_core::{ChannelLayout, ChannelPosition};
+use oxitone_core::{ChannelLayout, ChannelPosition, PipelineKind};
 
 /// Prefix of every node OxiTone creates; such nodes are never offered as
 /// devices, which rules out feedback loops.
 pub const OWN_NODE_PREFIX: &str = "oxitone_";
+
+const SINK_CLASS: &str = "Audio/Sink";
+const SOURCE_CLASSES: [&str; 2] = ["Audio/Source", "Audio/Source/Virtual"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeInfo {
@@ -25,7 +28,23 @@ impl NodeInfo {
     }
 
     pub fn is_sink(&self) -> bool {
-        self.media_class == "Audio/Sink"
+        self.media_class == SINK_CLASS
+    }
+
+    /// Capture devices. Sink monitors are ports of sink nodes, not nodes of
+    /// their own, so requiring a source class excludes every monitor.
+    pub fn is_source(&self) -> bool {
+        SOURCE_CLASSES.contains(&self.media_class.as_str())
+    }
+
+    /// Whether a pipeline of `kind` may use this node as its device: a sink
+    /// for output, a source for input, and never one of OxiTone's nodes.
+    pub fn is_device_for(&self, kind: PipelineKind) -> bool {
+        let class_fits = match kind {
+            PipelineKind::Output => self.is_sink(),
+            PipelineKind::Input => self.is_source(),
+        };
+        class_fits && !self.is_own()
     }
 }
 
@@ -89,9 +108,9 @@ impl Graph {
         self.nodes.values().find(|n| n.name == name)
     }
 
-    /// Sinks that may be selected as output devices.
-    pub fn device_sinks(&self) -> impl Iterator<Item = &NodeInfo> {
-        self.nodes.values().filter(|n| n.is_sink() && !n.is_own())
+    /// Nodes that may be selected as devices of a `kind` pipeline.
+    pub fn devices(&self, kind: PipelineKind) -> impl Iterator<Item = &NodeInfo> {
+        self.nodes.values().filter(move |n| n.is_device_for(kind))
     }
 
     /// Ports of `node` in one direction, ordered by port index. Monitor
@@ -106,10 +125,31 @@ impl Graph {
         ports
     }
 
-    /// Channel layout of a sink, read from its playback ports.
-    pub fn sink_layout(&self, node: u32) -> ChannelLayout {
+    /// The ports through which a device exchanges audio with a `kind`
+    /// pipeline: a sink's playback ports, or a source's capture ports.
+    pub fn device_ports(&self, node: u32, kind: PipelineKind) -> Vec<&PortInfo> {
+        match kind {
+            PipelineKind::Output => self.ports(node, PortDirection::In, false),
+            PipelineKind::Input => self.capture_ports(node),
+        }
+    }
+
+    /// Output ports of a source. A `support.null-audio-sink` virtual source
+    /// flags its capture ports as monitor ports, so those count when the
+    /// node has no other outputs.
+    pub fn capture_ports(&self, node: u32) -> Vec<&PortInfo> {
+        let ports = self.ports(node, PortDirection::Out, false);
+        if ports.is_empty() {
+            self.ports(node, PortDirection::Out, true)
+        } else {
+            ports
+        }
+    }
+
+    /// Channel layout of a device as a `kind` pipeline sees it.
+    pub fn device_layout(&self, node: u32, kind: PipelineKind) -> ChannelLayout {
         let positions = self
-            .ports(node, PortDirection::In, false)
+            .device_ports(node, kind)
             .iter()
             .enumerate()
             .map(|(i, p)| match &p.channel {
@@ -200,23 +240,66 @@ mod tests {
         g.insert_port(port(12, 10, 1, PortDirection::In, "FR", false));
         g.insert_port(port(11, 10, 0, PortDirection::In, "FL", false));
         g.insert_port(port(13, 10, 0, PortDirection::Out, "FL", true));
-        assert_eq!(g.sink_layout(10), ChannelLayout::parse("FL,FR"));
+        assert_eq!(
+            g.device_layout(10, PipelineKind::Output),
+            ChannelLayout::parse("FL,FR")
+        );
     }
 
     #[test]
-    fn own_nodes_are_not_devices() {
+    fn source_layout_comes_from_capture_ports() {
         let mut g = Graph::default();
-        for (id, name) in [(1, "oxitone_output"), (2, "alsa_output.y")] {
-            g.insert_node(NodeInfo {
-                id,
-                name: name.into(),
-                description: String::new(),
-                media_class: "Audio/Sink".into(),
-                priority: 0,
-            });
+        g.insert_node(node(20, "alsa_input.mic", "Audio/Source"));
+        g.insert_port(port(21, 20, 0, PortDirection::Out, "MONO", false));
+        assert_eq!(
+            g.device_layout(20, PipelineKind::Input),
+            ChannelLayout::parse("MONO")
+        );
+        // A null-audio-sink virtual source has only monitor-flagged outputs.
+        g.insert_node(node(30, "echo_cancel_source", "Audio/Source/Virtual"));
+        g.insert_port(port(31, 30, 0, PortDirection::In, "FL", false));
+        g.insert_port(port(32, 30, 1, PortDirection::In, "FR", false));
+        g.insert_port(port(33, 30, 0, PortDirection::Out, "FL", true));
+        g.insert_port(port(34, 30, 1, PortDirection::Out, "FR", true));
+        assert_eq!(
+            g.device_layout(30, PipelineKind::Input),
+            ChannelLayout::parse("FL,FR")
+        );
+    }
+
+    fn node(id: u32, name: &str, class: &str) -> NodeInfo {
+        NodeInfo {
+            id,
+            name: name.into(),
+            description: String::new(),
+            media_class: class.into(),
+            priority: 0,
         }
-        let names: Vec<_> = g.device_sinks().map(|n| n.name.as_str()).collect();
-        assert_eq!(names, ["alsa_output.y"]);
+    }
+
+    /// The feedback guarantee: neither pipeline can pick one of OxiTone's
+    /// nodes, the input pipeline never picks a sink (whose monitor ports are
+    /// the only way to capture playback), and the output pipeline never
+    /// picks a source.
+    #[test]
+    fn devices_exclude_own_nodes_and_monitors() {
+        let mut g = Graph::default();
+        for (id, name, class) in [
+            (1, "oxitone_output", "Audio/Sink"),
+            (2, "oxitone_input", "Audio/Source/Virtual"),
+            (3, "alsa_output.speakers", "Audio/Sink"),
+            (4, "alsa_input.mic", "Audio/Source"),
+            (5, "echo_cancel_source", "Audio/Source/Virtual"),
+            (6, "firefox", "Stream/Output/Audio"),
+        ] {
+            g.insert_node(node(id, name, class));
+        }
+        let names = |kind| -> Vec<String> { g.devices(kind).map(|n| n.name.clone()).collect() };
+        assert_eq!(names(PipelineKind::Output), ["alsa_output.speakers"]);
+        assert_eq!(
+            names(PipelineKind::Input),
+            ["alsa_input.mic", "echo_cancel_source"]
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use pipewire::core::{CoreRc, PW_ID_CORE};
@@ -13,15 +14,21 @@ use pipewire::spa::utils::result::AsyncSeq;
 use pipewire::types::ObjectType;
 use pipewire::{channel, context::ContextRc, main_loop::MainLoopRc};
 
-use oxitone_core::ChannelLayout;
+use oxitone_core::{ChainController, ChannelLayout, PipelineKind, Profile, Registry};
 
 use crate::Error;
 use crate::graph::{Graph, LinkInfo, NodeInfo, PortDirection, PortInfo};
-use crate::pipeline::{Defaults, OutputPipeline, parse_default_name};
+use crate::pipeline::{Defaults, Pipeline, Spec};
 
 /// Requests from the application to the PipeWire thread.
 #[derive(Debug)]
 pub enum Command {
+    /// Apply a profile to a pipeline.
+    SetProfile(PipelineKind, Box<Profile>),
+    /// Use this device (node name), or follow the system default.
+    SetDevice(PipelineKind, Option<String>),
+    /// Turn a pipeline on or off.
+    SetEnabled(PipelineKind, bool),
     /// Remove every OxiTone object, restore the default device and stop.
     Shutdown,
 }
@@ -30,12 +37,50 @@ pub enum Command {
 /// given to [`spawn`] (on the PipeWire thread; forward, don't block).
 #[derive(Debug, Clone)]
 pub enum Event {
-    OutputDevice {
+    /// The device a pipeline plays to or records from, and its channel
+    /// layout.
+    Device {
+        kind: PipelineKind,
         name: String,
         description: String,
         layout: ChannelLayout,
     },
+    /// The devices that can be selected for a pipeline, sorted by
+    /// description. OxiTone's own nodes and sink monitors are never
+    /// included.
+    Devices {
+        kind: PipelineKind,
+        devices: Vec<Device>,
+    },
+    /// A pipeline's sample rate, once known and whenever it changes. The
+    /// two pipelines can run in different driver groups at different rates.
+    SampleRate { kind: PipelineKind, rate: u32 },
+    /// The PipeWire thread ended, or could not connect at all.
     Stopped,
+}
+
+/// A device that can be selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    /// PipeWire node name, stable across restarts.
+    pub name: String,
+    pub description: String,
+}
+
+/// Initial configuration of a pipeline.
+#[derive(Debug, Clone)]
+pub struct PipelineConfig {
+    pub profile: Profile,
+    /// Device to use; `None` follows the system default.
+    pub device: Option<String>,
+    pub enabled: bool,
+}
+
+/// Initial configuration of both pipelines.
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    pub output: PipelineConfig,
+    pub input: PipelineConfig,
 }
 
 /// Handle to the running PipeWire thread.
@@ -45,6 +90,28 @@ pub struct EngineHandle {
 }
 
 impl EngineHandle {
+    /// Applies a profile to a pipeline. Changed plugins crossfade to their
+    /// new settings.
+    pub fn set_profile(&self, kind: PipelineKind, profile: Profile) -> Result<(), Error> {
+        self.send(Command::SetProfile(kind, Box::new(profile)))
+    }
+
+    /// Uses `device` (a node name from [`Event::Devices`]), or follows the
+    /// system default with `None`.
+    pub fn set_device(&self, kind: PipelineKind, device: Option<String>) -> Result<(), Error> {
+        self.send(Command::SetDevice(kind, device))
+    }
+
+    /// Turns a pipeline on or off. While off, OxiTone's nodes are removed
+    /// and audio goes directly between apps and the device.
+    pub fn set_enabled(&self, kind: PipelineKind, enabled: bool) -> Result<(), Error> {
+        self.send(Command::SetEnabled(kind, enabled))
+    }
+
+    fn send(&self, command: Command) -> Result<(), Error> {
+        self.commands.send(command).map_err(|_| Error::Stopped)
+    }
+
     /// Tears the graph down cleanly and waits for the thread to finish.
     pub fn shutdown(self) -> Result<(), Error> {
         // A send error means the thread already ended; join reports why.
@@ -53,12 +120,27 @@ impl EngineHandle {
     }
 }
 
-/// Starts the PipeWire thread.
-pub fn spawn(events: impl Fn(Event) + Send + 'static) -> EngineHandle {
+/// Starts the PipeWire thread, running the registry's plugins on both
+/// pipelines as configured by `config`.
+pub fn spawn(
+    registry: Arc<Registry>,
+    config: EngineConfig,
+    events: impl Fn(Event) + Send + 'static,
+) -> EngineHandle {
     let (commands, receiver) = channel::channel();
     let thread = std::thread::Builder::new()
         .name("oxitone-pw".into())
-        .spawn(move || run(receiver, Rc::new(events)))
+        .spawn(move || {
+            let events: Rc<dyn Fn(Event)> = Rc::new(events);
+            let result = run(receiver, registry, config, events.clone());
+            // A failed start (no daemon, or no client.conf when only the
+            // library is installed, as from an AppImage) must reach the UI too.
+            if let Err(e) = &result {
+                log::error!("{e}");
+                events(Event::Stopped);
+            }
+            result
+        })
         .expect("spawning the PipeWire thread");
     EngineHandle { commands, thread }
 }
@@ -97,13 +179,34 @@ struct DefaultMetadata {
     _listener: MetadataListener,
 }
 
+/// The output and the input pipeline. They share no state: each has its own
+/// chain, profile, device and switch.
+struct Pipelines {
+    output: Pipeline,
+    input: Pipeline,
+}
+
+impl Pipelines {
+    fn get_mut(&mut self, kind: PipelineKind) -> &mut Pipeline {
+        match kind {
+            PipelineKind::Output => &mut self.output,
+            PipelineKind::Input => &mut self.input,
+        }
+    }
+
+    fn for_each(&mut self, mut f: impl FnMut(&mut Pipeline)) {
+        f(&mut self.output);
+        f(&mut self.input);
+    }
+}
+
 /// State shared by the main-loop callbacks. Callbacks only record changes
 /// and request a reconciliation; the graph is modified in one place.
 struct Engine {
     graph: RefCell<Graph>,
     defaults: RefCell<Defaults>,
     metadata: RefCell<Option<DefaultMetadata>>,
-    pipeline: RefCell<OutputPipeline>,
+    pipelines: RefCell<Pipelines>,
     scheduler: Rc<Scheduler>,
     /// Set once the initial registry contents and default-device metadata
     /// are known, so the first reconciliation targets the right device.
@@ -114,15 +217,21 @@ struct Engine {
     shutdown: Cell<Option<(Shutdown, AsyncSeq)>>,
 }
 
-/// Teardown runs in stages, each confirmed by a server roundtrip.
+/// Teardown runs in stages, each confirmed by a server roundtrip and each
+/// applied to both pipelines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shutdown {
     Unlinked,
     ChainRemoved,
-    SinkRemoved,
+    NodeRemoved,
 }
 
-fn run(receiver: channel::Receiver<Command>, events: Rc<dyn Fn(Event)>) -> Result<(), Error> {
+fn run(
+    receiver: channel::Receiver<Command>,
+    plugins: Arc<Registry>,
+    config: EngineConfig,
+    events: Rc<dyn Fn(Event)>,
+) -> Result<(), Error> {
     pipewire::init();
     let mainloop = MainLoopRc::new(None)?;
     let context = ContextRc::new(&mainloop, None)?;
@@ -133,15 +242,25 @@ fn run(receiver: channel::Receiver<Command>, events: Rc<dyn Fn(Event)>) -> Resul
         core: core.clone(),
         pending: Cell::new(None),
     });
+    let new_pipeline = |kind, config: PipelineConfig| {
+        Pipeline::new(
+            Spec::of(kind),
+            core.clone(),
+            scheduler.clone(),
+            events.clone(),
+            ChainController::new(plugins.clone(), config.profile),
+            config.device,
+            config.enabled,
+        )
+    };
     let engine = Rc::new(Engine {
         graph: RefCell::default(),
         defaults: RefCell::default(),
         metadata: RefCell::new(None),
-        pipeline: RefCell::new(OutputPipeline::new(
-            core.clone(),
-            scheduler.clone(),
-            events.clone(),
-        )),
+        pipelines: RefCell::new(Pipelines {
+            output: new_pipeline(PipelineKind::Output, config.output),
+            input: new_pipeline(PipelineKind::Input, config.input),
+        }),
         scheduler: scheduler.clone(),
         ready: Cell::new(false),
         metadata_sync: Cell::new(None),
@@ -158,16 +277,22 @@ fn run(receiver: channel::Receiver<Command>, events: Rc<dyn Fn(Event)>) -> Resul
                 }
                 match engine.shutdown.get() {
                     Some((Shutdown::Unlinked, s)) if s == seq => {
-                        engine.pipeline.borrow_mut().teardown_chain();
+                        engine
+                            .pipelines
+                            .borrow_mut()
+                            .for_each(Pipeline::teardown_chain);
                         engine.sync_shutdown(Shutdown::ChainRemoved, &mainloop);
                         return;
                     }
                     Some((Shutdown::ChainRemoved, s)) if s == seq => {
-                        engine.pipeline.borrow_mut().teardown_sink();
-                        engine.sync_shutdown(Shutdown::SinkRemoved, &mainloop);
+                        engine
+                            .pipelines
+                            .borrow_mut()
+                            .for_each(Pipeline::teardown_node);
+                        engine.sync_shutdown(Shutdown::NodeRemoved, &mainloop);
                         return;
                     }
-                    Some((Shutdown::SinkRemoved, s)) if s == seq => {
+                    Some((Shutdown::NodeRemoved, s)) if s == seq => {
                         mainloop.quit();
                         return;
                     }
@@ -225,12 +350,41 @@ fn run(receiver: channel::Receiver<Command>, events: Rc<dyn Fn(Event)>) -> Resul
     let _commands = {
         let (engine, quit_loop) = (engine.clone(), mainloop.clone());
         receiver.attach(mainloop.loop_(), move |command| match command {
+            // Ignored once teardown has started.
+            _ if engine.shutdown.get().is_some() => {}
+            Command::SetProfile(kind, profile) => {
+                engine
+                    .pipelines
+                    .borrow_mut()
+                    .get_mut(kind)
+                    .set_profile(*profile);
+            }
+            Command::SetDevice(kind, device) => {
+                engine
+                    .pipelines
+                    .borrow_mut()
+                    .get_mut(kind)
+                    .set_device(device);
+                engine.scheduler.request();
+            }
+            Command::SetEnabled(kind, enabled) => {
+                engine
+                    .pipelines
+                    .borrow_mut()
+                    .get_mut(kind)
+                    .set_enabled(enabled);
+                engine.scheduler.request();
+            }
             Command::Shutdown => {
                 log::info!("shutting down");
-                engine
-                    .pipeline
-                    .borrow_mut()
-                    .teardown_links(engine.metadata.borrow().as_ref().map(|m| &m.proxy));
+                {
+                    let (defaults, metadata) = (engine.defaults.borrow(), engine.metadata.borrow());
+                    let metadata = metadata.as_ref().map(|m| &m.proxy);
+                    engine
+                        .pipelines
+                        .borrow_mut()
+                        .for_each(|p| p.teardown_links(&defaults, metadata));
+                }
                 engine.sync_shutdown(Shutdown::Unlinked, &quit_loop);
             }
         })
@@ -256,12 +410,15 @@ impl Engine {
     }
 
     fn reconcile(&self) {
-        let metadata = self.metadata.borrow();
-        self.pipeline.borrow_mut().reconcile(
-            &self.graph.borrow(),
-            &self.defaults.borrow(),
-            metadata.as_ref().map(|m| &m.proxy),
+        let (graph, defaults, metadata) = (
+            self.graph.borrow(),
+            self.defaults.borrow(),
+            self.metadata.borrow(),
         );
+        let metadata = metadata.as_ref().map(|m| &m.proxy);
+        self.pipelines
+            .borrow_mut()
+            .for_each(|p| p.reconcile(&graph, &defaults, metadata));
     }
 
     fn on_global(self: &Rc<Self>, registry: &RegistryRc, global: &GlobalObject<&DictRef>) {
@@ -350,17 +507,9 @@ impl Engine {
                 if subject != 0 {
                     return 0;
                 }
-                let mut defaults = engine.defaults.borrow_mut();
-                match key {
-                    Some("default.audio.sink") => defaults.sink = parse_default_name(value),
-                    Some("default.configured.audio.sink") => {
-                        defaults.configured_sink = parse_default_name(value)
-                    }
-                    // A null key clears every property.
-                    None => *defaults = Defaults::default(),
-                    _ => return 0,
+                if engine.defaults.borrow_mut().update(key, value) {
+                    engine.scheduler.request();
                 }
-                engine.scheduler.request();
                 0
             })
             .register();

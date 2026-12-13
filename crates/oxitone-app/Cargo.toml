@@ -5,7 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+# Slint 1.19 needs Rust 1.95; the library crates keep the workspace minimum.
+rust-version = "1.95"
 
 [[bin]]
 name = "oxitone"
@@ -13,9 +14,107 @@ path = "src/main.rs"
 
 [dependencies]
 oxitone-pw.workspace = true
+oxitone-core.workspace = true
+oxitone-dsp.workspace = true
+# unstable-winit-030: raising an already visible window needs winit's focus_window.
+slint = { version = "1.19", features = ["unstable-winit-030"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+rfd = "0.18"
+directories = "6"
 log.workspace = true
 env_logger.workspace = true
 libc = "0.2"
+# The version Slint's tray already uses, so it is built once.
+zbus = "5"
+
+[build-dependencies]
+slint-build = "1.19"
 
 [lints]
 workspace = true
+
+# Debian package, built by `cargo deb -p oxitone-app` (see .github/workflows/release.yml).
+[package.metadata.deb]
+name = "oxitone"
+maintainer = "mateusrdp <mateusrdp@users.noreply.github.com>"
+copyright = "OxiTone contributors"
+license-file = ["../../LICENSE", "0"]
+section = "sound"
+priority = "optional"
+# $auto adds the libraries the binary links (libpipewire, fontconfig). The
+# windowing stack opens the rest at run time, so $auto cannot see them: X11
+# (Xlib, XCB, Xcursor, XInput, xkbcommon-x11, GLX), Wayland (client, cursor,
+# EGL) and xkbcommon, found with LD_DEBUG=files under X11 and Wayland (D56).
+depends = """$auto, pipewire, wireplumber, libx11-6, libx11-xcb1, libxcursor1, libxi6, \
+libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, \
+libegl1, libgl1"""
+# File dialogs go through the desktop portal; the tray needs a
+# StatusNotifierItem host, which GNOME has only with this extension.
+recommends = "xdg-desktop-portal"
+suggests = "gnome-shell-extension-appindicator"
+extended-description = """\
+OxiTone is a performance-focused equalizer for PipeWire: a 32-band graphic \
+EQ and an unlimited parametric EQ for any channel layout, with zero added \
+latency."""
+assets = [
+    ["target/release/oxitone", "usr/bin/", "755"],
+    ["../../README.md", "usr/share/doc/oxitone/README.md", "644"],
+    ["../../data/io.github.oxitone.OxiTone.desktop", "usr/share/applications/", "644"],
+    ["../../data/io.github.oxitone.OxiTone.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../data/io.github.oxitone.OxiTone.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["../../data/icons/hicolor/16x16/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
+    ["../../data/icons/hicolor/24x24/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/24x24/apps/", "644"],
+    ["../../data/icons/hicolor/32x32/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/32x32/apps/", "644"],
+    ["../../data/icons/hicolor/48x48/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/48x48/apps/", "644"],
+    ["../../data/icons/hicolor/64x64/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/64x64/apps/", "644"],
+    ["../../data/icons/hicolor/128x128/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
+    ["../../data/icons/hicolor/256x256/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["../../data/icons/hicolor/512x512/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
+]
+
+# RPM package, built by packaging/build-rpm.sh with cargo-generate-rpm (D58).
+# The same files as the .deb.
+[package.metadata.generate-rpm]
+name = "oxitone"
+summary = "Performance-focused equalizer for PipeWire"
+url = "https://github.com/mateusrdp/oxitone"
+assets = [
+    { source = "target/release/oxitone", dest = "/usr/bin/oxitone", mode = "755" },
+    { source = "../../README.md", dest = "/usr/share/doc/oxitone/README.md", mode = "644", doc = true },
+    { source = "../../LICENSE", dest = "/usr/share/licenses/oxitone/LICENSE", mode = "644" },
+    { source = "../../data/io.github.oxitone.OxiTone.desktop", dest = "/usr/share/applications/", mode = "644" },
+    { source = "../../data/io.github.oxitone.OxiTone.metainfo.xml", dest = "/usr/share/metainfo/", mode = "644" },
+    { source = "../../data/io.github.oxitone.OxiTone.svg", dest = "/usr/share/icons/hicolor/scalable/apps/", mode = "644" },
+    { source = "../../data/icons/hicolor/16x16/apps/io.github.oxitone.OxiTone.png", dest = "/usr/share/icons/hicolor/16x16/apps/", mode = "644" },
+    { source = "../../data/icons/hicolor/24x24/apps/io.github.oxitone.OxiTone.png", dest = "/usr/share/icons/hicolor/24x24/apps/", mode = "644" },
+    { source = "../../data/icons/hicolor/32x32/apps/io.github.oxitone.OxiTone.png", dest = "/usr/share/icons/hicolor/32x32/apps/", mode = "644" },
+    { source = "../../data/icons/hicolor/48x48/apps/io.github.oxitone.OxiTone.png", dest = "/usr/share/icons/hicolor/48x48/apps/", mode = "644" },
+    { source = "../../data/icons/hicolor/64x64/apps/io.github.oxitone.OxiTone.png", dest = "/usr/share/icons/hicolor/64x64/apps/", mode = "644" },
+    { source = "../../data/icons/hicolor/128x128/apps/io.github.oxitone.OxiTone.png", dest = "/usr/share/icons/hicolor/128x128/apps/", mode = "644" },
+    { source = "../../data/icons/hicolor/256x256/apps/io.github.oxitone.OxiTone.png", dest = "/usr/share/icons/hicolor/256x256/apps/", mode = "644" },
+    { source = "../../data/icons/hicolor/512x512/apps/io.github.oxitone.OxiTone.png", dest = "/usr/share/icons/hicolor/512x512/apps/", mode = "644" },
+]
+
+# Linked libraries come from auto-req. The windowing stack opens these at run
+# time (D56); sonames rather than package names, as rpm's own automatic
+# dependencies do.
+[package.metadata.generate-rpm.requires]
+pipewire = "*"
+wireplumber = "*"
+"libX11.so.6()(64bit)" = "*"
+"libX11-xcb.so.1()(64bit)" = "*"
+"libXcursor.so.1()(64bit)" = "*"
+"libXi.so.6()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+"libxkbcommon-x11.so.0()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libwayland-cursor.so.0()(64bit)" = "*"
+"libwayland-egl.so.1()(64bit)" = "*"
+"libEGL.so.1()(64bit)" = "*"
+"libGL.so.1()(64bit)" = "*"
+
+[package.metadata.generate-rpm.recommends]
+xdg-desktop-portal = "*"
+
+[package.metadata.generate-rpm.suggests]
+gnome-shell-extension-appindicator = "*"

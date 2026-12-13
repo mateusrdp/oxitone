@@ -1,45 +1,274 @@
-//! OxiTone binary. At this stage (M2) it runs the output pipeline headless
-//! until it receives SIGINT or SIGTERM, then removes its nodes and exits.
+//! OxiTone binary: the Slint UI on the main thread, the PipeWire engine on
+//! its own thread, and a thread waiting for termination signals. Closing the
+//! window hides it and audio keeps being processed; quitting or SIGINT,
+//! SIGTERM or SIGHUP removes OxiTone's nodes and exits. Only one instance
+//! runs per session: a later launch shows the running one's window.
 
+mod autostart;
+mod bus;
 mod signals;
+mod ui;
 
+use std::ffi::OsString;
 use std::process::ExitCode;
+use std::sync::Arc;
 
-use oxitone_pw::Event;
+use autostart::Autostart;
+use bus::Instance;
+use oxitone_core::{AppState, Debounce, PipelineKind, Profile, ProfileStore, Registry, Saver};
+use oxitone_pw::{EngineConfig, PipelineConfig};
+use signals::Signals;
+
+/// The application id: the desktop entry's name and the X11/Wayland app id.
+pub const APP_ID: &str = "io.github.oxitone.OxiTone";
+
+const USAGE: &str = "\
+Usage: oxitone [--hidden]
+
+  --hidden     start with the window hidden (only the tray icon shows)
+  --help       show this help
+  --version    show the version";
+
+/// Command-line options.
+#[derive(Debug, Default, PartialEq)]
+struct Options {
+    hidden: bool,
+}
+
+enum Command {
+    Run(Options),
+    Help,
+    Version,
+}
+
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
+    let mut options = Options::default();
+    for arg in args {
+        match arg.to_str() {
+            Some("--hidden") => options.hidden = true,
+            Some("--help" | "-h") => return Ok(Command::Help),
+            Some("--version" | "-V") => return Ok(Command::Version),
+            _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
+        }
+    }
+    Ok(Command::Run(options))
+}
 
 fn main() -> ExitCode {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // zbus (accessibility, desktop settings) logs every handshake at info.
+    let filter = "info,zbus=warn,tracing=warn";
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(filter)).init();
 
-    let signals = match signals::TerminationSignals::block() {
-        Ok(s) => s,
+    let options = match parse_args(std::env::args_os().skip(1)) {
+        Ok(Command::Run(options)) => options,
+        Ok(Command::Help) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::Version) => {
+            println!("oxitone {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
         Err(e) => {
-            log::error!("cannot block termination signals: {e}");
-            return ExitCode::FAILURE;
+            eprintln!("oxitone: {e}\n\n{USAGE}");
+            return ExitCode::from(2);
         }
     };
 
-    let engine = oxitone_pw::spawn(|event| match event {
-        Event::OutputDevice {
-            description,
-            layout,
-            ..
-        } => log::info!(
-            "playing to {description} ({} channels: {})",
-            layout.channels(),
-            layout.to_property()
-        ),
-        Event::Stopped => log::info!("PipeWire thread stopped"),
-    });
-
-    match signals.wait() {
-        Ok(signal) => log::info!("received signal {signal}"),
-        Err(e) => log::error!("waiting for signals failed: {e}"),
-    }
-    match engine.shutdown() {
-        Ok(()) => ExitCode::SUCCESS,
+    // Before any thread exists, so every thread inherits the blocked mask.
+    let signals = match Signals::block() {
+        Ok(s) => s,
         Err(e) => {
-            log::error!("{e}");
+            log::error!("cannot block signals: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // After the signals are blocked: zbus starts threads.
+    let session = match bus::claim(ui::activate) {
+        Ok(Instance::First(session)) => Some(session),
+        Ok(Instance::Running(connection)) => return show_running(&connection, &options),
+        Err(e) => {
+            log::warn!("cannot use the session bus, so a second instance is not detected: {e}");
+            None
+        }
+    };
+    // `$XDG_CONFIG_HOME`, defaulting to `~/.config`.
+    let Some(config_dir) = directories::BaseDirs::new().map(|dirs| dirs.config_dir().to_owned())
+    else {
+        log::error!("cannot determine the configuration directory (is HOME set?)");
+        return ExitCode::FAILURE;
+    };
+    let root = config_dir.join("oxitone");
+    let registry = Arc::new(Registry::builtin());
+    let store = ProfileStore::new(root);
+    for kind in PipelineKind::ALL {
+        match store.seed_builtin(kind, &registry) {
+            Ok(true) => log::info!("created the built-in {kind:?} profiles"),
+            Ok(false) => {}
+            Err(e) => log::error!("cannot create the built-in profiles: {e}"),
+        }
+    }
+    let state = store.load_state().unwrap_or_else(|e| {
+        log::error!("cannot read the state, using defaults: {e}");
+        AppState::default()
+    });
+    let [output, input] =
+        PipelineKind::ALL.map(|kind| load_pipeline(&store, &registry, &state, kind));
+
+    let window = match ui::MainWindow::new() {
+        Ok(window) => window,
+        Err(e) => {
+            log::error!("cannot create the window: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let tray = match ui::Tray::new() {
+        Ok(tray) => tray,
+        Err(e) => {
+            log::error!("cannot create the tray icon: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let tray_host = session.as_ref().is_some_and(|session| {
+        session
+            .watch_tray_host(ui::post_tray_host)
+            .inspect_err(|e| log::warn!("cannot watch for a system tray: {e}"))
+            .unwrap_or(false)
+    });
+    // Matches the desktop entry, so docks and task switchers find its icon.
+    if let Err(e) = slint::set_xdg_app_id(APP_ID) {
+        log::warn!("cannot set the application id: {e}");
+    }
+    let saver = Saver::spawn(store, Debounce::default(), |e| {
+        log::error!("{e}");
+        ui::post_error(format!("Saving failed: {e}"));
+    });
+    let pipeline_config = |kind, start: &ui::PipelineStart| {
+        let state = state.pipeline(kind);
+        PipelineConfig {
+            profile: start.profile.clone(),
+            device: state.device.clone(),
+            enabled: state.enabled,
+        }
+    };
+    let config = EngineConfig {
+        output: pipeline_config(PipelineKind::Output, &output),
+        input: pipeline_config(PipelineKind::Input, &input),
+    };
+    let engine = oxitone_pw::spawn(registry.clone(), config, ui::post_event);
+
+    std::thread::Builder::new()
+        .name("oxitone-signals".into())
+        .spawn(move || match signals.wait() {
+            Ok(signal) => {
+                log::info!("received signal {signal}");
+                let _ = slint::invoke_from_event_loop(|| {
+                    let _ = slint::quit_event_loop();
+                });
+            }
+            Err(e) => log::error!("waiting for signals failed: {e}"),
+        })
+        .expect("spawning the signal thread");
+
+    let launcher = std::env::current_exe().ok().map(|exe| {
+        autostart::launcher(
+            exe,
+            std::env::var_os("APPIMAGE"),
+            std::env::var_os("APPDIR"),
+        )
+    });
+    let context = ui::Context {
+        registry,
+        saver,
+        state,
+        output,
+        input,
+        engine,
+        start_hidden: options.hidden,
+        tray_host,
+        autostart: Autostart::new(&config_dir, launcher.as_deref()),
+    };
+    let (engine, ui_result) = ui::run(window, tray, context);
+    let engine_result = engine.shutdown();
+    // Released last, so a launch during shutdown does not start a second
+    // engine next to this one.
+    drop(session);
+    if let Err(e) = &ui_result {
+        log::error!("the UI failed: {e}");
+    }
+    if let Err(e) = &engine_result {
+        log::error!("{e}");
+    }
+    if ui_result.is_ok() && engine_result.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Hands over to the instance that is already running: shows its window,
+/// unless this launch asked to start hidden.
+fn show_running(connection: &zbus::blocking::Connection, options: &Options) -> ExitCode {
+    if options.hidden {
+        log::info!("OxiTone is already running");
+        return ExitCode::SUCCESS;
+    }
+    match bus::activate_running(connection) {
+        Ok(()) => {
+            log::info!("OxiTone is already running; showed its window");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            log::error!("OxiTone is already running, but showing its window failed: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// A pipeline's profile list and active profile from disk, with a flat
+/// profile if it cannot be read.
+fn load_pipeline(
+    store: &ProfileStore,
+    registry: &Registry,
+    state: &AppState,
+    kind: PipelineKind,
+) -> ui::PipelineStart {
+    let profiles = store.list(kind).unwrap_or_else(|e| {
+        log::error!("cannot list the {kind:?} profiles: {e}");
+        Vec::new()
+    });
+    let profile_name = state.pipeline(kind).active_profile.clone();
+    let profile = match store.load(kind, &profile_name, registry) {
+        Ok(profile) => {
+            log::info!("{kind:?} profile: {profile_name}");
+            profile
+        }
+        Err(e) => {
+            log::error!("cannot load {kind:?} profile {profile_name:?}, using a flat one: {e}");
+            Profile::flat()
+        }
+    };
+    ui::PipelineStart {
+        profiles,
+        profile_name,
+        profile,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Command, String> {
+        parse_args(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn parses_options() {
+        assert!(matches!(parse(&[]), Ok(Command::Run(o)) if o == Options::default()));
+        assert!(matches!(parse(&["--hidden"]), Ok(Command::Run(o)) if o.hidden));
+        assert!(matches!(parse(&["--help"]), Ok(Command::Help)));
+        assert!(matches!(parse(&["--version"]), Ok(Command::Version)));
+        assert!(parse(&["--hiden"]).is_err());
     }
 }

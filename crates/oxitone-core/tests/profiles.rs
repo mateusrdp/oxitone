@@ -1,0 +1,360 @@
+//! Profile schema, persistence and debounced saving.
+
+use std::path::Path;
+use std::time::Duration;
+
+use oxitone_core::groups::{ALL, ChannelGroups};
+use oxitone_core::plugins::{GraphicEq, ParametricEq};
+use oxitone_core::presets::builtin_names;
+use oxitone_core::store::validate_name;
+use oxitone_core::{
+    AppState, BiquadPlugin, ChannelLayout, ColorScheme, Debounce, Grouping, PipelineKind, Profile,
+    ProfileError, ProfileStore, Registry, Saver, StoreError,
+};
+use oxitone_dsp::{FilterKind, GraphicSettings, ParametricBand, ParametricSettings};
+use serde_json::{Value, json};
+
+const OUT: PipelineKind = PipelineKind::Output;
+const GRAPHIC: &str = GraphicEq::INFO.id;
+const PARAMETRIC: &str = ParametricEq::INFO.id;
+
+fn fixture(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn sample_profile(registry: &Registry) -> Profile {
+    let mut profile = Profile::flat();
+    let mut graphic = GraphicSettings::default();
+    graphic.gains_db[10] = 6.5;
+    graphic.preamp_db = -6.5;
+    profile
+        .set_group_settings(registry, GRAPHIC, "front", Box::new(graphic))
+        .unwrap();
+    let parametric = ParametricSettings {
+        bands: vec![
+            ParametricBand::new(FilterKind::LowShelf, 105.0, 4.0, 0.7),
+            ParametricBand::new(FilterKind::Notch, 3000.0, 0.0, 8.0),
+        ],
+        preamp_db: -4.0,
+    };
+    profile
+        .set_group_settings(registry, PARAMETRIC, ALL, Box::new(parametric))
+        .unwrap();
+    profile.set_bypassed(registry, PARAMETRIC, true).unwrap();
+    profile.set_grouping(Grouping::Roles, &ChannelLayout::parse("FL,FR"));
+    profile
+}
+
+#[test]
+fn profile_round_trips_through_json_and_disk() {
+    let registry = Registry::builtin();
+    let profile = sample_profile(&registry);
+
+    let json = profile.to_json().unwrap();
+    assert_eq!(json["version"], 1);
+    assert_eq!(json["grouping"], "roles");
+    assert_eq!(json["plugins"][PARAMETRIC]["bypass"], true);
+    assert_eq!(Profile::from_json(&registry, json).unwrap(), profile);
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(dir.path());
+    store.save(OUT, "Mine", &profile).unwrap();
+    assert_eq!(store.load(OUT, "Mine", &registry).unwrap(), profile);
+}
+
+#[test]
+fn unknown_sections_and_fields_are_kept() {
+    let registry = Registry::builtin();
+    let original = fixture("profile_future.json");
+    let profile = Profile::from_json(&registry, original.clone()).unwrap();
+
+    // The newer graphic section is kept but not used; parametric decoded.
+    assert!(profile.section(GRAPHIC).is_none());
+    let front = profile
+        .settings::<ParametricSettings>(PARAMETRIC, "front")
+        .unwrap();
+    assert_eq!(front.bands[0].gain_db, -4.0);
+
+    let written = profile.to_json().unwrap();
+    assert_eq!(written, original);
+}
+
+#[test]
+fn editing_a_preserved_known_section_replaces_it() {
+    let registry = Registry::builtin();
+    let mut profile = Profile::from_json(&registry, fixture("profile_future.json")).unwrap();
+    profile
+        .set_group_settings(
+            &registry,
+            GRAPHIC,
+            ALL,
+            Box::new(GraphicSettings::default()),
+        )
+        .unwrap();
+    let written = profile.to_json().unwrap();
+    assert_eq!(written["plugins"][GRAPHIC]["settings_version"], 1);
+    assert_eq!(written["plugins"]["convolver"]["settings_version"], 3);
+}
+
+#[test]
+fn v0_profiles_are_migrated() {
+    let registry = Registry::builtin();
+    let profile = Profile::from_json(&registry, fixture("profile_v0.json")).unwrap();
+    assert_eq!(profile.grouping(), Grouping::Linked);
+    let graphic = profile.settings::<GraphicSettings>(GRAPHIC, ALL).unwrap();
+    assert_eq!(graphic.gains_db[3], 3.0);
+    assert_eq!(graphic.preamp_db, -3.0);
+    let parametric = profile
+        .settings::<ParametricSettings>(PARAMETRIC, ALL)
+        .unwrap();
+    assert_eq!(parametric.bands[0].kind, FilterKind::HighPass);
+    assert!(!profile.is_bypassed(GRAPHIC));
+
+    let json = profile.to_json().unwrap();
+    assert_eq!(json["version"], 1);
+    assert_eq!(json["plugins"][GRAPHIC]["settings_version"], 1);
+}
+
+#[test]
+fn newer_profiles_and_bad_settings_are_rejected() {
+    let registry = Registry::builtin();
+    let err = Profile::from_json(&registry, json!({ "version": 2 })).unwrap_err();
+    assert!(matches!(err, ProfileError::Newer(2)));
+    assert!(Profile::from_json(&registry, json!([1, 2])).is_err());
+    let mut profile = Profile::flat();
+    let err = profile
+        .set_group_settings(
+            &registry,
+            GRAPHIC,
+            ALL,
+            Box::new(ParametricSettings::default()),
+        )
+        .unwrap_err();
+    assert!(matches!(err, ProfileError::Settings(_)));
+    assert!(profile.set_bypassed(&registry, "nope", true).is_err());
+}
+
+#[test]
+fn splitting_seeds_groups_from_current_settings() {
+    let registry = Registry::builtin();
+    let layout = ChannelLayout::parse("FL,FR,FC,LFE,RL,RR,SL,SR");
+    let mut linked = GraphicSettings::default();
+    linked.gains_db[5] = 3.0;
+    let mut profile = Profile::flat();
+    profile
+        .set_group_settings(&registry, GRAPHIC, ALL, Box::new(linked.clone()))
+        .unwrap();
+
+    profile.set_grouping(Grouping::Individual, &layout);
+    for position in ["FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR"] {
+        assert_eq!(
+            profile.settings::<GraphicSettings>(GRAPHIC, position),
+            Some(&linked)
+        );
+    }
+    let mut fl = linked.clone();
+    fl.gains_db[5] = -3.0;
+    profile
+        .set_group_settings(&registry, GRAPHIC, "FL", Box::new(fl.clone()))
+        .unwrap();
+
+    let groups = ChannelGroups::new(Grouping::Individual, &layout);
+    let plugin = registry.get(GRAPHIC).unwrap();
+    let resolved = profile.resolve_groups(plugin, &groups, &layout);
+    assert!(resolved[0].unwrap().eq_dyn(&fl));
+    assert!(resolved[1].unwrap().eq_dyn(&linked));
+    // The parametric EQ has no section: every group uses its defaults.
+    let plugin = registry.get(PARAMETRIC).unwrap();
+    assert!(
+        profile
+            .resolve_groups(plugin, &groups, &layout)
+            .iter()
+            .all(Option::is_none)
+    );
+
+    // A layout with positions the profile has no groups for falls back.
+    let aux = ChannelLayout::parse("AUX0,FL");
+    let groups = ChannelGroups::new(Grouping::Individual, &aux);
+    let resolved = profile.resolve_groups(registry.get(GRAPHIC).unwrap(), &groups, &aux);
+    assert!(resolved[0].unwrap().eq_dyn(&linked));
+    assert!(resolved[1].unwrap().eq_dyn(&fl));
+}
+
+#[test]
+fn store_manages_profiles() {
+    let registry = Registry::builtin();
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(dir.path());
+    assert!(store.list(OUT).unwrap().is_empty());
+
+    assert!(store.seed_builtin(OUT, &registry).unwrap());
+    let mut builtins: Vec<_> = builtin_names().collect();
+    builtins.sort();
+    assert_eq!(store.list(OUT).unwrap(), builtins);
+    assert!(store.list(PipelineKind::Input).unwrap().is_empty());
+
+    // Deleted built-ins stay deleted.
+    store.delete(OUT, "Game").unwrap();
+    assert!(!store.seed_builtin(OUT, &registry).unwrap());
+    assert!(!store.exists(OUT, "Game"));
+
+    let profile = sample_profile(&registry);
+    store.create(OUT, "alpha", &profile).unwrap();
+    assert!(matches!(
+        store.create(OUT, "alpha", &profile),
+        Err(StoreError::Exists(_))
+    ));
+    store.duplicate(OUT, "alpha", "Alpha copy").unwrap();
+    store.rename(OUT, "Alpha copy", "beta").unwrap();
+    assert!(matches!(
+        store.rename(OUT, "beta", "Music"),
+        Err(StoreError::Exists(_))
+    ));
+    assert!(matches!(
+        store.rename(OUT, "gone", "x"),
+        Err(StoreError::NotFound(_))
+    ));
+    assert_eq!(store.load(OUT, "beta", &registry).unwrap(), profile);
+    assert_eq!(
+        store.list(OUT).unwrap(),
+        ["alpha", "beta", "Flat", "Movie", "Music", "Voice"]
+    );
+    assert!(matches!(
+        store.delete(OUT, "gone"),
+        Err(StoreError::NotFound(_))
+    ));
+
+    // Atomic writes leave no temporary files behind.
+    let leftovers = std::fs::read_dir(store.profile_dir(OUT))
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with('.')
+        })
+        .count();
+    assert_eq!(leftovers, 0);
+}
+
+#[test]
+fn duplicates_keep_undecodable_sections() {
+    let registry = Registry::builtin();
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(dir.path());
+    let path = store.profile_dir(OUT).join("future.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, fixture("profile_future.json").to_string()).unwrap();
+    store.duplicate(OUT, "future", "copy").unwrap();
+    let copy = store.load(OUT, "copy", &registry).unwrap();
+    assert_eq!(copy.to_json().unwrap(), fixture("profile_future.json"));
+}
+
+#[test]
+fn profile_names_must_be_safe_file_names() {
+    for bad in [
+        "",
+        ".hidden",
+        "a/b",
+        " padded",
+        "tab\there",
+        "..",
+        &"x".repeat(201),
+    ] {
+        assert!(validate_name(bad).is_err(), "{bad:?}");
+    }
+    for good in [
+        "Music",
+        "Late night (quiet)",
+        "Kopfhörer",
+        "x".repeat(200).as_str(),
+    ] {
+        assert!(validate_name(good).is_ok(), "{good:?}");
+    }
+}
+
+#[test]
+fn state_round_trips_and_keeps_unknown_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(dir.path());
+    let defaults = store.load_state().unwrap();
+    assert_eq!(defaults, AppState::default());
+    assert!(defaults.output.enabled && !defaults.input.enabled);
+
+    std::fs::write(
+        store.state_path(),
+        r#"{ "version": 1, "theme": { "accent": 900 },
+             "window": { "width": 900, "height": 600 },
+             "output": { "active_profile": "Music", "device": "alsa_output.usb", "zoom": 2 } }"#,
+    )
+    .unwrap();
+    let mut state = store.load_state().unwrap();
+    assert_eq!(state.output.active_profile, "Music");
+    assert_eq!(state.output.device.as_deref(), Some("alsa_output.usb"));
+    assert_eq!(state.input.active_profile, "Flat");
+    let window = state.window.unwrap();
+    assert_eq!(
+        (window.width, window.height, window.maximized),
+        (900.0, 600.0, false)
+    );
+    assert_eq!(state.color_scheme, ColorScheme::System);
+    state.pipeline_mut(PipelineKind::Input).enabled = true;
+    state.color_scheme = ColorScheme::Dark;
+    store.save_state(&state).unwrap();
+
+    let raw: Value = serde_json::from_slice(&std::fs::read(store.state_path()).unwrap()).unwrap();
+    assert_eq!(raw["color_scheme"], "dark");
+    assert_eq!(raw["theme"]["accent"], 900);
+    assert_eq!(raw["window"]["width"], 900.0);
+    assert_eq!(raw["output"]["zoom"], 2);
+    assert_eq!(store.load_state().unwrap(), state);
+}
+
+#[test]
+fn saver_debounces_and_orders_file_operations() {
+    let registry = Registry::builtin();
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(dir.path());
+    let debounce = Debounce {
+        quiet: Duration::from_millis(50),
+        max_delay: Duration::from_secs(10),
+    };
+    let saver = Saver::spawn(store.clone(), debounce, |e| panic!("{e}"));
+
+    let mut profile = sample_profile(&registry);
+    for step in 0..20 {
+        let mut graphic = GraphicSettings::default();
+        graphic.gains_db[0] = f64::from(step);
+        profile
+            .set_group_settings(&registry, GRAPHIC, ALL, Box::new(graphic))
+            .unwrap();
+        saver.save_profile(OUT, "live", profile.clone());
+    }
+    // Nothing is written during the quiet period.
+    assert!(!store.exists(OUT, "live"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(store.load(OUT, "live", &registry).unwrap(), profile);
+
+    // A pending save is written before a rename, so it cannot reappear
+    // under the old name afterwards.
+    saver.save_profile(OUT, "live", Profile::flat());
+    saver
+        .with_store(|s| s.rename(OUT, "live", "renamed"))
+        .unwrap();
+    assert!(!store.exists(OUT, "live"));
+    assert_eq!(
+        store.load(OUT, "renamed", &registry).unwrap(),
+        Profile::flat()
+    );
+
+    // Dropping the saver writes what is pending.
+    let mut state = AppState::default();
+    state.output.active_profile = "renamed".into();
+    saver.save_state(state.clone());
+    drop(saver);
+    assert_eq!(store.load_state().unwrap(), state);
+}

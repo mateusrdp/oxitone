@@ -67,11 +67,11 @@ pub struct BankProcessor {
 }
 
 impl BankProcessor {
-    /// A processor that starts as passthrough, plus the sender the control
-    /// side uses to update it.
-    pub fn new(channels: usize, sample_rate: f64) -> (Self, StateSender<BankData>) {
+    /// A processor starting with `initial` (no fade-in when a chain is
+    /// built), plus the sender the control side uses to update it.
+    pub fn new(initial: Box<BankData>, sample_rate: f64) -> (Self, StateSender<BankData>) {
         let (sender, updates) = handover();
-        let bank = Bank::new(Box::new(BankData::passthrough(channels)), sample_rate);
+        let bank = Bank::new(initial, sample_rate);
         (BankProcessor { bank, updates }, sender)
     }
 }
@@ -84,7 +84,7 @@ impl Processor for BankProcessor {
     }
 
     fn process(&mut self, buffers: &mut [&mut [f32]]) {
-        if self.bank.can_transition() {
+        if self.bank.can_transition() && self.updates.can_retire() {
             if let Some(next) = self.updates.try_recv() {
                 if let Err(rejected) = self.bank.begin_transition(next) {
                     // Wrong channel count: hand it straight back.
@@ -107,7 +107,7 @@ mod tests {
     fn bank_processor_applies_updates_and_returns_old_state() {
         let fs = 48_000.0;
         let layout = ChannelLayout::parse("FL,FR");
-        let (processor, mut sender) = BankProcessor::new(2, fs);
+        let (processor, mut sender) = BankProcessor::new(Box::new(BankData::passthrough(2)), fs);
         let mut chain = Chain::new(fs, 1024, layout, vec![Box::new(processor)]);
 
         let gain = ParametricSettings {
@@ -115,9 +115,7 @@ mod tests {
             preamp_db: -6.0,
         }
         .coefficients(fs);
-        sender
-            .send(Box::new(BankData::new(&[gain.clone(), gain])))
-            .unwrap();
+        sender.send(Box::new(BankData::new(&[gain.clone(), gain])));
 
         let mut data = vec![vec![1.0f32; 1024]; 2];
         for _ in 0..2 {
@@ -129,7 +127,7 @@ mod tests {
         chain.process(&mut slices);
         let expected = 10f32.powf(-6.0 / 20.0);
         assert!(data.iter().all(|d| (d[1023] - expected).abs() < 1e-6));
-        // The replaced passthrough state is waiting to be freed off-thread.
-        assert!(sender.send(Box::new(BankData::passthrough(2))).is_ok());
+        // The replaced passthrough state went back to the control side.
+        assert!(sender.retired_count() > 0);
     }
 }

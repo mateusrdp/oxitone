@@ -1,0 +1,420 @@
+import { Button, CheckBox, ComboBox, LineEdit, ListView, Slider, Palette } from "std-widgets.slint";
+import { CurveView, Curves } from "../curve.slint";
+
+export struct BandRow {
+    kind: int,
+    freq: float,
+    gain: float,
+    q: float,
+    // Formatted values for the table; bound two-way so typing never
+    // replaces a binding that later updates from Rust would need.
+    freq-text: string,
+    gain-text: string,
+    q-text: string,
+    enabled: bool,
+    solo: bool,
+    uses-gain: bool,
+}
+
+export global ParametricEqUi {
+    in-out property <[BandRow]> bands;
+    in property <[string]> kinds;
+    in-out property <int> selected: -1;
+    in-out property <float> preamp;
+    in property <[string]> warnings;
+    callback set-freq-gain(int, float, float);
+    callback set-freq(int, float);
+    callback set-gain(int, float);
+    callback set-q(int, float);
+    callback set-kind(int, int);
+    callback set-enabled(int, bool);
+    callback set-solo(int, bool);
+    callback add-band(float /* freq */, float /* gain */);
+    callback remove-band(int);
+    callback set-preamp(float);
+    // Restores the table after invalid input.
+    callback refresh();
+    callback import-file();
+    callback export-file();
+    callback dismiss-warnings();
+}
+
+global BandColors {
+    out property <[color]> colors: [#4f9dff, #ff8a4c, #4cd28a, #e85dd0, #f2c94c, #56d4e8, #ff5c6c, #a78bfa];
+
+    public pure function of(index: int) -> color {
+        colors[Math.mod(index, colors.length)]
+    }
+}
+
+export global Hit {
+    // Implemented in Rust: the band whose handle lies within the radius.
+    // Arguments: bands, preamp (dB), pointer x and y, view width and height, radius.
+    pure callback find([BandRow], float, length, length, length, length, length) -> int;
+}
+
+component NumberField inherits LineEdit {
+    in property <bool> active: true;
+    callback commit(float);
+    callback invalid();
+    enabled: active;
+    input-type: decimal;
+    horizontal-alignment: right;
+    accepted(text) => {
+        if text.is-float() {
+            root.commit(text.to-float());
+        } else {
+            root.invalid();
+        }
+    }
+}
+
+// The editable curve: drag a handle for frequency and gain, scroll for Q,
+// double-click to add a band, right-click for type and delete, and keys to
+// nudge the selected band.
+component EditableCurve inherits CurveView {
+    property <length> grab-radius: 12px;
+    property <bool> dragging;
+
+    for band[index] in ParametricEqUi.bands: Rectangle {
+        x: Curves.x-for(band.freq, root.width) - self.width / 2;
+        // Handles ride on the curve, which the preamp shifts.
+        y: Curves.y-for((band.uses-gain ? band.gain : 0) + ParametricEqUi.preamp, root.height) - self.height / 2;
+        width: 12px;
+        height: 12px;
+        border-radius: self.width / 2;
+        background: band.enabled ? BandColors.of(index) : #6b7280;
+        border-color: white;
+        border-width: index == ParametricEqUi.selected ? 2px : 0px;
+    }
+
+    // Below the touch area, so a right-click selects the band under the
+    // pointer before the touch area opens the menu for it.
+    menu := ContextMenuArea {
+        Menu {
+            Menu {
+                title: "Type";
+                for kind[k] in ParametricEqUi.kinds: MenuItem {
+                    title: kind;
+                    activated => {
+                        ParametricEqUi.set-kind(ParametricEqUi.selected, k);
+                    }
+                }
+            }
+            MenuItem {
+                title: "Enabled";
+                checkable: true;
+                checked: ParametricEqUi.selected >= 0 && ParametricEqUi.bands[ParametricEqUi.selected].enabled;
+                activated => {
+                    ParametricEqUi.set-enabled(ParametricEqUi.selected, !ParametricEqUi.bands[ParametricEqUi.selected].enabled);
+                }
+            }
+            MenuItem {
+                title: "Solo";
+                checkable: true;
+                checked: ParametricEqUi.selected >= 0 && ParametricEqUi.bands[ParametricEqUi.selected].solo;
+                activated => {
+                    ParametricEqUi.set-solo(ParametricEqUi.selected, !ParametricEqUi.bands[ParametricEqUi.selected].solo);
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Delete";
+                activated => {
+                    ParametricEqUi.remove-band(ParametricEqUi.selected);
+                }
+            }
+        }
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            let i = ParametricEqUi.selected;
+            if i < 0 || i >= ParametricEqUi.bands.length {
+                return reject;
+            }
+            let band = ParametricEqUi.bands[i];
+            let octave-step = event.modifiers.shift ? 1 / 48 : 1 / 12;
+            let gain-step = event.modifiers.shift ? 0.1 : 0.5;
+            if event.text == Key.LeftArrow {
+                ParametricEqUi.set-freq(i, band.freq / Math.pow(2, octave-step));
+            } else if event.text == Key.RightArrow {
+                ParametricEqUi.set-freq(i, band.freq * Math.pow(2, octave-step));
+            } else if event.text == Key.UpArrow {
+                ParametricEqUi.set-gain(i, band.gain + gain-step);
+            } else if event.text == Key.DownArrow {
+                ParametricEqUi.set-gain(i, band.gain - gain-step);
+            } else if event.text == Key.PageUp {
+                ParametricEqUi.set-q(i, band.q * 1.1);
+            } else if event.text == Key.PageDown {
+                ParametricEqUi.set-q(i, band.q / 1.1);
+            } else if event.text == Key.Delete || event.text == Key.Backspace {
+                ParametricEqUi.remove-band(i);
+            } else {
+                return reject;
+            }
+            accept
+        }
+
+        touch := TouchArea {
+            // Index of the band under the pointer, or -1. Slint functions
+            // cannot loop, so the scan over the handles runs in Rust.
+            pure function hit(px: length, py: length) -> int {
+                Hit.find(ParametricEqUi.bands, ParametricEqUi.preamp, px, py, root.width, root.height, root.grab-radius)
+            }
+
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    keys.focus();
+                    let i = self.hit(self.mouse-x, self.mouse-y);
+                    if i >= 0 || event.button == PointerEventButton.left {
+                        ParametricEqUi.selected = i;
+                    }
+                    root.dragging = event.button == PointerEventButton.left && i >= 0;
+                    if event.button == PointerEventButton.right && ParametricEqUi.selected >= 0 {
+                        menu.show({ x: self.mouse-x, y: self.mouse-y });
+                    }
+                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    root.dragging = false;
+                }
+            }
+            moved => {
+                if root.dragging && ParametricEqUi.selected >= 0 {
+                    ParametricEqUi.set-freq-gain(
+                        ParametricEqUi.selected,
+                        Curves.freq-for(self.mouse-x, root.width),
+                        Curves.db-for(Math.clamp(self.mouse-y, 0, root.height), root.height) - ParametricEqUi.preamp);
+                }
+            }
+            double-clicked => {
+                if self.hit(self.mouse-x, self.mouse-y) < 0 {
+                    ParametricEqUi.add-band(
+                        Curves.freq-for(self.mouse-x, root.width),
+                        Curves.db-for(self.mouse-y, root.height) - ParametricEqUi.preamp);
+                }
+            }
+            scroll-event(event) => {
+                let under = self.hit(self.mouse-x, self.mouse-y);
+                let i = under >= 0 ? under : ParametricEqUi.selected;
+                if i < 0 || i >= ParametricEqUi.bands.length || event.delta-y == 0 {
+                    return reject;
+                }
+                let q = ParametricEqUi.bands[i].q;
+                ParametricEqUi.set-q(i, event.delta-y > 0 ? q * 1.1 : q / 1.1);
+                accept
+            }
+        }
+    }
+
+
+}
+
+component HeaderText inherits Text {
+    color: Palette.foreground;
+    font-weight: 600;
+    vertical-alignment: center;
+}
+
+export component View inherits VerticalLayout {
+    spacing: 8px;
+
+    EditableCurve {
+        min-height: 180px;
+        vertical-stretch: 2;
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        Button {
+            text: "Add band";
+            clicked => {
+                ParametricEqUi.add-band(1000, 0);
+            }
+        }
+
+        Text {
+            text: "Preamp";
+            vertical-alignment: center;
+            color: Palette.foreground;
+        }
+
+        Slider {
+            min-width: 160px;
+            horizontal-stretch: 1;
+            minimum: -24;
+            maximum: 24;
+            step: 0.5;
+            value <=> ParametricEqUi.preamp;
+            changed(v) => {
+                ParametricEqUi.set-preamp(v);
+            }
+        }
+
+        Text {
+            text: (Math.round(ParametricEqUi.preamp * 10) / 10) + " dB";
+            min-width: 56px;
+            vertical-alignment: center;
+            color: Palette.foreground;
+        }
+
+        Button {
+            text: "Import…";
+            clicked => {
+                ParametricEqUi.import-file();
+            }
+        }
+
+        Button {
+            text: "Export…";
+            clicked => {
+                ParametricEqUi.export-file();
+            }
+        }
+    }
+
+    if ParametricEqUi.warnings.length > 0: Rectangle {
+        background: #f2c94c22;
+        border-color: #f2c94c;
+        border-width: 1px;
+        border-radius: 4px;
+
+        HorizontalLayout {
+            padding: 6px;
+            spacing: 8px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                for warning in ParametricEqUi.warnings: Text {
+                    text: warning;
+                    wrap: word-wrap;
+                    color: Palette.foreground;
+                }
+            }
+
+            Button {
+                text: "Dismiss";
+                clicked => {
+                    ParametricEqUi.dismiss-warnings();
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        padding-left: 4px;
+        padding-right: 4px;
+        HeaderText { text: ""; width: 14px; }
+        HeaderText { text: "Type"; width: 130px; }
+        HeaderText { text: "Frequency (Hz)"; width: 110px; }
+        HeaderText { text: "Gain (dB)"; width: 90px; }
+        HeaderText { text: "Q"; width: 80px; }
+        HeaderText { text: "On"; width: 40px; }
+        HeaderText { text: "Solo"; width: 40px; }
+        Rectangle { }
+    }
+
+    ListView {
+        vertical-stretch: 1;
+        min-height: 120px;
+
+        for band[index] in ParametricEqUi.bands: Rectangle {
+            height: 38px;
+            background: index == ParametricEqUi.selected ? Palette.selection-background.with-alpha(0.25) : transparent;
+            border-radius: 4px;
+
+            TouchArea {
+                clicked => {
+                    ParametricEqUi.selected = index;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                padding-left: 4px;
+                padding-right: 4px;
+                padding-top: 3px;
+                padding-bottom: 3px;
+
+                Rectangle {
+                    width: 14px;
+                    Rectangle {
+                        width: 10px;
+                        height: 10px;
+                        border-radius: 5px;
+                        background: band.enabled ? BandColors.of(index) : #6b7280;
+                    }
+                }
+
+                ComboBox {
+                    width: 130px;
+                    model: ParametricEqUi.kinds;
+                    current-index <=> band.kind;
+                    selected => {
+                        ParametricEqUi.set-kind(index, self.current-index);
+                    }
+                }
+
+                NumberField {
+                    width: 110px;
+                    text <=> band.freq-text;
+                    commit(v) => {
+                        ParametricEqUi.set-freq(index, v);
+                    }
+                    invalid => {
+                        ParametricEqUi.refresh();
+                    }
+                }
+
+                NumberField {
+                    width: 90px;
+                    active: band.uses-gain;
+                    text <=> band.gain-text;
+                    commit(v) => {
+                        ParametricEqUi.set-gain(index, v);
+                    }
+                    invalid => {
+                        ParametricEqUi.refresh();
+                    }
+                }
+
+                NumberField {
+                    width: 80px;
+                    text <=> band.q-text;
+                    commit(v) => {
+                        ParametricEqUi.set-q(index, v);
+                    }
+                    invalid => {
+                        ParametricEqUi.refresh();
+                    }
+                }
+
+                CheckBox {
+                    width: 40px;
+                    checked <=> band.enabled;
+                    toggled => {
+                        ParametricEqUi.set-enabled(index, self.checked);
+                    }
+                }
+
+                CheckBox {
+                    width: 40px;
+                    checked <=> band.solo;
+                    toggled => {
+                        ParametricEqUi.set-solo(index, self.checked);
+                    }
+                }
+
+                Button {
+                    text: "Delete";
+                    clicked => {
+                        ParametricEqUi.remove-band(index);
+                    }
+                }
+
+                Rectangle { }
+            }
+        }
+    }
+}

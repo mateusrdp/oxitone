@@ -2,6 +2,18 @@
 
 Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused work.
 
+## Status
+
+| Milestone | State |
+|---|---|
+| M1 | done |
+| M2 | done (hardware listening test of the crossfade and automatic rate switching still open) |
+| M3 | done (verified with null sinks; hardware listening test still open) |
+| M4 | done (verified under Xvfb with null sinks; checking on a real desktop, with the file dialogs and HiDPI, still open) |
+| M5 | done (verified under Xvfb with a test StatusNotifierWatcher; minimising stays a normal minimise (D46), and checking on KDE and GNOME is still open) |
+| M6 | done (verified under Xvfb with null sinks and remapped test sources; a real microphone is still to be tried) |
+| M7 | done (packages verified in containers and CI; the live audio and tray test ran on Debian sid only, because Fedora and AlmaLinux images could not be pulled into the session) |
+
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
 
@@ -32,6 +44,12 @@ Acceptance criteria
 
 Acceptance: profile round-trip tests; unknown plugin sections are kept; migration hook exercised by a v0 fixture; APO import fixtures parsed correctly; switching profiles in a running pipeline is click-free.
 
+Met by:
+- `oxitone-core/tests/profiles.rs`: round trips through JSON and disk; `profile_future.json` (unknown and newer sections kept); `profile_v0.json` (migration); store CRUD, state and the saver.
+- `oxitone-core/tests/apo.rs`: an AutoEQ file and an edge-case fixture with CRLF and a BOM, plus an export round trip.
+- `oxitone-core/tests/chain.rs`: the largest sample step while switching profiles or bypassing stays within the sine's own slope, and the test fails with the crossfade disabled.
+- Live checks with null sinks. In stereo, switching to a +12 dB profile mid-stream measured +12.0 dB, with the largest step at the switch at 0.0519 against a slope bound of 0.0521. In 7.1, per-role groups were measured exactly on the right channels.
+
 ## M4: Slint UI with curves (L)
 - Main window: pipeline tabs, plugin list with bypass toggles, group selector.
 - Graphic EQ sliders and preamp; parametric band table.
@@ -40,6 +58,17 @@ Acceptance: profile round-trip tests; unknown plugin sections are kept; migratio
 
 Acceptance: no frames rendered while hidden or idle (checked with a render counter); curve redraw measured under 1 ms at 1080p width.
 
+Met by:
+- Frame log (`RUST_LOG=oxitone::render=debug`): 0 frames during 5 s idle, and 0 while the window was unmapped and device events arrived (`docs/performance.md`).
+- `curve_redraw`: 0.74 ms after a parametric edit and 0.84 ms after a graphic edit at 1920 × 400 px. tiny-skia beat a Slint `Path` from the edit to finished pixels, 1.50 ms against 2.41 ms (D39).
+- End to end under Xvfb against null sinks:
+  - Profile switching, creation and grouping by role on a 7.1 sink, with only the edited group saved.
+  - Adding bands by double-click, dragging, Q by wheel, keyboard nudging, and type changes through the context menu.
+  - Device selection, without OxiTone's own nodes on offer.
+  - Window geometry restored on the next start.
+- Live audio: a +12 dB band at 1 kHz set from the curve measured +12.00 dB. Bypass gave 0 dB, the pipeline switch off gave 0 dB (audio straight to the device), and back on gave +12 dB, with the stream playing throughout.
+- SIGTERM removes every node and hands the default back.
+
 ## M5: tray, single instance, hidden start, autostart (M)
 - Slint `SystemTrayIcon` (fall back to `ksni` only if it proves insufficient on KDE or GNOME): show/hide, per-pipeline toggle, per-pipeline profile submenu, quit; left click toggles the window.
 - Closing or minimising hides the window completely; processing continues.
@@ -47,12 +76,53 @@ Acceptance: no frames rendered while hidden or idle (checked with a render count
 
 Acceptance: a second launch raises the existing window and exits; with the window hidden, the process uses no CPU apart from audio processing.
 
+Met by (under Xvfb with PipeWire 1.0.5, null sinks and a minimal StatusNotifierWatcher on the session bus):
+- **Tray:**
+  - The item registered even when the watcher started after OxiTone.
+  - `Activate` toggled the window.
+  - Through `com.canonical.dbusmenu`: picking the +12 dB profile measured +12.00 dB; Output off gave 0 dB (no OxiTone node, default handed back); on gave +12 dB again.
+  - Creating, renaming and deleting a profile and flipping the switch in the window showed in the menu at once, and the other way round.
+- **Hiding:** closing hides the window with no taskbar entry (checked with `wmctrl -l` under openbox) while audio keeps playing. 0 frames were rendered while hidden, also as sinks came and went. The geometry is saved when the window hides.
+- **Quit:** tray Quit, the settings popup's Quit and SIGTERM all saved the pending changes, removed every node and handed the default back.
+- **Single instance:** a second launch showed the window and exited in 9 ms. With `--hidden` it exited without showing it. `--hidden` as the first launch started with only the tray icon, or showed the window when there was no tray.
+- **Autostart:** the switch wrote, removed and rewrote the entry, `desktop-file-validate` accepted it, and the switch showed its real state after a restart and after the file was removed by hand.
+- **CPU while hidden:** see `docs/performance.md`.
+- **Not done as asked:** minimising keeps its taskbar entry (D46).
+
 ## M6: input pipeline (M)
 Capture device → chain → "OxiTone Input" virtual source, with its own device selector, chain, profile and on/off toggle.
 
 Acceptance: recording from "OxiTone Input" captures processed audio; feedback loops are impossible by construction.
 
-## M7: polish and packaging (M)
-`.deb` via cargo-deb, desktop file and icon, README with screenshots, finished architecture and decision documents.
+Met by (under Xvfb with PipeWire 1.0.5 and WirePlumber 0.4.17; the capture device was a null sink "mic" whose monitor `module-remap-source` exposes as the source "TestMic", carrying a 1 kHz tone at −23.01 dBFS; output went to a null sink "Speakers"):
+- **Processed capture:** recording OxiTone Input with `pw-record` (`node.dont-reconnect=true`) measured −11.01 dBFS with a +12 dB band in the input profile, so +12.00 dB. Bypassing the parametric EQ gave 0.00 dB, the Flat profile 0.00 dB, and turning the input off removed `oxitone_input` and `oxitone_input_chain` and gave the default source back to TestMic. Throughout, the output measured its own +6 dB profile (+6.00 dB) at the same time.
+- **Layouts:** mono (`module-remap-source channels=1`) and stereo capture both measured +12.00 dB. Switching the default source between them recreated the virtual source with the new layout, and an app recording from the default source followed it each time.
+- **Sample rate:** with `clock.force-rate` 96000 and back, each chain was rebuilt for the new rate and both still measured +12 / +6 dB.
+- **No feedback** (D53): the unit test `devices_exclude_own_nodes_and_monitors`, and live with `pw-link -l` after each step: setting the default source to `oxitone_output.monitor`, `speakers.monitor` and `mic.monitor`, writing `oxitone_output` and `oxitone_input` straight into the default metadata, and pinning OxiTone's nodes, a sink as input and a source as output in `state.json`. The input chain was only ever fed by TestMic or MonoMic, the output chain only fed Speakers, and the selectors listed only TestMic (input) and the two real sinks (output).
+- **UI:** the Input tab shows its own device, profile, plugins, groups and curve; each tab keeps its selected plugin. Profiles created and deleted on the Input tab showed in the tray at once, and a tray pick for Input left the Output tab untouched.
+- **Tray** over `com.canonical.dbusmenu`: the Input check item turned the pipeline off and on (0 dB, then +12 dB), and the "Input profile" items switched profiles with the right check marks.
+- **Quit** from the tray, and SIGTERM, removed all four nodes and handed both defaults back; with the input off, quitting left the user's default source alone.
+- **Idle:** see `docs/performance.md`.
 
-Acceptance: the `.deb` installs on a clean Debian sid system and the app appears in launchers.
+## M7: polish and packaging (L)
+Three package formats from one Release workflow, two signed repositories on one GitHub Pages site, and the documents brought up to date for the finished app.
+
+- **Debian package** (cargo-deb): every library the binary opens at run time is in `Depends` (found with `LD_DEBUG=libs` under Xvfb), an AppStream metainfo file with screenshots, and hicolor icons next to the scalable one.
+- **RPM package** for current Fedora, with the same files and `Requires` for PipeWire, WirePlumber and the runtime libraries.
+- **dnf repository** under `/rpm` on the Pages site, next to the apt repository: signed packages, `createrepo_c` metadata with a detached signature on `repomd.xml`, the public key and an `oxitone.repo` file with `gpgcheck=1` and `repo_gpgcheck=1`. Like the apt repository, it is rebuilt from every final release on each release, and both repositories are signed with one key.
+- **AppImage** (x86_64) built on an old base for broad glibc compatibility, bundling nothing that must match the system (PipeWire, GL, X11/Wayland, the AppImage exclude list), with GitHub update information and a `.zsync` file. "Start at login" writes the AppImage's path, not the temporary mount.
+- **Release workflow** builds all three formats and attaches them to the release; final releases also deploy the site with both repositories. CI builds and install-tests the packages on PRs that touch packaging.
+- **Docs:** README with apt, dnf and AppImage instructions, screenshots of both tabs in light and dark, and build dependencies for Debian and Fedora; `docs/releasing.md` with the one-time setup; a final pass over architecture and decisions.
+
+Acceptance criteria
+- `apt install ./oxitone_*.deb` succeeds on a clean `debian:sid`, and the desktop entry, icons (scalable and hicolor PNGs) and metainfo land where launchers and software centres look. `appstreamcli validate` and `desktop-file-validate` pass.
+- On a clean `fedora:latest`, adding `oxitone.repo` and running `dnf install oxitone` from a locally served copy of the site succeeds with package and repository signature checks on, and fails with a wrong key. The same holds for apt on `debian:sid`.
+- The AppImage starts, processes audio (+12 dB measured on a +12 dB profile) and shows its tray icon on Debian sid, Fedora and the oldest distribution claimed, under Xvfb with the test session. Its autostart entry runs the AppImage file.
+- The Release workflow passes actionlint, and every packaging script runs in the container it runs in on GitHub.
+
+Met by (the test session is the one from M6: Xvfb, PipeWire 1.0.5 and WirePlumber 0.4.17 on the Ubuntu 24.04 host, null sink "Speakers", a remapped source "TestMic" carrying a 1 kHz tone at −23.00 dBFS; apps in containers used it over the host's sockets, so each package's own libpipewire talked to that daemon):
+- **`.deb` on `debian:sid`** (an image built from deb.debian.org with mmdebstrap): `apt install ./oxitone_0.7.0-1_amd64.deb` installed it with 284 packages, `check-installed.sh` found the binary, desktop entry, metainfo, the scalable and eight PNG icons and every run-time soname. The installed app measured +12.00 dB on output and input with +12 dB profiles and registered its tray icon. rofi listed "OxiTone (Equalizer)" with its icon. `desktop-file-validate` and `appstreamcli validate` pass (D56, D57).
+- **apt repository on `debian:sid`:** with a wrong key `apt update` failed ("is not signed"); with the published key, `apt install oxitone` worked, over HTTP here and from `file://` in CI.
+- **`.rpm` and dnf repository on `fedora:latest`** (in CI, because quay.io's image storage was blocked here): `dnf install ./oxitone-*.rpm` and the same checks passed; with a wrong key dnf refused the repository ("repomd.xml GPG signature verification error: Signing key not found"); with the published `.repo` file dnf imported the key, checked metadata and package, and installed. Here, `rpm --checksig` and Ubuntu's dnf 4 checked the Ed25519 signatures and refused a wrong key (D58, D59).
+- **AppImage:** built in `almalinux:9` in CI and run on `debian:sid`, `fedora:latest` and `almalinux:9` there (`--version`, which loads the binary against each system's libpipewire, fontconfig and glibc). The binary built there needs glibc 2.34 (`objdump -T`), and the build fails if that ever rises. Live, an AppImage built here started on `debian:sid` with only PipeWire, fontconfig and the display libraries installed, measured +12.00 dB on output and input, registered its tray icon, and "Start at login" wrote `Exec=/opt/OxiTone-0.1.0-x86_64.AppImage --hidden` (D60). Its update information and `.zsync` were checked with `objcopy` and the file's header.
+- **Not verified:** the live audio and tray test on Fedora and AlmaLinux 9 (no images in the session), AppImageUpdate against a real release, and the Release workflow itself, which runs only on `main`; every script it runs ran in its container in the Packages workflow (D61, D62), and `actionlint` passes.

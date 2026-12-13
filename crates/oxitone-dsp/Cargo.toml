@@ -9,7 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 multiversion.workspace = true
-serde = { version = "1", features = ["derive"], optional = true }
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true

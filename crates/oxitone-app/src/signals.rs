@@ -1,4 +1,5 @@
-//! Termination signals, handled synchronously with `sigwait`.
+//! Termination signals (SIGINT, SIGTERM, SIGHUP), handled synchronously
+//! with `sigwait`.
 //!
 //! The signals are blocked before any thread starts, so every thread
 //! inherits the mask and only the waiting thread ever receives them; no
@@ -7,14 +8,14 @@
 use std::io;
 use std::mem::MaybeUninit;
 
-const TERMINATION: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+const HANDLED: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 
-/// A blocked set of termination signals.
-pub struct TerminationSignals {
+/// The blocked set of handled signals.
+pub struct Signals {
     set: libc::sigset_t,
 }
 
-impl TerminationSignals {
+impl Signals {
     /// Blocks the signals on the calling thread. Call before spawning
     /// threads.
     pub fn block() -> io::Result<Self> {
@@ -22,7 +23,7 @@ impl TerminationSignals {
         // SAFETY: `set` is initialised by sigemptyset before any other use.
         let set = unsafe {
             libc::sigemptyset(set.as_mut_ptr());
-            for signal in TERMINATION {
+            for signal in HANDLED {
                 libc::sigaddset(set.as_mut_ptr(), signal);
             }
             set.assume_init()
@@ -32,10 +33,11 @@ impl TerminationSignals {
         if res != 0 {
             return Err(io::Error::from_raw_os_error(res));
         }
-        Ok(TerminationSignals { set })
+        Ok(Signals { set })
     }
 
-    /// Blocks the calling thread until one of the signals arrives.
+    /// Blocks the calling thread until one of the signals arrives and
+    /// returns its number.
     pub fn wait(&self) -> io::Result<libc::c_int> {
         let mut signal = 0;
         // SAFETY: `set` is valid and the signals are blocked.

@@ -1,0 +1,114 @@
+import { Slider, SpinBox, Button, Palette } from "std-widgets.slint";
+import { CurveView } from "../curve.slint";
+
+export global GraphicEqUi {
+    // Sliders are bound two-way: a user drag would otherwise replace a
+    // one-way binding, and later pushes from Rust would not show.
+    in-out property <[float]> gains;
+    in property <[string]> labels: [];
+    in-out property <float> preamp;
+    in-out property <int> range: 12;
+    callback set-gain(int, float);
+    callback set-preamp(float);
+    callback set-range(int);
+    callback flatten();
+}
+
+component BandSlider inherits VerticalLayout {
+    in property <string> label;
+    in property <float> range;
+    in-out property <float> value;
+    callback changed(float);
+    spacing: 2px;
+    alignment: stretch;
+
+    Text {
+        text: Math.round(slider.value * 10) / 10;
+        font-size: 10px;
+        horizontal-alignment: center;
+        color: Palette.foreground;
+    }
+
+    slider := Slider {
+        orientation: vertical;
+        vertical-stretch: 1;
+        minimum: -root.range;
+        maximum: root.range;
+        value <=> root.value;
+        step: 0.5;
+        changed(v) => {
+            root.changed(v);
+        }
+    }
+
+    Text {
+        text: root.label;
+        font-size: 10px;
+        horizontal-alignment: center;
+        color: Palette.foreground;
+    }
+}
+
+export component View inherits VerticalLayout {
+    spacing: 8px;
+
+    CurveView {
+        min-height: 160px;
+        vertical-stretch: 1;
+    }
+
+    HorizontalLayout {
+        spacing: 2px;
+        min-height: 200px;
+        vertical-stretch: 1;
+
+        BandSlider {
+            label: "Pre";
+            range: 24;
+            value <=> GraphicEqUi.preamp;
+            changed(v) => {
+                GraphicEqUi.set-preamp(v);
+            }
+        }
+
+        Rectangle {
+            width: 10px;
+        }
+
+        for gain[index] in GraphicEqUi.gains: BandSlider {
+            label: GraphicEqUi.labels[index];
+            range: GraphicEqUi.range;
+            value <=> gain;
+            changed(v) => {
+                GraphicEqUi.set-gain(index, v);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+
+        Text {
+            text: "Range ±dB";
+            vertical-alignment: center;
+            color: Palette.foreground;
+        }
+
+        SpinBox {
+            minimum: 3;
+            maximum: 24;
+            value <=> GraphicEqUi.range;
+            edited(v) => {
+                GraphicEqUi.set-range(v);
+            }
+        }
+
+        Button {
+            text: "Flatten";
+            clicked => {
+                GraphicEqUi.flatten();
+            }
+        }
+    }
+}

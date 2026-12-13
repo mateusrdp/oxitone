@@ -36,6 +36,7 @@ pub fn exact_centre(index: usize) -> f64 {
 /// User-facing graphic EQ parameters.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct GraphicSettings {
     pub gains_db: [f64; BAND_COUNT],
     pub preamp_db: f64,
