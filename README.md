@@ -20,6 +20,7 @@ Done:
 - A plugin registry: a new plugin needs only its implementation plus one registration line. Each plugin can be bypassed without clicks.
 - Channel groups: settings are linked across all channels by default and can be split by speaker role (front, centre, LFE, surrounds, rears) or into individual channels.
 - Profiles per pipeline, stored as versioned JSON, with the built-ins Flat, Music, Movie, Game and Voice. Each built-in has the same curve for the graphic and the parametric EQ and is level-matched, so it changes the tone but not the loudness; the graphic EQ runs by default and the parametric EQ is bypassed. Writes are atomic and debounced.
+- Volume: while the output pipeline is on, OxiTone Output's volume is the master. It starts at the device's volume and sounds the same as the device at that volume without processing, and the device's own volume is not changed (it is cancelled, not written).
 - Equalizer APO / AutoEQ `ParametricEQ.txt` import and export.
 - A Slint UI:
   - Output and Input tabs, each with its own on/off switch, device selector (follow the system default or a fixed device) and profile management (create, rename, duplicate, delete);

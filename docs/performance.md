@@ -22,6 +22,8 @@ cargo test --release -p oxitone-dsp --test quantum_timing -- --nocapture
 
 Before interleaving, the same test measured 284 / 572 / 615 / 2318 µs.
 
+The output chain ends in a gain stage that cancels the device's volume (D64). On 8 channels and 1024 frames (release build, mean of 20 000 blocks) it takes about 3.5 µs at a gain other than 1.0, 0.02 µs at exactly 1.0, and about 6 µs for the one block in which the gain changes (the figure includes refilling the test buffer). Next to the chain above that is below 0.1 % of the quantum.
+
 ## Bank throughput by precision and lane width
 
 Criterion, 1024-frame quantum, bells at 48 kHz. Throughput counts samples (frames × channels) per second.
