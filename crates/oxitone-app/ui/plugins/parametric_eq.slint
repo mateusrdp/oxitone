@@ -1,5 +1,6 @@
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Slider, Palette } from "std-widgets.slint";
 import { CurveView, Curves } from "../curve.slint";
+import { Knob } from "../knob.slint";
 
 export struct BandRow {
     kind: int,
@@ -19,6 +20,9 @@ export struct BandRow {
 export global ParametricEqUi {
     in-out property <[BandRow]> bands;
     in property <[string]> kinds;
+    in property <float> max-gain;
+    in property <float> min-q;
+    in property <float> max-q;
     in-out property <int> selected: -1;
     in-out property <float> preamp;
     in property <[string]> warnings;
@@ -308,8 +312,8 @@ export component View inherits VerticalLayout {
         HeaderText { text: ""; width: 14px; }
         HeaderText { text: "Type"; width: 130px; }
         HeaderText { text: "Frequency (Hz)"; width: 110px; }
-        HeaderText { text: "Gain (dB)"; width: 90px; }
-        HeaderText { text: "Q"; width: 80px; }
+        HeaderText { text: "Gain (dB)"; width: 100px; }
+        HeaderText { text: "Q"; width: 100px; }
         HeaderText { text: "On"; width: 40px; }
         HeaderText { text: "Solo"; width: 40px; }
         Rectangle { }
@@ -367,8 +371,21 @@ export component View inherits VerticalLayout {
                     }
                 }
 
+                Knob {
+                    value: band.gain;
+                    minimum: -ParametricEqUi.max-gain;
+                    maximum: ParametricEqUi.max-gain;
+                    origin: 0;
+                    enabled: band.uses-gain;
+                    // The arrow keys' step on the curve.
+                    notch-step: 0.5;
+                    edited(gain) => {
+                        ParametricEqUi.set-gain(index, gain);
+                    }
+                }
+
                 NumberField {
-                    width: 90px;
+                    width: 64px;
                     active: band.uses-gain;
                     text <=> band.gain-text;
                     commit(v) => {
@@ -379,8 +396,21 @@ export component View inherits VerticalLayout {
                     }
                 }
 
+                Knob {
+                    value: band.q;
+                    minimum: ParametricEqUi.min-q;
+                    maximum: ParametricEqUi.max-q;
+                    logarithmic: true;
+                    notch-step: 1.1;
+                    // Pinching in narrows the band, which is a higher Q.
+                    pinch-exponent: -2;
+                    edited(q) => {
+                        ParametricEqUi.set-q(index, q);
+                    }
+                }
+
                 NumberField {
-                    width: 80px;
+                    width: 64px;
                     text <=> band.q-text;
                     commit(v) => {
                         ParametricEqUi.set-q(index, v);
