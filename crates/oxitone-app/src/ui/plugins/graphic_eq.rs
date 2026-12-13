@@ -10,6 +10,7 @@ use oxitone_dsp::graphic::NOMINAL_CENTRES;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::{Editor, PluginUi};
+use crate::ui::history::Control;
 use crate::ui::{GraphicEqUi, MainWindow};
 
 pub struct GraphicEqView;
@@ -39,7 +40,7 @@ impl PluginUi for GraphicEqView {
         ui.on_set_gain({
             let editor = editor.clone();
             move |band, gain| {
-                editor.edit::<GraphicSettings>(|s| {
+                editor.adjust::<GraphicSettings>(Control::new("gain", band), |s| {
                     if let Some(g) = s.gains_db.get_mut(band as usize) {
                         *g = round_tenth(gain);
                     }
@@ -48,7 +49,11 @@ impl PluginUi for GraphicEqView {
         });
         ui.on_set_preamp({
             let editor = editor.clone();
-            move |preamp| editor.edit::<GraphicSettings>(|s| s.preamp_db = round_tenth(preamp))
+            move |preamp| {
+                editor.adjust::<GraphicSettings>(Control::new("preamp", 0), |s| {
+                    s.preamp_db = round_tenth(preamp)
+                })
+            }
         });
         ui.on_set_range({
             let editor = editor.clone();
