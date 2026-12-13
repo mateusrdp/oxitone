@@ -1,8 +1,9 @@
 name: Release
 
-# Builds main into a Debian sid package, publishes it as a GitHub release and
-# updates the apt repository served by GitHub Pages. Started by hand from the
-# Actions tab, on main. See docs/releasing.md.
+# Builds main into a .deb, an .rpm and an AppImage, publishes them as a
+# GitHub release and, for final releases, deploys the apt and dnf
+# repositories to GitHub Pages. Started by hand from the Actions tab, on
+# main. See docs/releasing.md.
 
 on:
   workflow_dispatch:
@@ -36,7 +37,7 @@ jobs:
         run: |
           echo "::error::Releases are made from main; this run is on $GITHUB_REF."
           exit 1
-      - name: Check that the apt signing key is set
+      - name: Check that the signing key is set
         env:
           HAS_KEY: ${{ secrets.APT_SIGNING_KEY != '' }}
         run: |
@@ -51,57 +52,40 @@ jobs:
         id: next
         env:
           BUMP: ${{ inputs.bump }}
-          VERSION: ${{ inputs.version }}
+          CUSTOM: ${{ inputs.version }}
         run: |
-          version="$(packaging/next-version.sh "$BUMP" "$VERSION")"
+          version="$(packaging/next-version.sh "$BUMP" "$CUSTOM")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [[ "$version" == *-* ]]; then prerelease=true; else prerelease=false; fi
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "Releasing OxiTone $version" >> "$GITHUB_STEP_SUMMARY"
 
-  build:
+  packages:
     needs: version
-    runs-on: ubuntu-latest
-    container: debian:sid
-    steps:
-      - name: Install build dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git build-essential \
-            dpkg-dev pkg-config libclang-dev libpipewire-0.3-dev libfontconfig-dev
-      - uses: actions/checkout@v4
-      - name: Install Rust (rustup, latest stable)
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - name: Install cargo-deb
-        run: cargo install cargo-deb --locked
-      - name: Set the release version
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          # The version lives in the tags; it is stamped into the workspace
-          # here only, so the binary and the package report it.
-          sed -i "/^\[workspace.package\]/,/^\[/ s/^version = .*/version = \"$VERSION\"/" Cargo.toml
-          grep -q "^version = \"$VERSION\"$" Cargo.toml
-      - name: Build the package
-        run: cargo deb -p oxitone-app
-      - uses: actions/upload-artifact@v4
-        with:
-          name: deb
-          path: target/debian/*.deb
-          if-no-files-found: error
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
 
   release:
-    needs: [version, build]
+    needs: [version, packages]
     runs-on: ubuntu-latest
     permissions:
       contents: write # creates the tag and the release
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: deb
           path: dist
+          merge-multiple: true
+          pattern: '{deb,rpm,appimage}'
+      - name: Sign the .rpm
+        env:
+          SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          command -v rpmsign || { sudo apt-get update && sudo apt-get install -y rpm; }
+          gpg --batch --import <<< "$SIGNING_KEY"
+          key="$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }')"
+          packaging/sign-rpms.sh "$key" dist/*.rpm
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -110,11 +94,12 @@ jobs:
         run: |
           flags=(--generate-notes)
           [[ "$PRERELEASE" == true ]] && flags+=(--prerelease)
-          gh release create "v$VERSION" dist/*.deb --repo "$GITHUB_REPOSITORY" \
+          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "OxiTone $VERSION" "${flags[@]}"
 
-  apt-repository:
-    # Pre-releases stay on the releases page; apt users get final releases.
+  repositories:
+    # Pre-releases stay on the releases page; the repositories get final
+    # releases only.
     needs: [version, release]
     if: needs.version.outputs.prerelease == 'false'
     runs-on: ubuntu-latest
@@ -127,29 +112,32 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install apt-ftparchive
-        run: command -v apt-ftparchive || { sudo apt-get update && sudo apt-get install -y apt-utils; }
+      - name: Install repository tools
+        run: sudo apt-get update && sudo apt-get install -y apt-utils createrepo-c rpm
       - name: Import the signing key
         env:
-          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+          SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
         run: |
-          gpg --batch --import <<< "$APT_SIGNING_KEY"
+          gpg --batch --import <<< "$SIGNING_KEY"
           key="$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }')"
           echo "KEY=$key" >> "$GITHUB_ENV"
       - name: Download every released package
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The releases are the source of truth: the repository is rebuilt
-          # from all of them, so the site needs no state of its own.
-          mkdir debs
+          # The releases are the source of truth: both repositories are
+          # rebuilt from all of them, so the site needs no state of its own.
+          mkdir packages
           gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
             --limit 1000 --json tagName --jq '.[].tagName' |
             while read -r tag; do
-              gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --dir debs
+              gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+                --pattern '*.deb' --pattern '*.rpm' --dir packages
             done
-      - name: Build the apt repository
-        run: packaging/build-apt-repo.sh debs site "$KEY"
+      - name: Build the site
+        env:
+          PAGES_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+        run: packaging/build-site.sh packages site "$KEY" "$PAGES_URL"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
