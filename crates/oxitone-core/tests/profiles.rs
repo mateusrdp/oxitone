@@ -111,7 +111,8 @@ fn v0_profiles_are_migrated() {
         .settings::<ParametricSettings>(PARAMETRIC, ALL)
         .unwrap();
     assert_eq!(parametric.bands[0].kind, FilterKind::HighPass);
-    assert!(!profile.is_bypassed(GRAPHIC));
+    assert!(!profile.is_bypassed(registry.get(GRAPHIC).unwrap()));
+    assert!(!profile.is_bypassed(registry.get(PARAMETRIC).unwrap()));
 
     let json = profile.to_json().unwrap();
     assert_eq!(json["version"], 1);
@@ -135,6 +136,38 @@ fn newer_profiles_and_bad_settings_are_rejected() {
         .unwrap_err();
     assert!(matches!(err, ProfileError::Settings(_)));
     assert!(profile.set_bypassed(&registry, "nope", true).is_err());
+}
+
+#[test]
+fn only_the_graphic_eq_runs_by_default() {
+    let registry = Registry::builtin();
+    let (graphic, parametric) = (
+        registry.get(GRAPHIC).unwrap(),
+        registry.get(PARAMETRIC).unwrap(),
+    );
+    let mut profile = Profile::flat();
+    assert!(!profile.is_bypassed(graphic));
+    assert!(profile.is_bypassed(parametric));
+
+    // Editing the parametric EQ does not switch it on by itself.
+    profile
+        .set_group_settings(
+            &registry,
+            PARAMETRIC,
+            ALL,
+            Box::new(ParametricSettings::default()),
+        )
+        .unwrap();
+    assert!(profile.is_bypassed(parametric));
+    profile.set_bypassed(&registry, PARAMETRIC, false).unwrap();
+    let reloaded = Profile::from_json(&registry, profile.to_json().unwrap()).unwrap();
+    assert!(!reloaded.is_bypassed(parametric));
+
+    // A section written without the field takes the plugin's default.
+    let json = json!({ "version": 1, "plugins": {
+        PARAMETRIC: { "settings_version": 1, "groups": {} } } });
+    let profile = Profile::from_json(&registry, json).unwrap();
+    assert!(profile.is_bypassed(parametric));
 }
 
 #[test]
