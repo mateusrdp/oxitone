@@ -383,3 +383,19 @@ Each entry records the decision, the alternatives considered and the reason.
   - Preamp cancelling the mean gain in dB: treats a 30 Hz change like a 3 kHz one, so bass-heavy curves end up audibly louder or quieter.
   - Setting the bypass only in the built-in files: new and flat profiles would run both EQs.
 - **Reason:** switching between off and a preset, or between the two EQs, should change only the tonal balance. One definition guarantees both EQs agree (up to the graphic EQ's ripple between centres, below 1 dB). K-weighting is the standard loudness weighting and costs nothing at run time: it is evaluated once when the built-ins are written. The trade-off is headroom: a curve with boosts can push full-scale material above 0 dBFS, as any EQ boost does with the preamp at 0.
+
+## D64: the output pipeline cancels the device's volume; OxiTone Output carries it over
+- **Decision:** while the output pipeline is on, the output chain ends in a gain stage that cancels the target device's volume, and when OxiTone takes over as the default sink it starts OxiTone Output at that same volume. The device's volume is read-only to OxiTone: the engine binds every sink that can be a device, follows its `Props` (master `volume` times the mean of `channelVolumes`) and keeps it in the graph; a sink that reports nothing by the next roundtrip counts as unity. The takeover waits until the volume is known. The gain stage is lock-free: the control side stores a linear gain in an atomic and the audio thread ramps to it over one block (a gain of exactly 1.0 costs nothing). The input pipeline is unchanged.
+- **Alternatives:**
+  - Leave both volumes to stack: OxiTone Output's `monitor.channel-volumes` applies its volume to the audio on top of the device's. With both at 70%, processing on was 9.3 dB quieter than off on Flat (measured: −33.96 vs −24.66 dBFS at the device's monitor, which sits before the device's volume).
+  - Set OxiTone Output to 100% when taking over: equal at the moment of the switch, but the same slider position is 9.3 dB quieter with the pipeline on.
+  - Hold the device at 100% and move its volume to OxiTone Output: the same slider mapping, but a crash while on leaves the device at full volume.
+  - Drop `monitor.channel-volumes`: the volume keys, which act on the default sink, would do nothing while on.
+- **Reason:** with the pipeline on or off, a volume setting then sounds the same on Flat, the volume keys keep working over the whole range, and the device's volume is never written, so a crash cannot make it loud. Measured against a null sink: off at 70% −32.35 dBFS; on with OxiTone Output carried over to 70% −32.35; the device changed to 50% while on −32.33; OxiTone Output at 50% −41.12 (−8.77 dB, as 0.5³ against 0.7³).
+- **Limits:**
+  - While the pipeline is on, changing the device's volume has no audible effect, because it is cancelled; the OxiTone Output volume is the master.
+  - Raising OxiTone Output above the device's level gives the device more than full scale before its own attenuation. A device with a software volume attenuates in floating point, so this does not clip; a device with a hardware volume control can clip loud material.
+  - A device balance is not cancelled per channel: the mean of the channel volumes is.
+  - Turning the pipeline off hands the sound back to the device's own volume, not OxiTone Output's.
+  - Verified against a null sink only. ALSA sinks with a hardware volume have not been measured.
+

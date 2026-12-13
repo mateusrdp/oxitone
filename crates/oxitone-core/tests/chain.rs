@@ -141,6 +141,22 @@ fn new_chains_start_in_the_profile_state() {
 }
 
 #[test]
+fn output_gain_applies_to_running_and_later_chains() {
+    let registry = Arc::new(Registry::builtin());
+    let layout = ChannelLayout::parse("FL,FR");
+    let mut controller = ChainController::new(registry, Profile::flat());
+    controller.set_output_gain(0.5);
+    let mut runner = Runner::new(controller.build(FS, 1024, &layout), 1000.0, 0.1);
+    // A chain built after the change starts at it, without a fade-in.
+    let out = runner.run(4);
+    assert!((peak(&out[0][..BLOCK]) / 0.1 - 0.5).abs() < 1e-3);
+
+    controller.set_output_gain(2.0);
+    let out = runner.run(4);
+    assert!((peak(&out[1][BLOCK * 2..]) / 0.1 - 2.0).abs() < 1e-3);
+}
+
+#[test]
 fn split_groups_process_channels_independently() {
     let registry = Arc::new(Registry::builtin());
     let layout = ChannelLayout::parse("FL,FR,FC,LFE");
