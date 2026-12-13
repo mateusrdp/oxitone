@@ -10,7 +10,8 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M2 | done (hardware listening test of the crossfade and automatic rate switching still open) |
 | M3 | done (verified with null sinks; hardware listening test still open) |
 | M4 | done (verified under Xvfb with null sinks; checking on a real desktop, with the file dialogs and HiDPI, still open) |
-| M5–M7 | not started |
+| M5 | done (verified under Xvfb with a test StatusNotifierWatcher; minimising stays a normal minimise (D46), and checking on KDE and GNOME is still open) |
+| M6–M7 | not started |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -73,6 +74,19 @@ Met by:
 - Single instance through D-Bus activation (`zbus`); `--hidden`; XDG autostart toggle.
 
 Acceptance: a second launch raises the existing window and exits; with the window hidden, the process uses no CPU apart from audio processing.
+
+Met by (under Xvfb with PipeWire 1.0.5, null sinks and a minimal StatusNotifierWatcher on the session bus):
+- **Tray:**
+  - The item registered even when the watcher started after OxiTone.
+  - `Activate` toggled the window.
+  - Through `com.canonical.dbusmenu`: picking the +12 dB profile measured +12.00 dB; Output off gave 0 dB (no OxiTone node, default handed back); on gave +12 dB again.
+  - Creating, renaming and deleting a profile and flipping the switch in the window showed in the menu at once, and the other way round.
+- **Hiding:** closing hides the window with no taskbar entry (checked with `wmctrl -l` under openbox) while audio keeps playing. 0 frames were rendered while hidden, also as sinks came and went. The geometry is saved when the window hides.
+- **Quit:** tray Quit, the settings popup's Quit and SIGTERM all saved the pending changes, removed every node and handed the default back.
+- **Single instance:** a second launch showed the window and exited in 9 ms. With `--hidden` it exited without showing it. `--hidden` as the first launch started with only the tray icon, or showed the window when there was no tray.
+- **Autostart:** the switch wrote, removed and rewrote the entry, `desktop-file-validate` accepted it, and the switch showed its real state after a restart and after the file was removed by hand.
+- **CPU while hidden:** see `docs/performance.md`.
+- **Not done as asked:** minimising keeps its taskbar entry (D46).
 
 ## M6: input pipeline (M)
 Capture device → chain → "OxiTone Input" virtual source, with its own device selector, chain, profile and on/off toggle.

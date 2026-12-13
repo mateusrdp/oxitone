@@ -229,7 +229,69 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Alternatives:** the blocking dialog on a thread of our own, with the result sent back through `invoke_from_event_loop`.
 - **Reason:** awaiting the future on the event loop keeps the UI responsive, and the result is applied on the UI thread without making the editor `Send`. Verified under Xvfb with the zenity fallback: an AutoEQ file imported with warnings for its `Channel:` and `GraphicEQ:` lines, and the export matched the edited bands.
 
-## D43: window geometry and the frame counter
+## D43: window geometry and the frame counter *(saving at exit superseded by D46)*
 - **Decision:** the window size and maximized state are saved to `state.json` when the event loop ends; a maximized window keeps the size it returns to. With `RUST_LOG=oxitone::render=debug` every rendered frame is logged through Slint's rendering notifier, which the FemtoVG renderer supports. The software renderer has no notifier.
 - **Reason:** saving on resize would need resize events or a timer; saving at exit is enough. The frame log shows the M4 acceptance criterion directly. Under Xvfb it showed 7 frames at start-up and none while idle, and none while the window was unmapped, even as device events arrived.
 
+## D44: the tray is Slint's `SystemTrayIcon`
+- **Decision:** the tray icon is a Slint `SystemTrayIcon` component (`Tray` in `ui/main.slint`). On Linux, Slint 1.19.1 implements it with `ksni` 0.3: a StatusNotifierItem with a `com.canonical.dbusmenu` menu, reactive to the properties it binds. The menu has Show/Hide window, a check item that turns the output pipeline on or off, an "Output profile" submenu with the active profile checked, and Quit. A left click (`Activate`) toggles the window. The input pipeline stays out of the menu until M6.
+- **Alternatives:** `ksni` directly; the `tray-icon` crate.
+- **Reason:** Slint's tray speaks the same protocol as `ksni`, which it uses underneath, and its menu is declared and kept up to date like the rest of the UI. Its gaps, and how they are handled:
+  - It creates the item once and never retries if no StatusNotifierWatcher was on the bus then, as can happen at login. D45 covers this.
+  - The icon must be a bitmap, so `ui/tray-icon.png` is rendered from the SVG (64 px).
+  - The SNI `Id` is always `slint-tray`, and menus have check items but no radio items.
+
+  None of these called for `ksni` directly. GNOME shows SNI items only with the AppIndicator extension, and plain X11 trays (XEmbed) are not supported; the README says so.
+
+## D45: tray visibility and state come from Rust
+- **Decision:**
+  - The tray's `visible` follows whether `org.kde.StatusNotifierWatcher` has an owner. The app asks once at start and then follows `NameOwnerChanged` on a thread blocked on the bus. Changes reach the UI through `invoke_from_event_loop`. `--hidden` with no tray shows the window, which could otherwise only come back by launching OxiTone again.
+  - The tray shares no globals with the window, so the app pushes the window state, the pipeline switch and the profile list to it wherever it pushes them to the window. Profiles changed in the window (created, renamed, duplicated, deleted, switched) and the pipeline switch therefore show in the menu at once, and the other way round.
+  - Activating a checkable menu item toggles its `checked` itself, which removes a one-way binding (D40). The pipeline item is therefore bound two-way, and the profile items are rebuilt after every pick, even when the profile did not change.
+- **Alternatives:** binding `visible` to true and accepting a missing icon after a login race; polling for the watcher.
+- **Reason:** with the icon hidden until a watcher exists, Slint creates the platform item when the watcher appears. Verified under Xvfb with a minimal watcher started after OxiTone. The menu then showed the right check marks after every change made from either side.
+
+## D46: closing hides the window; minimising stays a normal minimise
+- **Decision:**
+  - The event loop runs until it is quit (`run_event_loop_until_quit`). Closing the window hides it with no taskbar entry, and audio keeps being processed. Quit comes from the tray, the settings popup or a signal.
+  - The geometry is saved whenever the window hides, and at exit only if it is still shown.
+  - Activation raises an already visible window through winit's `focus_window`, which needs Slint's `unstable-winit-030` feature; Slint has no raise call of its own.
+  - Minimising is not turned into hiding. A minimised window keeps its taskbar entry and renders nothing; a tray click restores it.
+- **Alternatives for minimise:**
+  - Hide when Slint's `minimized` property turns true.
+  - The same, plus the ICCCM withdraw (a synthetic `UnmapNotify` to the root, as `XWithdrawWindow` sends) through x11rb, because winit only unmaps.
+- **Reason:** Wayland never tells a client that it was minimised, so it can't work there. On X11, unmapping an iconified window does nothing, so the window manager keeps listing it. With the withdraw added, 2 of 6 minimises under openbox still left the window iconic, depending on whether the withdraw overtook the window manager's own unmap. A window the window manager still lists but the app considers hidden is worse than a plain minimise.
+- **Deviation:** the requirements asked for minimising to hide the window as well; this needs the user's agreement.
+
+## D47: single instance through the session bus (zbus)
+- **Decision:** the first instance owns `io.github.oxitone.OxiTone` on the session bus and serves `Activate` on `/io/github/oxitone/OxiTone` (interface `io.github.oxitone.OxiTone`). A later launch finds the name taken, calls `Activate` and exits; with `--hidden` it exits without calling. The name is requested without `AllowReplacement` and `ReplaceExisting`, which zbus sets by default and which let the second instance take the name over in the first test. zbus runs the method on its own thread, which reaches the UI through `invoke_from_event_loop`. Without a session bus, OxiTone runs without the check. The name is released last at shutdown, so a launch during shutdown does not start a second engine next to the first.
+- **Alternatives:** an abstract Unix socket; `org.freedesktop.Application` with D-Bus activation (`DBusActivatable=true`).
+- **Reason:**
+  - zbus 5 is already built for Slint's tray, so it adds no crate.
+  - The session bus is per user, and the tray needs it anyway.
+  - An abstract socket name is shared by every user in a network namespace. It would need the uid in its name and a peer-credential check, and another user could still take the name first.
+  - D-Bus activation needs a service file and a decided app id (D19). The method can move to `org.freedesktop.Application` when that is settled.
+- **Measured:** a second launch shows the window and exits in 9 ms.
+
+## D48: autostart entry and settings popup
+- **Decision:**
+  - A Settings button in the header opens a popup with "Start at login" and Quit. Without a tray, the popup also says how to get the window back.
+  - The switch writes or removes `$XDG_CONFIG_HOME/autostart/io.github.oxitone.OxiTone.desktop`. Writing is atomic (`write_atomic`: temporary file, fsync, rename), and removal is a single `unlink`.
+  - `Exec` is this executable's absolute path, quoted by the Desktop Entry rules, with `--hidden`. If the path can't be written there, `Exec` is plain `oxitone`.
+  - The switch shows whether the entry exists and is not turned off by `Hidden=true` or `X-GNOME-Autostart-enabled=false`. That state is read at start and whenever the popup opens.
+- **Alternatives:** `Exec=oxitone` from `PATH`; the XDG Background portal (`RequestBackground` with autostart).
+- **Reason:**
+  - An absolute path works for the `.deb` (`/usr/bin/oxitone`) and for a build run from the source tree alike.
+  - The Background portal matters for sandboxed apps, and OxiTone is not sandboxed.
+  - Reading the state again catches changes made by GNOME Tweaks or System Settings.
+  - The write happens on the UI thread only when the switch is clicked, and the file is a few hundred bytes. `desktop-file-validate` accepts the entry.
+
+## D49: the windowing app id matches the desktop entry
+- **Decision:** the app calls `slint::set_xdg_app_id("io.github.oxitone.OxiTone")`, which sets the Wayland app id and the X11 `WM_CLASS` class. The desktop entry adds `StartupWMClass=io.github.oxitone.OxiTone`. The id itself stays as it is, because D19 is still open.
+- **Reason:** docks and task switchers match windows to desktop entries by these, so the window gets the right icon and name. Verified under X11: `WM_CLASS = "", "io.github.oxitone.OxiTone"`.
+
+## D50: Appearance setting (follow the desktop, light, dark)
+- **Decision:** the settings popup has an Appearance choice: Follow system, Light or Dark. It sets `Palette.color-scheme`, which recolours the Fluent widgets and every colour the views take from `Palette`; `ColorScheme.unknown` follows the desktop again. The choice is stored as `color_scheme` (`system`, `light`, `dark`) in `state.json`, `system` by default, and applied before the window first shows. The curve panel keeps its own dark background in both schemes.
+- **Alternatives:** relying on the desktop's scheme only.
+- **Reason:** Fluent follows the desktop's preference, but only where Slint can read it (the XDG settings portal or the desktop's own settings). A forced choice gives a dark UI on desktops where that fails and lets users prefer one scheme regardless. The key is `color_scheme`, not `theme`, so it cannot clash with a future theme section (the store test keeps an unknown `theme` object).
+- **Verified** under Xvfb: started with `dark` saved, the main window, the parametric view and the settings popup were dark from the first frame, and switching to Light in the popup recoloured the window at once and saved `light`. Following a real desktop's scheme is still to be checked on KDE and GNOME.
