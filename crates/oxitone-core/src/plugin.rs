@@ -33,6 +33,8 @@ pub struct PluginInfo {
     /// Version of the settings schema, raised whenever it changes
     /// incompatibly; older sections are upgraded by the plugin's migration.
     pub settings_version: u32,
+    /// Whether a profile with no setting of its own bypasses the plugin.
+    pub bypassed_by_default: bool,
 }
 
 /// Type-erased plugin settings.

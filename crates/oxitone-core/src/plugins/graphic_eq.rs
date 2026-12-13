@@ -15,6 +15,7 @@ impl BiquadPlugin for GraphicEq {
         id: "graphic_eq",
         name: "Graphic EQ",
         settings_version: 1,
+        bypassed_by_default: false,
     };
 
     fn designer(sample_rate: f64) -> GraphicDesigner {

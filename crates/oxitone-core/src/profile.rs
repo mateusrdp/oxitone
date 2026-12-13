@@ -157,8 +157,12 @@ impl Profile {
         }
     }
 
-    pub fn is_bypassed(&self, plugin_id: &str) -> bool {
-        self.section(plugin_id).is_some_and(|s| s.bypass)
+    /// Whether `plugin` is bypassed; without a section of its own, the
+    /// plugin's default applies.
+    pub fn is_bypassed(&self, plugin: &dyn Plugin) -> bool {
+        let info = plugin.info();
+        self.section(info.id)
+            .map_or(info.bypassed_by_default, |s| s.bypass)
     }
 
     pub fn set_bypassed(
@@ -321,7 +325,7 @@ impl Profile {
 impl PluginSection {
     fn new(plugin: &dyn Plugin) -> Self {
         PluginSection {
-            bypass: false,
+            bypass: plugin.info().bypassed_by_default,
             groups: BTreeMap::new(),
             settings_version: plugin.info().settings_version,
         }
@@ -343,7 +347,7 @@ fn decode_section(plugin: &dyn Plugin, raw: &Value) -> Result<PluginSection, Pro
         .and_then(|v| u32::try_from(v).ok())
         .ok_or_else(|| malformed("missing settings_version"))?;
     let bypass = match raw.get("bypass") {
-        None => false,
+        None => plugin.info().bypassed_by_default,
         Some(b) => b
             .as_bool()
             .ok_or_else(|| malformed("bypass is not a boolean"))?,

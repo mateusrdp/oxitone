@@ -39,7 +39,7 @@ Acceptance criteria
 ## M3: both EQ plugins in the chain, with profiles (L)
 - `Plugin` trait and registry, chain (Graphic → Parametric), per-plugin bypass.
 - Channel groups (linked / front, centre, LFE, surrounds, rears / individual), each owning its own settings.
-- Profiles: versioned JSON per pipeline, per-plugin sections keyed by stable id, atomic writes, event-driven debounced save, built-ins (Flat, Music, Movie, Game, Voice).
+- Profiles: versioned JSON per pipeline, per-plugin sections keyed by stable id, atomic writes, event-driven debounced save, built-ins (Flat, Music, Movie, Game, Voice; both EQs, loudness-neutral, D63).
 - Equalizer APO / AutoEQ import and export (edge cases cross-checked against EasyEffects `src/equalizer_apo.cpp`).
 
 Acceptance: profile round-trip tests; unknown plugin sections are kept; migration hook exercised by a v0 fixture; APO import fixtures parsed correctly; switching profiles in a running pipeline is click-free.

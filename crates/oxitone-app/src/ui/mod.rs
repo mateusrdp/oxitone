@@ -484,7 +484,7 @@ impl App {
             .map(|(plugin, view)| PluginItem {
                 id: plugin.info().id.into(),
                 name: plugin.info().name.into(),
-                bypassed: current.profile.is_bypassed(plugin.info().id),
+                bypassed: current.profile.is_bypassed(plugin),
                 has_view: view.is_some(),
             })
             .collect();
@@ -548,7 +548,7 @@ impl App {
             let bypassed: Vec<bool> = self
                 .registry
                 .iter()
-                .map(|p| current.profile.is_bypassed(p.info().id))
+                .map(|p| current.profile.is_bypassed(p))
                 .collect();
             (current.selected_plugin, bypassed)
         };

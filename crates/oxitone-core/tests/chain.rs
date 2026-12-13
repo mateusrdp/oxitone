@@ -84,6 +84,9 @@ fn boost_profile(registry: &Registry) -> Profile {
         .set_group_settings(registry, ParametricEq::INFO.id, ALL, Box::new(parametric))
         .unwrap();
     profile
+        .set_bypassed(registry, ParametricEq::INFO.id, false)
+        .unwrap();
+    profile
 }
 
 #[test]
@@ -157,6 +160,9 @@ fn split_groups_process_channels_independently() {
         .unwrap();
     profile
         .set_group_settings(&registry, ParametricEq::INFO.id, "lfe", Box::new(cut))
+        .unwrap();
+    profile
+        .set_bypassed(&registry, ParametricEq::INFO.id, false)
         .unwrap();
 
     let mut controller = ChainController::new(registry, profile);

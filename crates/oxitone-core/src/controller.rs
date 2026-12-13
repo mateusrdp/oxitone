@@ -125,7 +125,7 @@ fn effective<'a>(
     groups: &ChannelGroups,
     layout: &ChannelLayout,
 ) -> Option<Vec<&'a dyn PluginSettings>> {
-    if profile.is_bypassed(plugin.info().id) {
+    if profile.is_bypassed(plugin) {
         return None;
     }
     let resolved = profile.resolve_groups(plugin, groups, layout);
