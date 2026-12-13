@@ -170,6 +170,13 @@ fn main() -> ExitCode {
         })
         .expect("spawning the signal thread");
 
+    let launcher = std::env::current_exe().ok().map(|exe| {
+        autostart::launcher(
+            exe,
+            std::env::var_os("APPIMAGE"),
+            std::env::var_os("APPDIR"),
+        )
+    });
     let context = ui::Context {
         registry,
         saver,
@@ -179,7 +186,7 @@ fn main() -> ExitCode {
         engine,
         start_hidden: options.hidden,
         tray_host,
-        autostart: Autostart::new(&config_dir, std::env::current_exe().ok().as_deref()),
+        autostart: Autostart::new(&config_dir, launcher.as_deref()),
     };
     let (engine, ui_result) = ui::run(window, tray, context);
     let engine_result = engine.shutdown();

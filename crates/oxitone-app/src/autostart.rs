@@ -1,6 +1,7 @@
 //! The XDG autostart entry (`$XDG_CONFIG_HOME/autostart/<app id>.desktop`),
 //! which starts OxiTone hidden at login.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -81,6 +82,25 @@ impl Autostart {
     }
 }
 
+/// The file that starts this program again: the executable, or the AppImage
+/// it runs from. An AppImage runs the executable from a temporary mount
+/// (`APPDIR`) and names its own file in `APPIMAGE`. Its runtime exports both
+/// to every process it starts, including programs launched from an AppImage
+/// terminal, so `APPIMAGE` counts only while the executable is inside `APPDIR`.
+pub fn launcher(exe: PathBuf, appimage: Option<OsString>, appdir: Option<OsString>) -> PathBuf {
+    let (Some(appimage), Some(appdir)) = (appimage, appdir) else {
+        return exe;
+    };
+    let appdir = PathBuf::from(appdir);
+    // The executable's path comes from /proc/self/exe, which is canonical.
+    let appdir = fs::canonicalize(&appdir).unwrap_or(appdir);
+    if exe.starts_with(&appdir) {
+        PathBuf::from(appimage)
+    } else {
+        exe
+    }
+}
+
 /// `arg` as one argument of a desktop entry's `Exec` key, or `None` if it
 /// cannot be one. Reserved characters need double quotes, inside which `"`,
 /// `` ` ``, `$` and `\` are escaped with a backslash; the key's value is then
@@ -129,6 +149,27 @@ mod tests {
         assert_eq!(exec_arg("/opt/100%/ox").unwrap(), "/opt/100%%/ox");
         assert_eq!(exec_arg("/opt/a\nb"), None);
         assert_eq!(exec_arg(""), None);
+    }
+
+    #[test]
+    fn launcher_is_the_appimage_only_from_inside_it() {
+        let mount = std::env::temp_dir().join(format!("oxitone-mount-{}", std::process::id()));
+        fs::create_dir_all(mount.join("usr/bin")).unwrap();
+        let mount = fs::canonicalize(&mount).unwrap();
+        let inside = mount.join("usr/bin/oxitone");
+        let image = || Some(OsString::from("/home/u/Apps/OxiTone.AppImage"));
+        let dir = || Some(OsString::from(&mount));
+
+        assert_eq!(
+            launcher(inside.clone(), image(), dir()),
+            Path::new("/home/u/Apps/OxiTone.AppImage")
+        );
+        // Started from another AppImage, which exported its variables.
+        let installed = PathBuf::from("/usr/bin/oxitone");
+        assert_eq!(launcher(installed.clone(), image(), dir()), installed);
+        assert_eq!(launcher(inside.clone(), None, None), inside);
+        assert_eq!(launcher(inside.clone(), image(), None), inside);
+        fs::remove_dir_all(&mount).unwrap();
     }
 
     #[test]
