@@ -24,7 +24,8 @@ if command -v apt-get >/dev/null; then
     apt-get update
     apt-get install -y --no-install-recommends "${packages[@]}"
 elif command -v dnf >/dev/null; then
-    packages=(ca-certificates curl git gcc make pkgconf-pkg-config clang-devel
+    # curl-minimal, which the images ship, conflicts with curl.
+    packages=(ca-certificates git gcc make pkgconf-pkg-config clang-devel
         pipewire-devel fontconfig-devel)
     has appimage && packages+=(file desktop-file-utils appstream zsync)
     # RHEL-likes ship pipewire-devel in CRB and appstream and zsync in EPEL.
