@@ -118,6 +118,9 @@ impl PluginUi for ParametricEqView {
         ui.set_bands(ModelRc::from(self.rows.clone()));
         let kinds: Vec<SharedString> = KIND_NAMES.iter().map(|&k| k.into()).collect();
         ui.set_kinds(ModelRc::from(Rc::new(VecModel::from(kinds))));
+        ui.set_max_gain(MAX_GAIN as f32);
+        ui.set_min_q(MIN_Q as f32);
+        ui.set_max_q(MAX_Q as f32);
 
         window
             .global::<Hit>()
