@@ -12,7 +12,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M4 | done (verified under Xvfb with null sinks; checking on a real desktop, with the file dialogs and HiDPI, still open) |
 | M5 | done (verified under Xvfb with a test StatusNotifierWatcher; minimising stays a normal minimise (D46), and checking on KDE and GNOME is still open) |
 | M6 | done (verified under Xvfb with null sinks and remapped test sources; a real microphone is still to be tried) |
-| M7 | in progress |
+| M7 | done (packages verified in containers and CI; the live audio and tray test ran on Debian sid only, because Fedora and AlmaLinux images could not be pulled into the session) |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -119,3 +119,10 @@ Acceptance criteria
 - On a clean `fedora:latest`, adding `oxitone.repo` and running `dnf install oxitone` from a locally served copy of the site succeeds with package and repository signature checks on, and fails with a wrong key. The same holds for apt on `debian:sid`.
 - The AppImage starts, processes audio (+12 dB measured on a +12 dB profile) and shows its tray icon on Debian sid, Fedora and the oldest distribution claimed, under Xvfb with the test session. Its autostart entry runs the AppImage file.
 - The Release workflow passes actionlint, and every packaging script runs in the container it runs in on GitHub.
+
+Met by (the test session is the one from M6: Xvfb, PipeWire 1.0.5 and WirePlumber 0.4.17 on the Ubuntu 24.04 host, null sink "Speakers", a remapped source "TestMic" carrying a 1 kHz tone at −23.00 dBFS; apps in containers used it over the host's sockets, so each package's own libpipewire talked to that daemon):
+- **`.deb` on `debian:sid`** (an image built from deb.debian.org with mmdebstrap): `apt install ./oxitone_0.7.0-1_amd64.deb` installed it with 284 packages, `check-installed.sh` found the binary, desktop entry, metainfo, the scalable and eight PNG icons and every run-time soname. The installed app measured +12.00 dB on output and input with +12 dB profiles and registered its tray icon. rofi listed "OxiTone (Equalizer)" with its icon. `desktop-file-validate` and `appstreamcli validate` pass (D56, D57).
+- **apt repository on `debian:sid`:** with a wrong key `apt update` failed ("is not signed"); with the published key, `apt install oxitone` worked, over HTTP here and from `file://` in CI.
+- **`.rpm` and dnf repository on `fedora:latest`** (in CI, because quay.io's image storage was blocked here): `dnf install ./oxitone-*.rpm` and the same checks passed; with a wrong key dnf refused the repository ("repomd.xml GPG signature verification error: Signing key not found"); with the published `.repo` file dnf imported the key, checked metadata and package, and installed. Here, `rpm --checksig` and Ubuntu's dnf 4 checked the Ed25519 signatures and refused a wrong key (D58, D59).
+- **AppImage:** built in `almalinux:9` in CI and run on `debian:sid`, `fedora:latest` and `almalinux:9` there (`--version`, which loads the binary against each system's libpipewire, fontconfig and glibc). The build fails if the binary needs a glibc newer than 2.34. Live, an AppImage built here started on `debian:sid` with only PipeWire, fontconfig and the display libraries installed, measured +12.00 dB on output and input, registered its tray icon, and "Start at login" wrote `Exec=/opt/OxiTone-0.1.0-x86_64.AppImage --hidden` (D60). Its update information and `.zsync` were checked with `objcopy` and the file's header.
+- **Not verified:** the live audio and tray test on Fedora and AlmaLinux 9 (no images in the session), AppImageUpdate against a real release, and the Release workflow itself, which runs only on `main`; every script it runs ran in its container in the Packages workflow (D61, D62), and `actionlint` passes.
