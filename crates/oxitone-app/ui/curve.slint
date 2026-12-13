@@ -1,0 +1,110 @@
+// Response curve view shared by plugin views. The curve itself is rendered
+// in Rust into `Curves.image` at the view's physical size; the labels and
+// any interactive overlay are laid out here with the same axis mapping.
+
+export global Curves {
+    in property <image> image;
+    // Axis limits; the Rust renderer uses the same values.
+    in property <float> min-freq: 10;
+    in property <float> max-freq: 22000;
+    in property <float> db-range: 24;
+    // Physical size of the curve area, reported whenever it changes.
+    callback resized(float /* width */, float /* height */);
+
+    public pure function x-for(freq: float, width: length) -> length {
+        width * Math.log(freq / min-freq, 10) / Math.log(max-freq / min-freq, 10)
+    }
+
+    public pure function freq-for(x: length, width: length) -> float {
+        min-freq * Math.pow(max-freq / min-freq, Math.clamp(x / width, 0, 1))
+    }
+
+    public pure function y-for(db: float, height: length) -> length {
+        height * (0.5 - db / (2 * db-range))
+    }
+
+    public pure function db-for(y: length, height: length) -> float {
+        (0.5 - y / height) * 2 * db-range
+    }
+}
+
+struct AxisLabel {
+    value: float,
+    text: string,
+}
+
+export component CurveView inherits Rectangle {
+    background: #16181d;
+    border-radius: 6px;
+    clip: true;
+
+    init => {
+        Curves.resized(self.width / 1phx, self.height / 1phx);
+    }
+    changed width => {
+        Curves.resized(self.width / 1phx, self.height / 1phx);
+    }
+    changed height => {
+        Curves.resized(self.width / 1phx, self.height / 1phx);
+    }
+
+    // The grid never changes with parameters, so it is drawn by Slint
+    // rather than into every curve image.
+    for freq in [20, 30, 40, 50, 60, 70, 80, 90, 100, 200, 300, 400, 500, 600, 700, 800, 900,
+        1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000, 20000]: Rectangle {
+        x: Curves.x-for(freq, root.width);
+        width: 1px;
+        height: root.height;
+        background: #ffffff12;
+    }
+
+    for db in [-18, -12, -6, 0, 6, 12, 18]: Rectangle {
+        y: Curves.y-for(db, root.height);
+        width: root.width;
+        height: 1px;
+        background: db == 0 ? #ffffff2e : #ffffff12;
+    }
+
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: Curves.image;
+        image-fit: fill;
+    }
+
+    for label in [
+        { value: 20, text: "20" },
+        { value: 50, text: "50" },
+        { value: 100, text: "100" },
+        { value: 200, text: "200" },
+        { value: 500, text: "500" },
+        { value: 1000, text: "1k" },
+        { value: 2000, text: "2k" },
+        { value: 5000, text: "5k" },
+        { value: 10000, text: "10k" },
+    ]: Text {
+        x: Curves.x-for(label.value, root.width) + 3px;
+        y: root.height - self.height - 2px;
+        text: label.text;
+        font-size: 10px;
+        color: #7d8590;
+    }
+
+    for label in [
+        { value: 18, text: "+18" },
+        { value: 12, text: "+12" },
+        { value: 6, text: "+6" },
+        { value: 0, text: "0 dB" },
+        { value: -6, text: "−6" },
+        { value: -12, text: "−12" },
+        { value: -18, text: "−18" },
+    ]: Text {
+        x: 4px;
+        y: Curves.y-for(label.value, root.height) - self.height - 1px;
+        text: label.text;
+        font-size: 10px;
+        color: #7d8590;
+    }
+
+    @children
+}

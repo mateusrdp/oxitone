@@ -25,6 +25,10 @@ use crate::pipeline::{Defaults, OutputPipeline, parse_default_name};
 pub enum Command {
     /// Apply a profile to the output pipeline.
     SetProfile(Box<Profile>),
+    /// Play to this device (node name), or follow the system default.
+    SetDevice(Option<String>),
+    /// Turn the output pipeline on or off.
+    SetEnabled(bool),
     /// Remove every OxiTone object, restore the default device and stop.
     Shutdown,
 }
@@ -33,12 +37,35 @@ pub enum Command {
 /// given to [`spawn`] (on the PipeWire thread; forward, don't block).
 #[derive(Debug, Clone)]
 pub enum Event {
+    /// The device the output pipeline plays to, and its channel layout.
     OutputDevice {
         name: String,
         description: String,
         layout: ChannelLayout,
     },
+    /// The devices that can be selected as output, sorted by description.
+    /// OxiTone's own nodes are never included.
+    Devices(Vec<Device>),
+    /// The graph's sample rate, once known and whenever it changes.
+    SampleRate(u32),
     Stopped,
+}
+
+/// An output device that can be selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    /// PipeWire node name, stable across restarts.
+    pub name: String,
+    pub description: String,
+}
+
+/// Initial configuration of the output pipeline.
+#[derive(Debug, Clone)]
+pub struct OutputConfig {
+    pub profile: Profile,
+    /// Device to play to; `None` follows the system default.
+    pub device: Option<String>,
+    pub enabled: bool,
 }
 
 /// Handle to the running PipeWire thread.
@@ -51,9 +78,23 @@ impl EngineHandle {
     /// Applies a profile to the output pipeline. Changed plugins crossfade
     /// to their new settings.
     pub fn set_profile(&self, profile: Profile) -> Result<(), Error> {
-        self.commands
-            .send(Command::SetProfile(Box::new(profile)))
-            .map_err(|_| Error::Stopped)
+        self.send(Command::SetProfile(Box::new(profile)))
+    }
+
+    /// Plays to `device` (a node name from [`Event::Devices`]), or follows
+    /// the system default with `None`.
+    pub fn set_device(&self, device: Option<String>) -> Result<(), Error> {
+        self.send(Command::SetDevice(device))
+    }
+
+    /// Turns the output pipeline on or off. While off, OxiTone's nodes are
+    /// removed and audio plays directly to the device.
+    pub fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
+        self.send(Command::SetEnabled(enabled))
+    }
+
+    fn send(&self, command: Command) -> Result<(), Error> {
+        self.commands.send(command).map_err(|_| Error::Stopped)
     }
 
     /// Tears the graph down cleanly and waits for the thread to finish.
@@ -64,18 +105,17 @@ impl EngineHandle {
     }
 }
 
-/// Starts the PipeWire thread, running the registry's plugins with
-/// `profile` on the output pipeline.
+/// Starts the PipeWire thread, running the registry's plugins on the
+/// output pipeline as configured by `output`.
 pub fn spawn(
     registry: Arc<Registry>,
-    profile: Profile,
+    output: OutputConfig,
     events: impl Fn(Event) + Send + 'static,
 ) -> EngineHandle {
     let (commands, receiver) = channel::channel();
-    let controller = ChainController::new(registry, profile);
     let thread = std::thread::Builder::new()
         .name("oxitone-pw".into())
-        .spawn(move || run(receiver, controller, Rc::new(events)))
+        .spawn(move || run(receiver, registry, output, Rc::new(events)))
         .expect("spawning the PipeWire thread");
     EngineHandle { commands, thread }
 }
@@ -141,9 +181,11 @@ enum Shutdown {
 
 fn run(
     receiver: channel::Receiver<Command>,
-    controller: ChainController,
+    registry: Arc<Registry>,
+    output: OutputConfig,
     events: Rc<dyn Fn(Event)>,
 ) -> Result<(), Error> {
+    let controller = ChainController::new(registry, output.profile);
     pipewire::init();
     let mainloop = MainLoopRc::new(None)?;
     let context = ContextRc::new(&mainloop, None)?;
@@ -163,6 +205,8 @@ fn run(
             scheduler.clone(),
             events.clone(),
             controller,
+            output.device,
+            output.enabled,
         )),
         scheduler: scheduler.clone(),
         ready: Cell::new(false),
@@ -250,6 +294,18 @@ fn run(
             Command::SetProfile(profile) => {
                 if engine.shutdown.get().is_none() {
                     engine.pipeline.borrow_mut().set_profile(*profile);
+                }
+            }
+            Command::SetDevice(device) => {
+                if engine.shutdown.get().is_none() {
+                    engine.pipeline.borrow_mut().set_device(device);
+                    engine.scheduler.request();
+                }
+            }
+            Command::SetEnabled(enabled) => {
+                if engine.shutdown.get().is_none() {
+                    engine.pipeline.borrow_mut().set_enabled(enabled);
+                    engine.scheduler.request();
                 }
             }
             Command::Shutdown => {

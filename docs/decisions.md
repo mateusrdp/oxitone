@@ -68,7 +68,7 @@ Each entry records the decision, the alternatives considered and the reason.
 ## D14: OxiTone's sink becomes the configured default; the target follows real-device defaults
 - **Decision:** set `default.configured.audio.sink` to `oxitone_output`. When `default.audio.sink` names a real device (because the user picked one in system settings), make it the target and take the default back. On quit, hand the configured default to the target device.
 - **Alternatives:** move each stream with `target.object` metadata; never touch the default.
-- **Reason:** apps reach the virtual sink without per-stream bookkeeping, and "follow system default" keeps working because the user's selection is reinterpreted as the output device. Device choice inside the app (M4) will set the target explicitly instead.
+- **Reason:** apps reach the virtual sink without per-stream bookkeeping, and "follow system default" keeps working because the user's selection is reinterpreted as the output device. A device chosen inside the app sets the target explicitly instead (D36).
 
 ## D15: destroy owned objects only by dropping their proxy
 - **Decision:** every object OxiTone creates (virtual sink, links) is destroyed only by dropping its proxy. The filter is destroyed only by `pw_filter_destroy`. Nodes are retired step by step, each step confirmed by the registry: unlink, filter, sink.
@@ -108,7 +108,7 @@ Each entry records the decision, the alternatives considered and the reason.
   3. rebuilds a signed apt repository from every final release (`packaging/build-apt-repo.sh`) and deploys it to GitHub Pages.
 - **Alternatives:** committing version bumps to `main`, which needs write access to a branch nobody may push to; a `gh-pages` branch holding the pool, which is extra state; an unsigned repository with `[trusted=yes]`.
 - **Reason:** `main` stays untouched by automation. The releases are the only state, so the site can always be rebuilt from them. apt verifies the repository's signature through `Signed-By`, which was tested locally, including rejection with the wrong key. Pre-releases go to the releases page but not to the apt repository. The version is stamped into `Cargo.toml` only inside the build, so `Cargo.toml` on the branches keeps a placeholder version.
-- **Open:** the package does not yet include the desktop entry and icon. A launcher entry for a program without a window would start an invisible process, so they are added together with the UI (M4/M5). Packages are amd64 only.
+- **Open:** packages are amd64 only. *(The desktop entry and icon are packaged since M4, now that the program has a window.)*
 
 ## D22: plugin model, an object-safe trait plus a typed biquad shortcut
 - **Decision:** `Plugin` is object-safe: id, display name and settings version (`PluginInfo`); default settings; decoding with migration; and `instantiate(rate, layout, initial)`, which returns a `Processor` and a `PluginControl`. Native EQs implement the typed `BiquadPlugin` instead (a settings type, a per-rate designer and coefficient computation) and are registered through the `Biquad<P>` adapter. Settings are held typed in memory behind `dyn PluginSettings`, with a blanket implementation for every serde type. The `Registry` order is the chain order. The built-in plugins live in `oxitone-core::plugins`.
@@ -165,7 +165,7 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Alternatives:** computing coefficients on the UI thread and sending bank states to the engine.
 - **Reason:** only the PipeWire thread knows the current rate and layout, and it needs the profile anyway to rebuild chains. Applying a profile costs 50–70 µs per distinct group (`docs/performance.md`), which is negligible on that thread. The audio thread still receives everything lock-free (D11).
 
-## D31: SIGUSR1 reloads the active profile until the UI exists
+## D31: SIGUSR1 reloads the active profile until the UI exists *(superseded by D34)*
 - **Decision:** the headless binary re-reads `state.json` and the active output profile on SIGUSR1. SIGHUP still quits.
 - **Alternatives:** repurpose SIGHUP (the daemon convention); a command-line client.
 - **Reason:** it makes profile switching on a running pipeline usable and testable before M4, with no extra code paths. SIGHUP is what a closing terminal sends, so it must keep removing OxiTone's nodes. The UI will replace this.
@@ -173,3 +173,63 @@ Each entry records the decision, the alternatives considered and the reason.
 ## D32: configuration directory resolved by the app
 - **Decision:** `oxitone-app` resolves `$XDG_CONFIG_HOME/oxitone` (default `~/.config/oxitone`) with the `directories` crate. `oxitone-core` takes the root as a path.
 - **Reason:** core stays free of environment lookups and fully testable with temporary directories.
+
+## D33: Slint 1.19 with its default features and the Fluent style
+- **Decision:** use Slint 1.19 with its default features (winit with the FemtoVG OpenGL renderer and the software renderer as fallback, accessibility, system tray) and the Fluent style, which follows the desktop's light or dark scheme. Only `oxitone-app` requires Rust 1.95, which Slint needs; the library crates keep the workspace minimum of 1.85.
+- **Alternatives:** trimming features to winit and FemtoVG only; the Qt backend; raising the workspace minimum.
+- **Reason:** the defaults add no build dependencies beyond fontconfig (X11, Wayland, xkbcommon and OpenGL are loaded at runtime, as `ldd` confirms), and M5 needs the system tray. Raising the workspace minimum would switch on lints for let-chains across code the UI does not touch.
+
+## D34: threads and event delivery in the app
+- **Decision:** Slint owns the main thread. The PipeWire engine keeps its thread and delivers events with `slint::invoke_from_event_loop`. The UI state (`App`) lives in a thread-local slot on the Slint thread, which those closures (they must be `Send`) use to reach it; UI callbacks hold weak references to it. A dedicated thread waits for SIGINT, SIGTERM or SIGHUP with `sigwait` (D18) and quits the event loop the same way. After the loop ends, the window geometry is saved, the saver writes everything pending, and the engine shuts down. SIGUSR1 is gone: the UI switches profiles (supersedes D31).
+- **Alternatives:** an `mpsc` channel drained by the UI on a timer (polling); `Rc` state captured in closures (not `Send`); keeping the signal wait on the main thread (Slint needs it).
+- **Reason:** no polling and no timers. The UI wakes only for events. Weak references in callbacks let the app drop, and with it the saver, as soon as the loop ends.
+
+## D35: the UI owns the edited profile
+- **Decision:** the UI holds the active profile and the application state. Every edit updates the profile, then sends the whole profile with `EngineHandle::set_profile` and schedules saving it with `Saver::save_profile`. `ChainController` applies only the plugins whose effective settings changed (D30). Loading a profile, and creating, renaming, duplicating and deleting one, run through `Saver::with_store`, so pending writes of that profile reach the disk first.
+- **Alternatives:** sending per-parameter commands to the engine; loading profiles directly on the UI thread.
+- **Reason:** one code path for every kind of edit (sliders, curve, import, profile switch). A profile clone costs a few microseconds, far less than computing coefficients. Loading directly could read a profile while its latest edits still wait in the saver.
+
+## D36: device selection
+- **Decision:** the device selector offers "Follow system default" and every real sink (OxiTone's own nodes are never listed). Choosing a device pins the target (`Command::SetDevice`), stored as its node name in `state.json`. While a pinned device is missing, the pipeline follows the default as in D14 and the selector shows the device as "(not connected)"; it returns to the device when it reappears.
+- **Alternatives:** dropping the pin when the device disappears; moving streams with `target.object`.
+- **Reason:** unplugging a USB DAC should not lose the user's choice, and audio keeps playing on another device meanwhile.
+
+## D37: turning a pipeline off removes OxiTone from the path
+- **Decision:** the pipeline switch (`Command::SetEnabled`) hands the configured default back to the target device, then removes the filter and the virtual sink in the confirmed steps used for layout changes (D15). Turning it on recreates them. The default is taken back only once every link of the path to the device exists in the registry, so WirePlumber moves streams to a sink that already reaches the device.
+- **Alternatives:** bypassing every plugin while keeping the nodes.
+- **Reason:** "off" then means audio plays straight to the device, with no OxiTone node in between. Verified live: a stream playing throughout measured +12 dB (a +12 dB band) → 0 dB (off) → +12 dB (on).
+- **Learning:** a recording stream with `stream.capture.sink=true` targeted at the device is moved by WirePlumber along with the default, so it ends up on OxiTone's monitor and measures the unprocessed signal. Measurements need `node.dont-reconnect=true`.
+
+## D38: plugin views
+- **Decision:** each plugin's UI is a Slint view (`ui/plugins/<id>.slint`) with its own global, plus a Rust binding implementing `PluginUi` (`bind`, `show`, `edited`). Bindings edit settings only through an `Editor`, which applies the change to the selected channel group, the running chain, the saved profile and the curve. The host's plugin list, persistence and curves come from the registry. A new plugin's UI needs its view, its binding, and one line each in `ui/plugins/views.slint`, `ui/plugins/globals.slint` and `src/ui/plugins/mod.rs`; the host never changes. A plugin without a view shows a placeholder.
+- **Alternatives:** loading views at runtime with `slint-interpreter`; generating the dispatch in `build.rs`.
+- **Reason:** compiled views keep Slint's type checking and performance. The three registration lines are explicit and sit with the plugin views, not in the host.
+
+## D39: curves drawn with tiny-skia into a pixel buffer
+- **Decision:** curves are evaluated analytically at one frequency per pixel column (10 Hz to 22 kHz, log axis, ±24 dB) through an optional `Plugin::response`, which returns a `ResponseModel` built once per sample rate. They are drawn with tiny-skia into a `SharedPixelBuffer`. Only the edited plugin is re-evaluated; the combined curve is the sum of the plugins that are not bypassed. The grid and labels are static Slint items.
+- **Alternatives:** a Slint `Path` built from the same points.
+- **Reason:** measured through Slint's software renderer at 1920 × 400 px (`curve_redraw`), from an edit to finished pixels: tiny-skia 1.50 ms against 2.41 ms for `Path`. Building the path string alone cost 0.22 ms, and rasterising it 2.16 ms. The first tiny-skia version took 3.9 ms to draw. These changes brought it to 0.71 ms:
+  - The grid moved to Slint (0.8 ms for semi-transparent rectangles in tiny-skia).
+  - The two buffers are reused, and only the rows the previous frame touched are cleared (a fresh zeroed buffer cost 0.75 ms).
+  - Polylines are simplified to within 0.25 px.
+  - The combined curve is a 1 px hairline (a 1.25 px stroke cost 4× as much).
+  - The fill under the curve is not anti-aliased.
+
+## D40: two-way bindings for values pushed from Rust
+- **Decision:** controls that show values pushed from Rust (sliders, table cells, check boxes, combo boxes) are bound two-way to the plugin's global or to model rows. Band rows are updated in place when the band count is unchanged.
+- **Alternatives:** one-way bindings and replacing models on every push.
+- **Reason:** in Slint, a user interaction assigns the property and removes a one-way binding, so later pushes (a profile switch) would not show. Replacing the band model while a curve handle is dragged would recreate the handle under the pointer.
+
+## D41: editable curve interactions
+- **Decision:** band handles sit at the band's frequency and its gain plus the preamp (gainless types at the preamp), so they ride on the curve. One touch area over the curve handles every gesture: press to select the nearest handle within 12 px, drag for frequency and gain (gain is ignored for gainless types), scroll for Q (×1.1 per step), double-click on empty space to add a bell, and right-click to select the band under the pointer and open the context menu (type, enabled, solo, delete). A focus scope nudges the selected band: arrows for frequency (1/12 octave, Shift 1/48) and gain (0.5 dB, Shift 0.1 dB), Page Up/Down for Q, Delete to remove it. The hit test is a pure callback implemented in Rust, because Slint functions cannot loop. Values are rounded to 4 significant digits for frequency, 0.1 dB and 3 significant digits for Q.
+- **Reason:** the `ContextMenuArea` sits below the touch area and is opened by it with `show()`: when the menu area received the right-click itself, the band was not selected first and the menu acted on the previous selection.
+
+## D42: file dialogs awaited on the UI event loop
+- **Decision:** import and export use `rfd::AsyncFileDialog` awaited inside `slint::spawn_local`. rfd asks the XDG desktop portal and falls back to zenity, on a thread of its own. Import shows the importer's warnings above the band table.
+- **Alternatives:** the blocking dialog on a thread of our own, with the result sent back through `invoke_from_event_loop`.
+- **Reason:** awaiting the future on the event loop keeps the UI responsive, and the result is applied on the UI thread without making the editor `Send`. Verified under Xvfb with the zenity fallback: an AutoEQ file imported with warnings for its `Channel:` and `GraphicEQ:` lines, and the export matched the edited bands.
+
+## D43: window geometry and the frame counter
+- **Decision:** the window size and maximized state are saved to `state.json` when the event loop ends; a maximized window keeps the size it returns to. With `RUST_LOG=oxitone::render=debug` every rendered frame is logged through Slint's rendering notifier, which the FemtoVG renderer supports. The software renderer has no notifier.
+- **Reason:** saving on resize would need resize events or a timer; saving at exit is enough. The frame log shows the M4 acceptance criterion directly. Under Xvfb it showed 7 frames at start-up and none while idle, and none while the window was unmapped, even as device events arrived.
+

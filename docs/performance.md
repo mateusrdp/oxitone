@@ -51,3 +51,46 @@ The first version of the graphic EQ solve took 400 µs. Two changes brought it d
 ## Allocation
 
 `tests/no_alloc.rs` runs `process`, a transition, a full crossfade and retirement under a counting global allocator and asserts zero allocations.
+
+## UI
+
+### Curve redraw
+
+`cargo test --release -p oxitone-app curve_redraw -- --ignored --nocapture`. The view is 1920 × 400 px at scale 1. The graphic EQ has 32 jagged bands in ±12 dB, and the parametric EQ 10 bells plus a preamp. Each figure is the mean of 300 redraws.
+
+| Step | Time |
+|---|---:|
+| Evaluate the parametric curve (10 bands, 1920 points) | 30 µs |
+| Evaluate the graphic curve (solve + 32 bands) | 128 µs |
+| Draw with tiny-skia (curve, fill, combined curve) | 707 µs |
+| **Redraw after a parametric edit** | **0.74 ms** |
+| **Redraw after a graphic edit** | **0.84 ms** |
+
+Against a Slint `Path` with the same simplified points, through Slint's software renderer:
+
+| Variant | Build | Software-renderer frame | Total from the edit |
+|---|---:|---:|---:|
+| **tiny-skia image** (chosen) | 707 µs draw | 759 µs | **1.50 ms** |
+| Slint `Path` | 215 µs path string | 2163 µs | 2.41 ms |
+
+The first tiny-skia version took 3.9 ms to draw. The time went down in these steps:
+
+| Change | Saved |
+|---|---:|
+| Grid drawn by Slint instead of semi-transparent rectangles in tiny-skia | 0.8 ms |
+| Two reused buffers, clearing only the rows drawn last time, instead of a fresh zeroed buffer | 0.75 ms |
+| Combined curve as a 1 px hairline instead of 1.25 px (680 → 156 µs) | 0.5 ms |
+| Fill without anti-aliasing (340 → 215 µs) | 0.1 ms |
+
+Simplifying the polylines to within 0.25 px (Ramer–Douglas–Peucker, about 65 µs for both curves) shrinks them from 1920 points to 50–250. Evaluating a curve costs one logarithm per point: the squared magnitudes are multiplied stage by stage first (`response::cascade_db_into`).
+
+### Idle and hidden
+
+With `RUST_LOG=oxitone::render=debug` every rendered frame is logged (FemtoVG renderer, Mesa llvmpipe under Xvfb):
+
+- Start-up: 7 frames.
+- 5 s idle: 0 frames.
+- Window unmapped while device events arrived (a sink added, the default changed): 0 frames.
+
+Frames appear only for changes to what is shown and for pointer interaction.
+

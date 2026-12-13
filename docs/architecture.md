@@ -4,7 +4,9 @@ OxiTone is one process that owns both its PipeWire graph objects and its UI. It 
 
 | Thread | Runs | Talks to others through |
 |---|---|---|
-| Main (Slint, from M4) | UI, tray, profiles, coefficient computation | `pipewire::channel` (commands), `slint::invoke_from_event_loop` (events) |
+| Main (Slint) | UI, the edited profile, curve evaluation and drawing | `EngineHandle` (commands), `slint::invoke_from_event_loop` (events) |
+| `oxitone-saver` | debounced profile and state writes, file operations | an `mpsc` channel |
+| `oxitone-signals` | waits for SIGINT, SIGTERM and SIGHUP | `slint::invoke_from_event_loop` |
 | `oxitone-pw` | PipeWire main loop: registry, metadata, nodes, links | the command channel, an event callback |
 | PipeWire data loop | the filter's real-time `process` callback | lock-free hand-over rings only |
 
@@ -26,7 +28,7 @@ oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp
   - profiles, the store and the debounced `Saver`;
   - Equalizer APO import and export.
 - **`oxitone-pw`** holds the PipeWire integration: the engine thread, the safe `DspFilter` wrapper over `pw_filter`, the registry model (`Graph`) and the output pipeline's reconciliation.
-- **`oxitone-app`** is the binary. Until M4 it runs headless: it loads the active output profile, handles signals with `sigwait`, and reloads the profile on SIGUSR1. The Slint UI, tray and single-instance handling arrive in M4 and M5.
+- **`oxitone-app`** is the binary: the Slint UI (`src/ui`, `ui/*.slint`), the curve renderer, and start-up and shutdown. The tray and single-instance handling arrive in M5.
 
 ## Real-time data flow
 
@@ -73,7 +75,8 @@ BiquadPlugin (typed) ──Biquad<P>──► Plugin
 
 - **Control side.** `Plugin` describes a plugin and is stateless. `instantiate` creates, for one prepared chain, the real-time `Processor` and a `PluginControl` whose `apply` turns settings into processor state and hands it over. Native EQs implement `BiquadPlugin`, which needs only a settings type, a designer built once per sample rate, and a function from settings to biquad stages.
 - **Real-time side.** A `Processor` has `prepare(sample_rate, max_frames, layout)` and `process(&mut [&mut [f32]])`. Biquad plugins use `BankProcessor`. An LV2 or C-library plugin wraps its instance behind the same trait and implements `Plugin` directly, so the chain and host stay unchanged.
-- **Adding a plugin:** implement it in `oxitone-core/src/plugins/`, then add one line to `register_builtin`. The plugin's UI component arrives with M4.
+- **Adding a plugin:** implement it in `oxitone-core/src/plugins/`, then add one line to `register_builtin`. Its UI is a view in `oxitone-app/ui/plugins/` plus a `PluginUi` binding in `oxitone-app/src/ui/plugins/`, registered with one line each in `views.slint`, `globals.slint` and `plugins/mod.rs` (see the UI section).
+- **Curves.** `Plugin::response(rate)` optionally returns a `ResponseModel` that turns settings into biquad stages for drawing. `Biquad<P>` provides it for every biquad plugin.
 - **Bypass** hands a bank an empty state. The bank crossfades to it and then skips processing.
 
 ## Channel groups and profiles
@@ -84,6 +87,27 @@ BiquadPlugin (typed) ──Biquad<P>──► Plugin
 - **Saving.** `Saver` runs a writer thread. Snapshots are coalesced per file and written atomically (temporary file, fsync, rename, directory fsync) after a quiet period, capped at a maximum delay. While nothing is pending the thread blocks with no deadline. Renames and deletes run on the same thread after pending writes.
 - **Built-ins.** Flat, Music, Movie, Game and Voice are written once, when a pipeline's profile directory is first created; from then on they are ordinary profiles.
 - **Equalizer APO.** `apo::import` and `apo::export` convert between `ParametricEQ.txt` and parametric EQ settings. Skipped lines come back as warnings.
+
+## UI
+
+```
+Slint callbacks ──► App (main thread)
+                     ├─ Model: AppState, active profile, layout, groups, selected group
+                     ├─ PluginUi bindings ──Editor──► App::edit_plugin
+                     │                                  ├─ Profile::set_group_settings
+                     │                                  ├─ EngineHandle::set_profile ──► PipeWire thread
+                     │                                  ├─ Saver::save_profile (debounced)
+                     │                                  └─ CurveSet::update(plugin) → render → Curves.image
+                     └─ engine events ◄── invoke_from_event_loop ◄── PipeWire thread
+                         OutputDevice (target + layout), Devices, SampleRate, Stopped
+```
+
+- **Host and plugins.** The host (`ui/main.slint`, `src/ui/mod.rs`) shows the pipeline switch, the device and profile selectors, the plugin list from the registry with bypass switches, and the channel-group selector. Plugin views (`ui/plugins/`) talk to their Rust bindings through their own globals and edit settings only through an `Editor`. The selected plugin's view is chosen by plugin id in `views.slint`.
+- **Channel groups** come from the current device's layout: switching the grouping calls `Profile::set_grouping`, and the group selector chooses which group's settings the views edit. Until the engine reports a layout, edits go to the linked group.
+- **Profiles.** Switching loads the profile through `Saver::with_store`, after pending writes. Create, rename, duplicate and delete run there too and re-read the list. The active profile, the device choice, the pipeline switch and the window size are kept in `state.json`.
+- **Curves.** `CurveSet` keeps one dB array per plugin, evaluated at one frequency per pixel column, and re-evaluates only the edited plugin. `CurveRenderer` draws the selected plugin's curve, filled to 0 dB, over the combined curve of the plugins that are not bypassed, with tiny-skia into one of two reused `SharedPixelBuffer`s. Slint draws the grid, labels and band handles on top, using the same axis mapping (`Curves` global, `curves::x_for` and `y_for`).
+- **Rendering** happens only when a shown property changes. The view reports its physical size through `Curves.resized`, and the image is redrawn on edits, profile or group changes, rate changes and resizes. Nothing polls.
+- **Shutdown.** Closing the window, or a termination signal through the signal thread, ends the event loop. The window geometry is saved, the app drops (the saver writes what is pending), and the engine tears down the graph.
 
 ## PipeWire graph (output pipeline)
 
@@ -106,6 +130,8 @@ apps ──► oxitone_output (support.null-audio-sink, audio.position = device 
 - On quit, the configured default is handed back to the target device.
 
 OxiTone's own nodes (prefix `oxitone_`) are never targets, so feedback loops cannot form.
+
+**Device choice and on/off.** A device chosen in the app (`Command::SetDevice`) is the target while it exists; otherwise the rules above apply. The engine reports the selectable devices (`Event::Devices`) and the target with its layout once its ports are known (`Event::OutputDevice`). Turning the pipeline off (`Command::SetEnabled`) hands the configured default to the target and removes the filter and sink step by step; turning it on recreates them, and the default is taken back once the whole path to the device is linked.
 
 **Layout changes.** When the target's playback-port layout changes, OxiTone retires its nodes step by step, each step waiting for the registry to confirm the previous one: unlink, destroy the filter, destroy the sink. It then recreates them with the new layout. The virtual sink is recreated only when the positions actually differ. The new sink keeps the same node name and stays the default, so WirePlumber moves playing streams onto it; this was verified with a stream playing across a stereo → 7.1 switch.
 

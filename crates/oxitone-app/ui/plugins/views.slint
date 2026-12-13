@@ -1,0 +1,20 @@
+// Plugin views, selected by plugin id. Adding a plugin's UI means adding its
+// view module next to this file, one line here, its global in
+// `globals.slint`, and its binding in `src/ui/plugins/`; the host never
+// changes.
+
+import { View as GraphicEq } from "graphic_eq.slint";
+import { View as ParametricEq } from "parametric_eq.slint";
+import { Palette } from "std-widgets.slint";
+
+export component PluginView inherits Rectangle {
+    in property <string> plugin-id;
+    in property <bool> has-view;
+
+    if plugin-id == "graphic_eq": GraphicEq { }
+    if plugin-id == "parametric_eq": ParametricEq { }
+    if !has-view: Text {
+        text: "This plugin has no settings to show.";
+        color: Palette.foreground;
+    }
+}
