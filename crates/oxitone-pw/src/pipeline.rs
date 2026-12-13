@@ -518,7 +518,7 @@ impl Pipeline {
         let position = layout.to_property();
         // A virtual source's capture ports are the null sink's monitor
         // ports, so the source's own volume must apply to them.
-        let props = properties! {
+        let mut props = properties! {
             "factory.name" => "support.null-audio-sink",
             "node.name" => spec.node_name,
             "node.description" => spec.node_description,
@@ -528,6 +528,12 @@ impl Pipeline {
             "node.virtual" => "true",
             "object.linger" => "false",
         };
+        if spec.cancels_device_volume {
+            // WirePlumber 0.5 restores a stored (or default 1.0) volume on
+            // every new routeless Audio/* node, which can land after the
+            // volume carried over from the device.
+            props.insert("state.restore-props", "false");
+        }
         match self.core.create_object::<Node>("adapter", &props) {
             Ok(node) => {
                 log::info!("created {} with layout {position}", spec.node_name);
