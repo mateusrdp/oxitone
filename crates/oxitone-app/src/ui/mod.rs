@@ -6,6 +6,7 @@
 //! when a property it shows changes.
 
 mod curves;
+mod history;
 mod plugins;
 mod shell;
 
@@ -23,6 +24,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::autostart::Autostart;
 use curves::CurveSet;
+use history::{Control, EditKey, History};
 use plugins::{Editor, PluginUi};
 
 slint::include_modules!();
@@ -143,6 +145,7 @@ struct PipelineModel {
     selected_plugin: usize,
     /// The pipeline's sample rate, for its curves.
     rate: f64,
+    history: History,
 }
 
 impl PipelineModel {
@@ -161,6 +164,7 @@ impl PipelineModel {
             device_status: String::new(),
             selected_plugin: 0,
             rate: DEFAULT_RATE,
+            history: History::default(),
         };
         model.regroup();
         model
@@ -349,6 +353,8 @@ impl App {
         host.on_set_grouping(self.handler1(App::set_grouping));
         host.on_select_group(self.handler1(App::select_group));
         host.on_dismiss_message(self.handler0(|app| app.show_message("")));
+        host.on_undo(self.handler0(|app| app.step_history(History::undo)));
+        host.on_redo(self.handler0(|app| app.step_history(History::redo)));
 
         let curves = window.global::<Curves>();
         curves.set_min_freq(curves::MIN_FREQ as f32);
@@ -417,6 +423,7 @@ impl App {
         self.push_plugins(window);
         self.push_groups(window);
         self.push_settings(window);
+        self.push_history(window);
         self.refresh_plugin_state();
     }
 
@@ -425,6 +432,14 @@ impl App {
         let host = window.global::<Host>();
         host.set_enabled(model.state.pipeline(model.tab).enabled);
         host.set_device_status(model.current().device_status.as_str().into());
+    }
+
+    fn push_history(&self, window: &MainWindow) {
+        let model = self.model.borrow();
+        let history = &model.current().history;
+        let host = window.global::<Host>();
+        host.set_can_undo(history.can_undo());
+        host.set_can_redo(history.can_redo());
     }
 
     fn push_devices(&self, window: &MainWindow) {
@@ -647,15 +662,20 @@ impl App {
 
     /// Applies a pipeline's profile to its running chain and schedules
     /// saving it.
+    /// Applies pipeline `kind`'s changed profile to the engine and the
+    /// saver, and shows whether it can be undone.
     fn commit_profile(&self, kind: PipelineKind) {
-        let model = self.model.borrow();
-        let pipeline = model.pipeline(kind);
-        self.with_engine(|engine| engine.set_profile(kind, pipeline.profile.clone()));
-        self.saver.save_profile(
-            kind,
-            pipeline.profile_name.clone(),
-            pipeline.profile.clone(),
-        );
+        {
+            let model = self.model.borrow();
+            let pipeline = model.pipeline(kind);
+            self.with_engine(|engine| engine.set_profile(kind, pipeline.profile.clone()));
+            self.saver.save_profile(
+                kind,
+                pipeline.profile_name.clone(),
+                pipeline.profile.clone(),
+            );
+        }
+        self.with_tab(kind, |window| self.push_history(window));
     }
 
     fn save_state(&self) {
@@ -744,6 +764,7 @@ impl App {
             let pipeline = model.pipeline_mut(kind);
             pipeline.profile_name = name;
             pipeline.profile = profile;
+            pipeline.history.clear();
             pipeline.regroup();
         }
         let profile = self.model.borrow().pipeline(kind).profile.clone();
@@ -753,6 +774,7 @@ impl App {
         self.with_tab(kind, |window| {
             self.push_plugins(window);
             self.push_groups(window);
+            self.push_history(window);
             self.refresh_plugin_state();
         });
     }
@@ -900,14 +922,20 @@ impl App {
             return;
         };
         let kind = self.tab();
-        let result = self.model.borrow_mut().current_mut().profile.set_bypassed(
-            &self.registry,
-            plugin.info().id,
-            bypassed,
-        );
-        if let Err(e) = result {
-            log::error!("cannot bypass {}: {e}", plugin.info().id);
-            return;
+        {
+            let mut model = self.model.borrow_mut();
+            let current = model.current_mut();
+            let before = current.profile.clone();
+            let result = current
+                .profile
+                .set_bypassed(&self.registry, plugin.info().id, bypassed);
+            if let Err(e) = result {
+                log::error!("cannot bypass {}: {e}", plugin.info().id);
+                return;
+            }
+            if current.profile != before {
+                current.history.push(before, None);
+            }
         }
         self.commit_profile(kind);
         self.with_window(|window| self.push_plugins(window));
@@ -926,6 +954,7 @@ impl App {
                 return;
             }
             let layout = current.layout.clone();
+            current.history.push(current.profile.clone(), None);
             current.profile.set_grouping(grouping, &layout);
             current.group = 0;
             current.regroup();
@@ -951,6 +980,32 @@ impl App {
         self.refresh_plugin_state();
     }
 
+    /// Undoes or redoes one step of the current tab's profile.
+    fn step_history(&self, step: fn(&mut History, &Profile) -> Option<Profile>) {
+        let kind = {
+            let mut model = self.model.borrow_mut();
+            let kind = model.tab;
+            let current = model.current_mut();
+            let Some(profile) = step(&mut current.history, &current.profile) else {
+                return;
+            };
+            current.profile = profile;
+            current.regroup();
+            kind
+        };
+        self.commit_profile(kind);
+        self.with_window(|window| {
+            self.push_plugins(window);
+            self.push_groups(window);
+        });
+        self.refresh_plugin_state();
+    }
+
+    /// Makes the next adjustment of the current tab start a new undo step.
+    fn checkpoint(&self) {
+        self.model.borrow_mut().current_mut().history.checkpoint();
+    }
+
     // ---- plugin edits ---------------------------------------------------
 
     /// The pipeline and group the window edits now.
@@ -974,10 +1029,13 @@ impl App {
     /// Applies an edit to plugin `index` in `target` (the shown group if
     /// `None`): updates the profile, the running chain and the saved file,
     /// and the curve and view if the window shows that group.
+    /// `control` names the control that a continuous adjustment (drag,
+    /// scroll, pinch) changes, so that it is undone as one step.
     fn edit_plugin(
         &self,
         index: usize,
         target: Option<&Target>,
+        control: Option<Control>,
         f: &mut dyn FnMut(&mut dyn PluginSettings),
     ) {
         let Some(plugin) = self.plugin(index) else {
@@ -997,7 +1055,15 @@ impl App {
             if edited == previous {
                 return;
             }
-            let result = model.pipeline_mut(target.kind).profile.set_group_settings(
+            let key = control.map(|control| EditKey {
+                plugin: index,
+                target: target.clone(),
+                control,
+            });
+            let pipeline = model.pipeline_mut(target.kind);
+            let before =
+                (!pipeline.history.extends(key.as_ref())).then(|| pipeline.profile.clone());
+            let result = pipeline.profile.set_group_settings(
                 &self.registry,
                 plugin.info().id,
                 &target.group,
@@ -1006,6 +1072,9 @@ impl App {
             if let Err(e) = result {
                 log::error!("cannot edit {}: {e}", plugin.info().id);
                 return;
+            }
+            if let Some(before) = before {
+                pipeline.history.push(before, key);
             }
             (target.kind, edited, target == current)
         };

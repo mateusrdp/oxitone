@@ -10,6 +10,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::{Editor, PluginUi};
 use crate::ui::curves::{MAX_FREQ, MIN_FREQ, x_for, y_for};
+use crate::ui::history::Control;
 use crate::ui::{BandRow, Hit, MainWindow, ParametricEqUi};
 
 const MAX_GAIN: f64 = 24.0;
@@ -101,11 +102,25 @@ impl ParametricEqView {
 
 /// Band edits from the view, applied to band `index` if it exists.
 fn edit_band(editor: &Editor, index: i32, f: impl FnOnce(&mut ParametricBand)) {
-    editor.edit::<ParametricSettings>(|s| {
-        if let Some(band) = usize::try_from(index).ok().and_then(|i| s.bands.get_mut(i)) {
-            f(band);
-        }
-    });
+    editor.edit::<ParametricSettings>(|s| apply_to_band(s, index, f));
+}
+
+/// Continuous band adjustments (drag, scroll, pinch, nudge keys and typed
+/// values, which the view separates with checkpoints).
+fn adjust_band(
+    editor: &Editor,
+    control: &'static str,
+    index: i32,
+    f: impl FnOnce(&mut ParametricBand),
+) {
+    editor
+        .adjust::<ParametricSettings>(Control::new(control, index), |s| apply_to_band(s, index, f));
+}
+
+fn apply_to_band(s: &mut ParametricSettings, index: i32, f: impl FnOnce(&mut ParametricBand)) {
+    if let Some(band) = usize::try_from(index).ok().and_then(|i| s.bands.get_mut(i)) {
+        f(band);
+    }
 }
 
 impl PluginUi for ParametricEqView {
@@ -144,7 +159,7 @@ impl PluginUi for ParametricEqView {
         ui.on_set_freq_gain({
             let editor = editor.clone();
             move |i, freq, gain| {
-                edit_band(&editor, i, |b| {
+                adjust_band(&editor, "position", i, |b| {
                     b.freq = clamp_freq(freq);
                     if b.kind.uses_gain() {
                         b.gain_db = clamp_gain(gain);
@@ -154,12 +169,12 @@ impl PluginUi for ParametricEqView {
         });
         ui.on_set_freq({
             let editor = editor.clone();
-            move |i, freq| edit_band(&editor, i, |b| b.freq = clamp_freq(freq))
+            move |i, freq| adjust_band(&editor, "freq", i, |b| b.freq = clamp_freq(freq))
         });
         ui.on_set_gain({
             let editor = editor.clone();
             move |i, gain| {
-                edit_band(&editor, i, |b| {
+                adjust_band(&editor, "gain", i, |b| {
                     if b.kind.uses_gain() {
                         b.gain_db = clamp_gain(gain);
                     }
@@ -168,7 +183,7 @@ impl PluginUi for ParametricEqView {
         });
         ui.on_set_q({
             let editor = editor.clone();
-            move |i, q| edit_band(&editor, i, |b| b.q = clamp_q(q))
+            move |i, q| adjust_band(&editor, "q", i, |b| b.q = clamp_q(q))
         });
         ui.on_set_kind({
             let editor = editor.clone();
@@ -221,7 +236,15 @@ impl PluginUi for ParametricEqView {
         });
         ui.on_set_preamp({
             let editor = editor.clone();
-            move |preamp| editor.edit::<ParametricSettings>(|s| s.preamp_db = clamp_gain(preamp))
+            move |preamp| {
+                editor.adjust::<ParametricSettings>(Control::new("preamp", 0), |s| {
+                    s.preamp_db = clamp_gain(preamp)
+                })
+            }
+        });
+        ui.on_checkpoint({
+            let editor = editor.clone();
+            move || editor.checkpoint()
         });
         ui.on_refresh({
             let editor = editor.clone();
