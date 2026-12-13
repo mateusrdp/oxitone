@@ -1,0 +1,138 @@
+import { Palette } from "std-widgets.slint";
+
+// Rotary control on a linear or logarithmic scale. Drag vertically or scroll
+// to change it, and pinch when `pinch-exponent` is set. The owner applies
+// `edited` and feeds the result back through `value`.
+export component Knob inherits Rectangle {
+    in property <float> value;
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    // Logarithmic suits values that span decades, such as Q.
+    in property <bool> logarithmic;
+    // Where the value arc starts, e.g. 0 dB for a gain.
+    in property <float> origin: root.minimum;
+    in property <bool> enabled: true;
+    // Vertical drag that covers the whole range.
+    in property <length> drag-range: 200px;
+    // Change per mouse-wheel notch: a factor on a logarithmic scale, an
+    // increment on a linear one.
+    in property <float> notch-step: 0.1;
+    // When non-zero, a pinch multiplies the value by the pinch scale raised
+    // to this power; negative values make pinching in raise the value.
+    in property <float> pinch-exponent: 0;
+    callback edited(float);
+
+    // Slint reports one wheel notch as 60 px. Trackpads send far smaller
+    // deltas, and the owner may round each result, so deltas accumulate
+    // into quarter-notch steps that always move the value.
+    property <length> notch: 60px;
+    property <int> steps-per-notch: 4;
+    property <length> scroll-carry;
+
+    property <float> position: root.position-of(root.value);
+    property <float> notch-travel: root.logarithmic ? Math.log(root.notch-step, root.maximum / root.minimum) : root.notch-step / (root.maximum - root.minimum);
+    property <angle> sweep: 270deg;
+    property <angle> angle: root.angle-at(root.position);
+    property <angle> origin-angle: root.angle-at(root.position-of(root.origin));
+
+    // 0..1 position of a value on the scale.
+    pure function position-of(value: float) -> float {
+        Math.clamp(root.logarithmic ? Math.log(value / root.minimum, root.maximum / root.minimum) : (value - root.minimum) / (root.maximum - root.minimum), 0, 1)
+    }
+
+    pure function value-at(position: float) -> float {
+        let p = Math.clamp(position, 0, 1);
+        root.logarithmic ? root.minimum * Math.pow(root.maximum / root.minimum, p) : root.minimum + p * (root.maximum - root.minimum)
+    }
+
+    pure function angle-at(position: float) -> angle {
+        -root.sweep / 2 + position * root.sweep
+    }
+
+    // A point at `radius` and `angle` in the 100 × 100 view box, as "x y".
+    pure function point(radius: float, angle: angle) -> string {
+        (50 + radius * Math.sin(angle)) + " " + (50 - radius * Math.cos(angle))
+    }
+
+    width: 30px;
+    height: 30px;
+    accessible-role: slider;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: Palette.border;
+        stroke-width: 3px;
+        fill: transparent;
+        commands: "M " + root.point(40, -root.sweep / 2) + " A 40 40 0 1 1 " + root.point(40, root.sweep / 2);
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: root.enabled ? Palette.accent-background : Palette.border;
+        stroke-width: 3px;
+        fill: transparent;
+        commands: "M " + root.point(40, root.origin-angle)
+            + " A 40 40 0 " + (Math.abs(root.angle - root.origin-angle) > 180deg ? "1" : "0") + (root.angle >= root.origin-angle ? " 1 " : " 0 ")
+            + root.point(40, root.angle);
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: root.enabled ? Palette.foreground : Palette.border;
+        stroke-width: 2px;
+        commands: "M " + root.point(10, root.angle) + " L " + root.point(30, root.angle);
+    }
+
+    ScaleRotateGestureHandler {
+        enabled: root.enabled && root.pinch-exponent != 0;
+        property <float> start-value;
+        started => {
+            self.start-value = root.value;
+        }
+        updated => {
+            root.edited(self.start-value * Math.pow(self.scale, root.pinch-exponent));
+        }
+
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: ns-resize;
+            property <float> start-position;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    self.start-position = root.position;
+                }
+            }
+            moved => {
+                if self.pressed {
+                    root.edited(root.value-at(self.start-position + (self.pressed-y - self.mouse-y) / root.drag-range));
+                }
+            }
+            scroll-event(event) => {
+                if event.delta-y == 0 {
+                    return reject;
+                }
+                // Positive delta-y is scrolling up.
+                root.scroll-carry += event.delta-y;
+                let quantum = root.notch / root.steps-per-notch;
+                let steps = root.scroll-carry > 0 ? Math.floor(root.scroll-carry / quantum) : Math.ceil(root.scroll-carry / quantum);
+                if steps != 0 {
+                    root.scroll-carry -= steps * quantum;
+                    root.edited(root.value-at(root.position + steps * root.notch-travel / root.steps-per-notch));
+                }
+                accept
+            }
+        }
+    }
+}
