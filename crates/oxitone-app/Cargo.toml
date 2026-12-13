@@ -41,9 +41,17 @@ copyright = "OxiTone contributors"
 license-file = ["../../LICENSE", "0"]
 section = "sound"
 priority = "optional"
-# $auto adds the shared libraries the binary links against (libpipewire);
-# running it also needs a PipeWire daemon with a session manager.
-depends = "$auto, pipewire, wireplumber"
+# $auto adds the libraries the binary links (libpipewire, fontconfig). The
+# windowing stack opens the rest at run time, so $auto cannot see them: X11
+# (Xlib, XCB, Xcursor, XInput, xkbcommon-x11, GLX), Wayland (client, cursor,
+# EGL) and xkbcommon, found with LD_DEBUG=files under X11 and Wayland (D56).
+depends = """$auto, pipewire, wireplumber, libx11-6, libx11-xcb1, libxcursor1, libxi6, \
+libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, \
+libegl1, libgl1"""
+# File dialogs go through the desktop portal; the tray needs a
+# StatusNotifierItem host, which GNOME has only with this extension.
+recommends = "xdg-desktop-portal"
+suggests = "gnome-shell-extension-appindicator"
 extended-description = """\
 OxiTone is a performance-focused equalizer for PipeWire: a 32-band graphic \
 EQ and an unlimited parametric EQ for any channel layout, with zero added \
@@ -52,5 +60,15 @@ assets = [
     ["target/release/oxitone", "usr/bin/", "755"],
     ["../../README.md", "usr/share/doc/oxitone/README.md", "644"],
     ["../../data/io.github.oxitone.OxiTone.desktop", "usr/share/applications/", "644"],
+    ["../../data/io.github.oxitone.OxiTone.metainfo.xml", "usr/share/metainfo/", "644"],
     ["../../data/io.github.oxitone.OxiTone.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["../../data/icons/hicolor/16x16/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
+    ["../../data/icons/hicolor/24x24/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/24x24/apps/", "644"],
+    ["../../data/icons/hicolor/32x32/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/32x32/apps/", "644"],
+    ["../../data/icons/hicolor/48x48/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/48x48/apps/", "644"],
+    ["../../data/icons/hicolor/64x64/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/64x64/apps/", "644"],
+    ["../../data/icons/hicolor/128x128/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
+    ["../../data/icons/hicolor/256x256/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["../../data/icons/hicolor/512x512/apps/io.github.oxitone.OxiTone.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
 ]
+
