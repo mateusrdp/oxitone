@@ -43,6 +43,8 @@ pub struct Context {
     pub engine: EngineHandle,
     /// Start with the window hidden.
     pub start_hidden: bool,
+    /// Whether a tray host is on the bus at start.
+    pub tray_host: bool,
 }
 
 thread_local! {
@@ -78,18 +80,29 @@ pub fn post_error(message: String) {
     let _ = slint::invoke_from_event_loop(move || with_app(|app| app.show_message(&message)));
 }
 
+/// Reports whether a tray host is on the bus. Callable from any thread.
+pub fn post_tray_host(available: bool) {
+    let _ = slint::invoke_from_event_loop(move || with_app(|app| app.set_tray_host(available)));
+}
+
 /// Shows the window and runs the event loop until it is quit (the window
 /// only hides). Returns the engine handle for shutdown, whatever the outcome;
 /// pending saves are written before this returns.
 pub fn run(
     window: MainWindow,
+    tray: Tray,
     context: Context,
 ) -> (EngineHandle, Result<(), slint::PlatformError>) {
-    let start_hidden = context.start_hidden;
-    let app = App::new(&window, context);
+    let (start_hidden, tray_host) = (context.start_hidden, context.tray_host);
+    let app = App::new(&window, tray, context);
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
     app.restore_geometry(&window);
     if !start_hidden {
+        app.show_window();
+    } else if !tray_host {
+        // Hidden with no tray, the window could only come back by
+        // launching OxiTone again.
+        log::warn!("no system tray: showing the window despite --hidden");
         app.show_window();
     }
     let result = slint::run_event_loop_until_quit();
@@ -119,6 +132,7 @@ struct Model {
     devices: Vec<Device>,
     device_status: String,
     selected_plugin: usize,
+    tray_host: bool,
 }
 
 impl Model {
@@ -165,10 +179,11 @@ pub struct App {
     /// a view.
     views: Vec<Option<Box<dyn PluginUi>>>,
     curves: RefCell<CurveSet>,
+    tray: Tray,
 }
 
 impl App {
-    fn new(window: &MainWindow, context: Context) -> Rc<App> {
+    fn new(window: &MainWindow, tray: Tray, context: Context) -> Rc<App> {
         let mut views: Vec<Option<Box<dyn PluginUi>>> =
             context.registry.iter().map(|_| None).collect();
         for view in plugins::all() {
@@ -195,6 +210,7 @@ impl App {
             devices: Vec::new(),
             device_status: String::new(),
             selected_plugin: 0,
+            tray_host: context.tray_host,
         };
         model.regroup();
         let app = Rc::new(App {
@@ -205,10 +221,12 @@ impl App {
             engine: RefCell::new(Some(context.engine)),
             model: RefCell::new(model),
             views,
+            tray,
         });
         app.bind(window);
         app.bind_shell(window);
         app.count_frames(window);
+        app.tray.set_host_available(app.model.borrow().tray_host);
         app.push_all(window);
         app
     }
@@ -314,6 +332,8 @@ impl App {
         let host = window.global::<Host>();
         host.set_enabled(model.state.pipeline(KIND).enabled);
         host.set_device_status(model.device_status.as_str().into());
+        drop(model);
+        self.push_tray_pipeline();
     }
 
     fn push_devices(&self, window: &MainWindow) {
@@ -349,6 +369,8 @@ impl App {
             model.profiles.iter().map(|p| p.as_str().into()).collect(),
         ));
         host.set_profile_index(index.map_or(-1, |i| i as i32));
+        drop(model);
+        self.push_tray_profiles();
     }
 
     fn push_plugins(&self, window: &MainWindow) {
@@ -522,10 +544,12 @@ impl App {
 
     // ---- host actions ---------------------------------------------------
 
+    /// Turns the pipeline on or off, from the window or the tray.
     fn set_enabled(&self, enabled: bool) {
         self.model.borrow_mut().state.pipeline_mut(KIND).enabled = enabled;
         self.with_engine(|engine| engine.set_enabled(enabled));
         self.save_state();
+        self.with_window(|window| self.push_pipeline(window));
     }
 
     fn select_device(&self, index: i32) {

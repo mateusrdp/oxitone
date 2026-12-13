@@ -1,17 +1,23 @@
-//! The session bus: single-instance handling.
+//! The session bus: single-instance handling and watching for a system tray.
 //!
 //! The first instance owns the well-known name [`APP_ID`] and serves
 //! `Activate` on [`OBJECT_PATH`]. A later launch finds the name taken, calls
-//! `Activate` on the owner and exits. zbus dispatches the call on its own
-//! thread, which reaches the UI through `slint::invoke_from_event_loop`, so
-//! nothing polls.
+//! `Activate` on the owner and exits. zbus dispatches the call, and the
+//! tray host's signals, on threads of its own; both reach the UI through
+//! `slint::invoke_from_event_loop`, so nothing polls.
+
+use std::thread;
 
 use zbus::blocking::Connection;
+use zbus::blocking::fdo::DBusProxy;
+use zbus::names::BusName;
 
 use crate::APP_ID;
 
 const OBJECT_PATH: &str = "/io/github/oxitone/OxiTone";
 const INTERFACE: &str = "io.github.oxitone.OxiTone";
+/// Owned by the tray host (the panel's StatusNotifierItem watcher).
+const TRAY_WATCHER: &str = "org.kde.StatusNotifierWatcher";
 
 /// The outcome of claiming the application's bus name.
 pub enum Instance {
@@ -23,7 +29,7 @@ pub enum Instance {
 
 /// The first instance's bus connection; dropping it releases the name.
 pub struct Session {
-    _connection: Connection,
+    connection: Connection,
 }
 
 struct Activation {
@@ -55,9 +61,7 @@ pub fn claim(on_activate: impl Fn() + Send + Sync + 'static) -> zbus::Result<Ins
         .replace_existing_names(false)
         .build();
     match built {
-        Ok(connection) => Ok(Instance::First(Session {
-            _connection: connection,
-        })),
+        Ok(connection) => Ok(Instance::First(Session { connection })),
         Err(zbus::Error::NameTaken) => Ok(Instance::Running(Connection::session()?)),
         Err(e) => Err(e),
     }
@@ -67,4 +71,28 @@ pub fn claim(on_activate: impl Fn() + Send + Sync + 'static) -> zbus::Result<Ins
 pub fn activate_running(connection: &Connection) -> zbus::Result<()> {
     connection.call_method(Some(APP_ID), OBJECT_PATH, Some(INTERFACE), "Activate", &())?;
     Ok(())
+}
+
+impl Session {
+    /// Reports whether a system tray host is on the bus: once now, through
+    /// the return value, and then on every change through `on_change`, which
+    /// runs on a thread of its own.
+    pub fn watch_tray_host(&self, on_change: impl Fn(bool) + Send + 'static) -> zbus::Result<bool> {
+        let proxy = DBusProxy::new(&self.connection)?;
+        // Subscribed before the query, so no change is missed in between.
+        let changes = proxy.receive_name_owner_changed_with_args(&[(0, TRAY_WATCHER)])?;
+        let present = proxy.name_has_owner(BusName::try_from(TRAY_WATCHER)?)?;
+        thread::Builder::new()
+            .name("oxitone-tray-host".into())
+            .spawn(move || {
+                for signal in changes {
+                    match signal.args() {
+                        Ok(args) => on_change(args.new_owner().is_some()),
+                        Err(e) => log::warn!("unexpected NameOwnerChanged signal: {e}"),
+                    }
+                }
+            })
+            .map_err(|e| zbus::Error::Failure(format!("cannot spawn the tray watcher: {e}")))?;
+        Ok(present)
+    }
 }

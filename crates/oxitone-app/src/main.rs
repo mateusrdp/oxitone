@@ -122,6 +122,19 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let tray = match ui::Tray::new() {
+        Ok(tray) => tray,
+        Err(e) => {
+            log::error!("cannot create the tray icon: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let tray_host = session.as_ref().is_some_and(|session| {
+        session
+            .watch_tray_host(ui::post_tray_host)
+            .inspect_err(|e| log::warn!("cannot watch for a system tray: {e}"))
+            .unwrap_or(false)
+    });
     // Matches the desktop entry, so docks and task switchers find its icon.
     if let Err(e) = slint::set_xdg_app_id(APP_ID) {
         log::warn!("cannot set the application id: {e}");
@@ -159,8 +172,9 @@ fn main() -> ExitCode {
         profile,
         engine,
         start_hidden: options.hidden,
+        tray_host,
     };
-    let (engine, ui_result) = ui::run(window, context);
+    let (engine, ui_result) = ui::run(window, tray, context);
     let engine_result = engine.shutdown();
     // Released last, so a launch during shutdown does not start a second
     // engine next to this one.

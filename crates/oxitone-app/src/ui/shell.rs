@@ -1,6 +1,6 @@
 //! The window's life around the editor: showing and hiding it, its
-//! geometry. Closing hides the window; the app keeps processing until it is
-//! quit by a signal.
+//! geometry and the tray icon. Closing hides the window; the app keeps
+//! processing until it is quit from the tray or a signal.
 
 use std::rc::Rc;
 
@@ -9,7 +9,7 @@ use slint::winit_030::WinitWindowAccessor;
 
 use oxitone_core::WindowState;
 
-use super::{App, MainWindow};
+use super::{App, KIND, MainWindow, string_model};
 
 impl App {
     pub(super) fn bind_shell(self: &Rc<Self>, window: &MainWindow) {
@@ -20,6 +20,17 @@ impl App {
             }
             slint::CloseRequestResponse::HideWindow
         });
+
+        let tray = &self.tray;
+        tray.on_toggle_window(self.handler0(App::toggle_window));
+        tray.on_set_output_enabled(self.handler1(App::set_enabled));
+        tray.on_select_output_profile(self.handler1(|app, index| {
+            app.select_profile(index);
+            // The picked item toggled its own check mark; rebuilding the
+            // items restores their bindings, also when nothing changed.
+            app.push_tray_profiles();
+        }));
+        tray.on_quit(quit);
     }
 
     // ---- window ---------------------------------------------------------
@@ -46,11 +57,39 @@ impl App {
                 log::error!("cannot show the window: {e}");
             }
         });
+        self.tray.set_window_shown(self.is_window_shown());
+    }
+
+    /// Hides the window completely (no taskbar entry); audio keeps running.
+    fn hide_window(&self) {
+        if !self.is_window_shown() {
+            return;
+        }
+        self.before_hide();
+        self.with_window(|window| {
+            if let Err(e) = window.hide() {
+                log::error!("cannot hide the window: {e}");
+            }
+        });
+    }
+
+    /// Hides the window, or shows it if it is hidden or minimised.
+    fn toggle_window(&self) {
+        let minimised = self
+            .window
+            .upgrade()
+            .is_some_and(|window| window.window().is_minimized());
+        if self.is_window_shown() && !minimised {
+            self.hide_window();
+        } else {
+            self.show_window();
+        }
     }
 
     /// Saves the geometry while the window still has it.
     fn before_hide(&self) {
         self.with_window(|window| self.save_geometry(window));
+        self.tray.set_window_shown(false);
     }
 
     // ---- geometry -------------------------------------------------------
@@ -91,5 +130,36 @@ impl App {
             model.state.window = Some(geometry);
         }
         self.save_state();
+    }
+
+    // ---- tray -----------------------------------------------------------
+
+    /// Whether a tray host is on the bus. The icon registers only then.
+    pub(super) fn set_tray_host(&self, available: bool) {
+        let state = if available { "available" } else { "gone" };
+        log::info!("system tray {state}");
+        self.model.borrow_mut().tray_host = available;
+        self.tray.set_host_available(available);
+    }
+
+    pub(super) fn push_tray_profiles(&self) {
+        let model = self.model.borrow();
+        let index = model.profiles.iter().position(|p| *p == model.profile_name);
+        self.tray.set_output_profiles(string_model(
+            model.profiles.iter().map(|p| p.as_str().into()).collect(),
+        ));
+        self.tray.set_output_profile(index.map_or(-1, |i| i as i32));
+    }
+
+    pub(super) fn push_tray_pipeline(&self) {
+        let enabled = self.model.borrow().state.pipeline(KIND).enabled;
+        self.tray.set_output_enabled(enabled);
+    }
+}
+
+/// Ends the event loop; `main` then removes OxiTone's nodes and exits.
+fn quit() {
+    if let Err(e) = slint::quit_event_loop() {
+        log::error!("cannot quit the event loop: {e}");
     }
 }

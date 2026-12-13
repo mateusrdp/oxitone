@@ -45,6 +45,75 @@ export global Host {
     callback dismiss-message();
 }
 
+// The tray icon and its menu. It is a component of its own and shares no
+// globals with the window, so Rust pushes its state. Checkable items toggle
+// `checked` themselves when activated, which would end a one-way binding, so
+// the pipeline switch is bound two-way and the profile items are rebuilt
+// after every pick.
+export component Tray inherits SystemTrayIcon {
+    // Registered only while a tray host is on the bus: Slint creates the
+    // item once and does not retry if no host was there.
+    in property <bool> host-available;
+    in property <bool> window-shown;
+    in-out property <bool> output-enabled;
+    in property <[string]> output-profiles;
+    in property <int> output-profile;
+    callback toggle-window();
+    callback set-output-enabled(bool);
+    callback select-output-profile(int);
+    callback quit();
+
+    // The tray needs a bitmap; rendered from data/io.github.oxitone.OxiTone.svg.
+    icon: @image-url("tray-icon.png");
+    title: "OxiTone";
+    tooltip: "OxiTone";
+    visible: root.host-available;
+    clicked => {
+        root.toggle-window();
+    }
+
+    Menu {
+        MenuItem {
+            title: root.window-shown ? "Hide window" : "Show window";
+            activated => {
+                root.toggle-window();
+            }
+        }
+
+        MenuSeparator { }
+
+        MenuItem {
+            title: "Output";
+            checkable: true;
+            checked <=> root.output-enabled;
+            activated => {
+                root.set-output-enabled(root.output-enabled);
+            }
+        }
+
+        Menu {
+            title: "Output profile";
+            for name[index] in root.output-profiles: MenuItem {
+                title: name;
+                checkable: true;
+                checked: index == root.output-profile;
+                activated => {
+                    root.select-output-profile(index);
+                }
+            }
+        }
+
+        MenuSeparator { }
+
+        MenuItem {
+            title: "Quit";
+            activated => {
+                root.quit();
+            }
+        }
+    }
+}
+
 component Label inherits Text {
     color: Palette.foreground;
     vertical-alignment: center;
