@@ -96,8 +96,10 @@ BiquadPlugin (typed) ──Biquad<P>──► Plugin
 ```
 Slint callbacks ──► App (main thread)
                      ├─ Model: AppState, current tab, and per pipeline: profiles, active
-                     │         profile, layout, groups, selected plugin and group, rate
+                     │         profile, layout, groups, selected plugin and group, rate,
+                     │         undo history
                      ├─ PluginUi bindings ──Editor──► App::edit_plugin
+                     │                                  ├─ History::push (unless it extends the open step)
                      │                                  ├─ Profile::set_group_settings
                      │                                  ├─ EngineHandle::set_profile ──► PipeWire thread
                      │                                  ├─ Saver::save_profile (debounced)
@@ -111,6 +113,7 @@ Slint callbacks ──► App (main thread)
 
 - **Pipelines and tabs** (D55). The Output and Input tabs choose which pipeline the host controls, plugin views and curves show and edit. Each pipeline keeps its own model: profiles and the active profile, the device's layout and channel groups, the device list and status, the selected plugin and group, and its sample rate. Engine events update their own pipeline's model and touch the window only when it shows that pipeline. A plugin edit names its target pipeline and group (`Target`); file dialogs pin the target before they open, so switching tabs while a dialog is open cannot send an import to the other pipeline. One `CurveSet` serves both tabs: switching re-evaluates every curve for the shown pipeline at its rate.
 - **Host and plugins.** The host (`ui/main.slint`, `src/ui/mod.rs`) shows the pipeline switch, the device and profile selectors, the plugin list from the registry with bypass switches, and the channel-group selector. Plugin views (`ui/plugins/`) talk to their Rust bindings through their own globals and edit settings only through an `Editor`. The selected plugin's view is chosen by plugin id in `views.slint`.
+- **Undo and redo** (`src/ui/history.rs`, D66). Each pipeline keeps a history of whole-profile snapshots, up to 200 steps. Plugin edits, bypass switches and grouping changes push a step. `Editor::adjust` names the control being changed, and repeated adjustments of the same control extend the newest step, until the view calls `checkpoint` (a new drag or pinch, or a typed value). Undo and redo restore a snapshot through the same path as an edit (`commit_profile`, then push to the host and views). Activating another profile clears the pipeline's history. The window's root `FocusScope` holds the shortcuts, which key events that the focused element rejects bubble up to.
 - **Channel groups** come from the current device's layout: switching the grouping calls `Profile::set_grouping`, and the group selector chooses which group's settings the views edit. Until the engine reports a layout, edits go to the linked group.
 - **Profiles.** Switching loads the profile through `Saver::with_store`, after pending writes. Create, rename, duplicate and delete run there too and re-read the list. The active profile, the device choice, the pipeline switch and the window size are kept in `state.json`.
 - **Curves.** `CurveSet` keeps one dB array per plugin, evaluated at one frequency per pixel column, and re-evaluates only the edited plugin. `CurveRenderer` draws the selected plugin's curve, filled to 0 dB, over the combined curve of the plugins that are not bypassed, with tiny-skia into one of two reused `SharedPixelBuffer`s. Slint draws the grid, labels and band handles on top, using the same axis mapping (`Curves` global, `curves::x_for` and `y_for`).
