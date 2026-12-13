@@ -46,6 +46,11 @@ export global Host {
     callback set-grouping(int);
     callback select-group(int);
     callback dismiss-message();
+    // Undo and redo of the shown pipeline's profile.
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    callback undo();
+    callback redo();
     // Settings: the colour scheme (follow the desktop, light, dark), the XDG
     // autostart entry, and whether a tray icon can show.
     in-out property <int> color-scheme-index;
@@ -316,269 +321,312 @@ export component MainWindow inherits Window {
         }
     }
 
-    VerticalLayout {
-        padding: 12px;
-        spacing: 10px;
+    forward-focus: shortcuts;
 
-        HorizontalLayout {
-            spacing: 6px;
-
-            PipelineTab {
-                title: "Output";
-                active: Host.tab == 0;
-                clicked => {
-                    Host.select-tab(0);
-                }
-            }
-
-            PipelineTab {
-                title: "Input";
-                active: Host.tab == 1;
-                clicked => {
-                    Host.select-tab(1);
-                }
-            }
-
-            Rectangle {
-                horizontal-stretch: 1;
-            }
-
-            Label {
-                text: Host.enabled ? "Processing"
-                    : Host.tab == 0 ? "Off: audio plays directly to the device"
-                    : "Off: apps record directly from the device";
-            }
-
-            Switch {
-                checked <=> Host.enabled;
-                toggled => {
-                    Host.set-enabled(self.checked);
-                }
-            }
-
-            Button {
-                text: "Settings";
-                clicked => {
-                    Host.settings-opened();
-                    settings.show();
-                }
+    // Key events that the focused element rejects reach this scope, so the
+    // shortcuts work anywhere; text fields keep their own undo.
+    shortcuts := FocusScope {
+        KeyBinding {
+            keys: @keys(Control + Z);
+            activated => {
+                Host.undo();
             }
         }
 
-        HorizontalLayout {
-            spacing: 8px;
-
-            Label {
-                text: "Device";
-                min-width: 56px;
-            }
-
-            ComboBox {
-                min-width: 320px;
-                model: Host.devices;
-                current-index <=> Host.device-index;
-                selected => {
-                    Host.select-device(self.current-index);
-                }
-            }
-
-            Label {
-                text: Host.device-status;
-                horizontal-stretch: 1;
-                overflow: elide;
-                opacity: 0.75;
+        KeyBinding {
+            keys: @keys(Control + Shift + Z);
+            activated => {
+                Host.redo();
             }
         }
 
-        HorizontalLayout {
-            spacing: 8px;
-
-            Label {
-                text: "Profile";
-                min-width: 56px;
-            }
-
-            ComboBox {
-                min-width: 320px;
-                model: Host.profiles;
-                current-index <=> Host.profile-index;
-                selected => {
-                    Host.select-profile(self.current-index);
-                }
-            }
-
-            Button {
-                text: "New…";
-                clicked => {
-                    root.name-action = NameAction.create;
-                }
-            }
-
-            Button {
-                text: "Rename…";
-                clicked => {
-                    root.name-action = NameAction.rename;
-                }
-            }
-
-            Button {
-                text: "Duplicate…";
-                clicked => {
-                    root.name-action = NameAction.duplicate;
-                }
-            }
-
-            Button {
-                text: "Delete";
-                enabled: Host.profiles.length > 1;
-                clicked => {
-                    root.confirm-delete = true;
-                }
-            }
-
-            Rectangle {
-                horizontal-stretch: 1;
+        KeyBinding {
+            keys: @keys(Control + Y);
+            activated => {
+                Host.redo();
             }
         }
 
-        if root.name-action != NameAction.none || root.confirm-delete: Rectangle {
-            background: Palette.alternate-background;
-            border-radius: 6px;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 10px;
 
             HorizontalLayout {
-                padding: 8px;
-                spacing: 8px;
-
-                if root.confirm-delete: Label {
-                    text: "Delete the profile \"" + Host.profiles[Host.profile-index] + "\"?";
-                    horizontal-stretch: 1;
-                }
-
-                if root.confirm-delete: Button {
-                    text: "Delete";
-                    primary: true;
-                    clicked => {
-                        root.confirm-delete = false;
-                        Host.delete-profile();
-                    }
-                }
-
-                if root.name-action != NameAction.none: Label {
-                    text: root.name-action == NameAction.create ? "New profile name"
-                        : root.name-action == NameAction.rename ? "Rename to" : "Duplicate as";
-                }
-
-                if root.name-action != NameAction.none: name := LineEdit {
-                    horizontal-stretch: 1;
-                    text: root.name-action == NameAction.create ? "" : Host.profiles[Host.profile-index];
-                    init => {
-                        self.focus();
-                        self.select-all();
-                    }
-                    accepted(text) => {
-                        if root.name-action == NameAction.create {
-                            Host.create-profile(text);
-                        } else if root.name-action == NameAction.rename {
-                            Host.rename-profile(text);
-                        } else {
-                            Host.duplicate-profile(text);
-                        }
-                        root.name-action = NameAction.none;
-                    }
-                }
-
-                Button {
-                    text: "Cancel";
-                    clicked => {
-                        root.name-action = NameAction.none;
-                        root.confirm-delete = false;
-                    }
-                }
-            }
-        }
-
-        if Host.message != "": Rectangle {
-            background: #ff5c6c22;
-            border-color: #ff5c6c;
-            border-width: 1px;
-            border-radius: 6px;
-
-            HorizontalLayout {
-                padding: 6px;
-                spacing: 8px;
-
-                Label {
-                    text: Host.message;
-                    wrap: word-wrap;
-                    horizontal-stretch: 1;
-                }
-
-                Button {
-                    text: "Dismiss";
-                    clicked => {
-                        Host.dismiss-message();
-                    }
-                }
-            }
-        }
-
-        HorizontalLayout {
-            spacing: 12px;
-            vertical-stretch: 1;
-
-            VerticalLayout {
-                width: 230px;
                 spacing: 6px;
-                alignment: start;
 
-                Label {
-                    text: "Plugins";
-                    font-weight: 600;
+                PipelineTab {
+                    title: "Output";
+                    active: Host.tab == 0;
+                    clicked => {
+                        Host.select-tab(0);
+                    }
                 }
 
-                for item[index] in Host.plugins: PluginRow {
-                    item: item;
-                    selected: index == Host.selected-plugin;
+                PipelineTab {
+                    title: "Input";
+                    active: Host.tab == 1;
                     clicked => {
-                        Host.select-plugin(index);
-                    }
-                    bypass(bypassed) => {
-                        Host.set-bypassed(index, bypassed);
+                        Host.select-tab(1);
                     }
                 }
 
                 Rectangle {
-                    height: 12px;
+                    horizontal-stretch: 1;
                 }
 
                 Label {
-                    text: "Channels";
-                    font-weight: 600;
+                    text: Host.enabled ? "Processing"
+                        : Host.tab == 0 ? "Off: audio plays directly to the device"
+                        : "Off: apps record directly from the device";
                 }
 
-                ComboBox {
-                    model: ["Linked", "By role", "Individual"];
-                    enabled: Host.layout-known;
-                    current-index <=> Host.grouping-index;
-                    selected => {
-                        Host.set-grouping(self.current-index);
+                Switch {
+                    checked <=> Host.enabled;
+                    toggled => {
+                        Host.set-enabled(self.checked);
                     }
                 }
 
-                ComboBox {
-                    model: Host.groups;
-                    enabled: Host.groups.length > 1;
-                    current-index <=> Host.group-index;
-                    selected => {
-                        Host.select-group(self.current-index);
+                Button {
+                    text: "Undo";
+                    enabled: Host.can-undo;
+                    clicked => {
+                        Host.undo();
+                    }
+                }
+
+                Button {
+                    text: "Redo";
+                    enabled: Host.can-redo;
+                    clicked => {
+                        Host.redo();
+                    }
+                }
+
+                Button {
+                    text: "Settings";
+                    clicked => {
+                        Host.settings-opened();
+                        settings.show();
                     }
                 }
             }
 
-            PluginView {
-                horizontal-stretch: 1;
-                plugin-id: Host.plugins[Host.selected-plugin].id;
-                has-view: Host.plugins[Host.selected-plugin].has-view;
+            HorizontalLayout {
+                spacing: 8px;
+
+                Label {
+                    text: "Device";
+                    min-width: 56px;
+                }
+
+                ComboBox {
+                    min-width: 320px;
+                    model: Host.devices;
+                    current-index <=> Host.device-index;
+                    selected => {
+                        Host.select-device(self.current-index);
+                    }
+                }
+
+                Label {
+                    text: Host.device-status;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                    opacity: 0.75;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Label {
+                    text: "Profile";
+                    min-width: 56px;
+                }
+
+                ComboBox {
+                    min-width: 320px;
+                    model: Host.profiles;
+                    current-index <=> Host.profile-index;
+                    selected => {
+                        Host.select-profile(self.current-index);
+                    }
+                }
+
+                Button {
+                    text: "New…";
+                    clicked => {
+                        root.name-action = NameAction.create;
+                    }
+                }
+
+                Button {
+                    text: "Rename…";
+                    clicked => {
+                        root.name-action = NameAction.rename;
+                    }
+                }
+
+                Button {
+                    text: "Duplicate…";
+                    clicked => {
+                        root.name-action = NameAction.duplicate;
+                    }
+                }
+
+                Button {
+                    text: "Delete";
+                    enabled: Host.profiles.length > 1;
+                    clicked => {
+                        root.confirm-delete = true;
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+
+            if root.name-action != NameAction.none || root.confirm-delete: Rectangle {
+                background: Palette.alternate-background;
+                border-radius: 6px;
+
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 8px;
+
+                    if root.confirm-delete: Label {
+                        text: "Delete the profile \"" + Host.profiles[Host.profile-index] + "\"?";
+                        horizontal-stretch: 1;
+                    }
+
+                    if root.confirm-delete: Button {
+                        text: "Delete";
+                        primary: true;
+                        clicked => {
+                            root.confirm-delete = false;
+                            Host.delete-profile();
+                        }
+                    }
+
+                    if root.name-action != NameAction.none: Label {
+                        text: root.name-action == NameAction.create ? "New profile name"
+                            : root.name-action == NameAction.rename ? "Rename to" : "Duplicate as";
+                    }
+
+                    if root.name-action != NameAction.none: name := LineEdit {
+                        horizontal-stretch: 1;
+                        text: root.name-action == NameAction.create ? "" : Host.profiles[Host.profile-index];
+                        init => {
+                            self.focus();
+                            self.select-all();
+                        }
+                        accepted(text) => {
+                            if root.name-action == NameAction.create {
+                                Host.create-profile(text);
+                            } else if root.name-action == NameAction.rename {
+                                Host.rename-profile(text);
+                            } else {
+                                Host.duplicate-profile(text);
+                            }
+                            root.name-action = NameAction.none;
+                        }
+                    }
+
+                    Button {
+                        text: "Cancel";
+                        clicked => {
+                            root.name-action = NameAction.none;
+                            root.confirm-delete = false;
+                        }
+                    }
+                }
+            }
+
+            if Host.message != "": Rectangle {
+                background: #ff5c6c22;
+                border-color: #ff5c6c;
+                border-width: 1px;
+                border-radius: 6px;
+
+                HorizontalLayout {
+                    padding: 6px;
+                    spacing: 8px;
+
+                    Label {
+                        text: Host.message;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+
+                    Button {
+                        text: "Dismiss";
+                        clicked => {
+                            Host.dismiss-message();
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    width: 230px;
+                    spacing: 6px;
+                    alignment: start;
+
+                    Label {
+                        text: "Plugins";
+                        font-weight: 600;
+                    }
+
+                    for item[index] in Host.plugins: PluginRow {
+                        item: item;
+                        selected: index == Host.selected-plugin;
+                        clicked => {
+                            Host.select-plugin(index);
+                        }
+                        bypass(bypassed) => {
+                            Host.set-bypassed(index, bypassed);
+                        }
+                    }
+
+                    Rectangle {
+                        height: 12px;
+                    }
+
+                    Label {
+                        text: "Channels";
+                        font-weight: 600;
+                    }
+
+                    ComboBox {
+                        model: ["Linked", "By role", "Individual"];
+                        enabled: Host.layout-known;
+                        current-index <=> Host.grouping-index;
+                        selected => {
+                            Host.set-grouping(self.current-index);
+                        }
+                    }
+
+                    ComboBox {
+                        model: Host.groups;
+                        enabled: Host.groups.length > 1;
+                        current-index <=> Host.group-index;
+                        selected => {
+                            Host.select-group(self.current-index);
+                        }
+                    }
+                }
+
+                PluginView {
+                    horizontal-stretch: 1;
+                    plugin-id: Host.plugins[Host.selected-plugin].id;
+                    has-view: Host.plugins[Host.selected-plugin].has-view;
+                }
             }
         }
     }

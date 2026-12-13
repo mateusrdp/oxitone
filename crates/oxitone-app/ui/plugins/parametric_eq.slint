@@ -1,6 +1,7 @@
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Slider, Palette } from "std-widgets.slint";
 import { CurveView, Curves } from "../curve.slint";
 import { Knob } from "../knob.slint";
+import { SteppedTouchArea } from "../wheel.slint";
 
 export struct BandRow {
     kind: int,
@@ -41,6 +42,15 @@ export global ParametricEqUi {
     callback import-file();
     callback export-file();
     callback dismiss-warnings();
+    // The next edit starts a new undo step: called when a drag or pinch
+    // begins and before a typed value is applied.
+    callback checkpoint();
+}
+
+// Q follows the pinch scale to this power: pinching in narrows the band,
+// which is a higher Q, and a comfortable pinch spans about a decade.
+global Pinch {
+    out property <float> q-exponent: -2;
 }
 
 global BandColors {
@@ -73,12 +83,28 @@ component NumberField inherits LineEdit {
     }
 }
 
-// The editable curve: drag a handle for frequency and gain, scroll for Q,
-// double-click to add a band, right-click for type and delete, and keys to
-// nudge the selected band.
+// The editable curve: drag a handle for frequency and gain, scroll or pinch
+// for Q, double-click to add a band, and right-click for type and delete.
+// Wheel and pinch act on the band under the pointer, else the selected one.
 component EditableCurve inherits CurveView {
+    // Any press, so the owner can take keyboard focus for the nudge keys.
+    callback engaged();
+
     property <length> grab-radius: 12px;
     property <bool> dragging;
+
+    // Index of the band under a point, or -1. Slint functions cannot loop,
+    // so the scan over the handles runs in Rust.
+    pure function hit(px: length, py: length) -> int {
+        Hit.find(ParametricEqUi.bands, ParametricEqUi.preamp, px, py, root.width, root.height, root.grab-radius)
+    }
+
+    // The band that wheel or pinch input at a point adjusts, or -1.
+    pure function target-at(px: length, py: length) -> int {
+        let under = root.hit(px, py);
+        let i = under >= 0 ? under : ParametricEqUi.selected;
+        i < ParametricEqUi.bands.length ? i : -1
+    }
 
     for band[index] in ParametricEqUi.bands: Rectangle {
         x: Curves.x-for(band.freq, root.width) - self.width / 2;
@@ -131,46 +157,30 @@ component EditableCurve inherits CurveView {
         }
     }
 
-    keys := FocusScope {
-        key-pressed(event) => {
-            let i = ParametricEqUi.selected;
-            if i < 0 || i >= ParametricEqUi.bands.length {
-                return reject;
+    ScaleRotateGestureHandler {
+        property <int> band: -1;
+        property <float> start-q;
+        started => {
+            self.band = root.target-at(self.center.x, self.center.y);
+            if self.band >= 0 {
+                ParametricEqUi.selected = self.band;
+                self.start-q = ParametricEqUi.bands[self.band].q;
+                ParametricEqUi.checkpoint();
+                root.engaged();
             }
-            let band = ParametricEqUi.bands[i];
-            let octave-step = event.modifiers.shift ? 1 / 48 : 1 / 12;
-            let gain-step = event.modifiers.shift ? 0.1 : 0.5;
-            if event.text == Key.LeftArrow {
-                ParametricEqUi.set-freq(i, band.freq / Math.pow(2, octave-step));
-            } else if event.text == Key.RightArrow {
-                ParametricEqUi.set-freq(i, band.freq * Math.pow(2, octave-step));
-            } else if event.text == Key.UpArrow {
-                ParametricEqUi.set-gain(i, band.gain + gain-step);
-            } else if event.text == Key.DownArrow {
-                ParametricEqUi.set-gain(i, band.gain - gain-step);
-            } else if event.text == Key.PageUp {
-                ParametricEqUi.set-q(i, band.q * 1.1);
-            } else if event.text == Key.PageDown {
-                ParametricEqUi.set-q(i, band.q / 1.1);
-            } else if event.text == Key.Delete || event.text == Key.Backspace {
-                ParametricEqUi.remove-band(i);
-            } else {
-                return reject;
+        }
+        updated => {
+            if self.band >= 0 {
+                ParametricEqUi.set-q(self.band, self.start-q * Math.pow(self.scale, Pinch.q-exponent));
             }
-            accept
         }
 
-        touch := TouchArea {
-            // Index of the band under the pointer, or -1. Slint functions
-            // cannot loop, so the scan over the handles runs in Rust.
-            pure function hit(px: length, py: length) -> int {
-                Hit.find(ParametricEqUi.bands, ParametricEqUi.preamp, px, py, root.width, root.height, root.grab-radius)
-            }
-
+        touch := SteppedTouchArea {
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down {
-                    keys.focus();
-                    let i = self.hit(self.mouse-x, self.mouse-y);
+                    root.engaged();
+                    ParametricEqUi.checkpoint();
+                    let i = root.hit(self.mouse-x, self.mouse-y);
                     if i >= 0 || event.button == PointerEventButton.left {
                         ParametricEqUi.selected = i;
                     }
@@ -191,26 +201,22 @@ component EditableCurve inherits CurveView {
                 }
             }
             double-clicked => {
-                if self.hit(self.mouse-x, self.mouse-y) < 0 {
+                if root.hit(self.mouse-x, self.mouse-y) < 0 {
                     ParametricEqUi.add-band(
                         Curves.freq-for(self.mouse-x, root.width),
                         Curves.db-for(self.mouse-y, root.height) - ParametricEqUi.preamp);
                 }
             }
-            scroll-event(event) => {
-                let under = self.hit(self.mouse-x, self.mouse-y);
-                let i = under >= 0 ? under : ParametricEqUi.selected;
-                if i < 0 || i >= ParametricEqUi.bands.length || event.delta-y == 0 {
-                    return reject;
-                }
-                let q = ParametricEqUi.bands[i].q;
-                ParametricEqUi.set-q(i, event.delta-y > 0 ? q * 1.1 : q / 1.1);
-                accept
+            accepts-wheel => {
+                root.target-at(self.mouse-x, self.mouse-y) >= 0
+            }
+            // Up raises Q by 1.1× per notch, as Page Up does.
+            wheel-steps(notches) => {
+                let i = root.target-at(self.mouse-x, self.mouse-y);
+                ParametricEqUi.set-q(i, ParametricEqUi.bands[i].q * Math.pow(1.1, notches));
             }
         }
     }
-
-
 }
 
 component HeaderText inherits Text {
@@ -219,231 +225,283 @@ component HeaderText inherits Text {
     vertical-alignment: center;
 }
 
-export component View inherits VerticalLayout {
-    spacing: 8px;
-
-    EditableCurve {
-        min-height: 180px;
-        vertical-stretch: 2;
+// The whole view is one focus scope, so the nudge keys act on the selected
+// band whichever part of the view was used last. Text fields and combo
+// boxes keep the keys they handle; the rest reach this scope.
+export component View inherits FocusScope {
+    key-pressed(event) => {
+        let i = ParametricEqUi.selected;
+        if i < 0 || i >= ParametricEqUi.bands.length {
+            return reject;
+        }
+        let band = ParametricEqUi.bands[i];
+        let octave-step = event.modifiers.shift ? 1 / 48 : 1 / 12;
+        let gain-step = event.modifiers.shift ? 0.1 : 0.5;
+        if event.text == Key.LeftArrow {
+            ParametricEqUi.set-freq(i, band.freq / Math.pow(2, octave-step));
+        } else if event.text == Key.RightArrow {
+            ParametricEqUi.set-freq(i, band.freq * Math.pow(2, octave-step));
+        } else if event.text == Key.UpArrow {
+            ParametricEqUi.set-gain(i, band.gain + gain-step);
+        } else if event.text == Key.DownArrow {
+            ParametricEqUi.set-gain(i, band.gain - gain-step);
+        } else if event.text == Key.PageUp {
+            ParametricEqUi.set-q(i, band.q * 1.1);
+        } else if event.text == Key.PageDown {
+            ParametricEqUi.set-q(i, band.q / 1.1);
+        } else if event.text == Key.Delete || event.text == Key.Backspace {
+            ParametricEqUi.remove-band(i);
+        } else {
+            return reject;
+        }
+        accept
     }
 
-    HorizontalLayout {
+    // Selects a band and takes keyboard focus for the nudge keys.
+    function select(index: int) {
+        ParametricEqUi.selected = index;
+        root.focus();
+    }
+
+    VerticalLayout {
         spacing: 8px;
 
-        Button {
-            text: "Add band";
-            clicked => {
-                ParametricEqUi.add-band(1000, 0);
+        EditableCurve {
+            min-height: 180px;
+            vertical-stretch: 2;
+            engaged => {
+                root.focus();
             }
         }
-
-        Text {
-            text: "Preamp";
-            vertical-alignment: center;
-            color: Palette.foreground;
-        }
-
-        Slider {
-            min-width: 160px;
-            horizontal-stretch: 1;
-            minimum: -24;
-            maximum: 24;
-            step: 0.5;
-            value <=> ParametricEqUi.preamp;
-            changed(v) => {
-                ParametricEqUi.set-preamp(v);
-            }
-        }
-
-        Text {
-            text: (Math.round(ParametricEqUi.preamp * 10) / 10) + " dB";
-            min-width: 56px;
-            vertical-alignment: center;
-            color: Palette.foreground;
-        }
-
-        Button {
-            text: "Import…";
-            clicked => {
-                ParametricEqUi.import-file();
-            }
-        }
-
-        Button {
-            text: "Export…";
-            clicked => {
-                ParametricEqUi.export-file();
-            }
-        }
-    }
-
-    if ParametricEqUi.warnings.length > 0: Rectangle {
-        background: #f2c94c22;
-        border-color: #f2c94c;
-        border-width: 1px;
-        border-radius: 4px;
 
         HorizontalLayout {
-            padding: 6px;
             spacing: 8px;
 
-            VerticalLayout {
+            Button {
+                text: "Add band";
+                clicked => {
+                    ParametricEqUi.add-band(1000, 0);
+                }
+            }
+
+            Text {
+                text: "Preamp";
+                vertical-alignment: center;
+                color: Palette.foreground;
+            }
+
+            Slider {
+                min-width: 160px;
                 horizontal-stretch: 1;
-                for warning in ParametricEqUi.warnings: Text {
-                    text: warning;
-                    wrap: word-wrap;
-                    color: Palette.foreground;
+                minimum: -24;
+                maximum: 24;
+                step: 0.5;
+                value <=> ParametricEqUi.preamp;
+                changed(v) => {
+                    ParametricEqUi.set-preamp(v);
+                }
+            }
+
+            Text {
+                text: (Math.round(ParametricEqUi.preamp * 10) / 10) + " dB";
+                min-width: 56px;
+                vertical-alignment: center;
+                color: Palette.foreground;
+            }
+
+            Button {
+                text: "Import…";
+                clicked => {
+                    ParametricEqUi.import-file();
                 }
             }
 
             Button {
-                text: "Dismiss";
+                text: "Export…";
                 clicked => {
-                    ParametricEqUi.dismiss-warnings();
+                    ParametricEqUi.export-file();
                 }
             }
         }
-    }
 
-    HorizontalLayout {
-        spacing: 6px;
-        padding-left: 4px;
-        padding-right: 4px;
-        HeaderText { text: ""; width: 14px; }
-        HeaderText { text: "Type"; width: 130px; }
-        HeaderText { text: "Frequency (Hz)"; width: 110px; }
-        HeaderText { text: "Gain (dB)"; width: 100px; }
-        HeaderText { text: "Q"; width: 100px; }
-        HeaderText { text: "On"; width: 40px; }
-        HeaderText { text: "Solo"; width: 40px; }
-        Rectangle { }
-    }
-
-    ListView {
-        vertical-stretch: 1;
-        min-height: 120px;
-
-        for band[index] in ParametricEqUi.bands: Rectangle {
-            height: 38px;
-            background: index == ParametricEqUi.selected ? Palette.selection-background.with-alpha(0.25) : transparent;
+        if ParametricEqUi.warnings.length > 0: Rectangle {
+            background: #f2c94c22;
+            border-color: #f2c94c;
+            border-width: 1px;
             border-radius: 4px;
 
-            TouchArea {
-                clicked => {
-                    ParametricEqUi.selected = index;
-                }
-            }
-
             HorizontalLayout {
-                spacing: 6px;
-                padding-left: 4px;
-                padding-right: 4px;
-                padding-top: 3px;
-                padding-bottom: 3px;
+                padding: 6px;
+                spacing: 8px;
 
-                Rectangle {
-                    width: 14px;
-                    Rectangle {
-                        width: 10px;
-                        height: 10px;
-                        border-radius: 5px;
-                        background: band.enabled ? BandColors.of(index) : #6b7280;
-                    }
-                }
-
-                ComboBox {
-                    width: 130px;
-                    model: ParametricEqUi.kinds;
-                    current-index <=> band.kind;
-                    selected => {
-                        ParametricEqUi.set-kind(index, self.current-index);
-                    }
-                }
-
-                NumberField {
-                    width: 110px;
-                    text <=> band.freq-text;
-                    commit(v) => {
-                        ParametricEqUi.set-freq(index, v);
-                    }
-                    invalid => {
-                        ParametricEqUi.refresh();
-                    }
-                }
-
-                Knob {
-                    value: band.gain;
-                    minimum: -ParametricEqUi.max-gain;
-                    maximum: ParametricEqUi.max-gain;
-                    origin: 0;
-                    enabled: band.uses-gain;
-                    // The arrow keys' step on the curve.
-                    notch-step: 0.5;
-                    edited(gain) => {
-                        ParametricEqUi.set-gain(index, gain);
-                    }
-                }
-
-                NumberField {
-                    width: 64px;
-                    active: band.uses-gain;
-                    text <=> band.gain-text;
-                    commit(v) => {
-                        ParametricEqUi.set-gain(index, v);
-                    }
-                    invalid => {
-                        ParametricEqUi.refresh();
-                    }
-                }
-
-                Knob {
-                    value: band.q;
-                    minimum: ParametricEqUi.min-q;
-                    maximum: ParametricEqUi.max-q;
-                    logarithmic: true;
-                    notch-step: 1.1;
-                    // Pinching in narrows the band, which is a higher Q.
-                    pinch-exponent: -2;
-                    edited(q) => {
-                        ParametricEqUi.set-q(index, q);
-                    }
-                }
-
-                NumberField {
-                    width: 64px;
-                    text <=> band.q-text;
-                    commit(v) => {
-                        ParametricEqUi.set-q(index, v);
-                    }
-                    invalid => {
-                        ParametricEqUi.refresh();
-                    }
-                }
-
-                CheckBox {
-                    width: 40px;
-                    checked <=> band.enabled;
-                    toggled => {
-                        ParametricEqUi.set-enabled(index, self.checked);
-                    }
-                }
-
-                CheckBox {
-                    width: 40px;
-                    checked <=> band.solo;
-                    toggled => {
-                        ParametricEqUi.set-solo(index, self.checked);
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    for warning in ParametricEqUi.warnings: Text {
+                        text: warning;
+                        wrap: word-wrap;
+                        color: Palette.foreground;
                     }
                 }
 
                 Button {
-                    text: "Delete";
+                    text: "Dismiss";
                     clicked => {
-                        ParametricEqUi.remove-band(index);
+                        ParametricEqUi.dismiss-warnings();
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            padding-left: 4px;
+            padding-right: 4px;
+            HeaderText { text: ""; width: 14px; }
+            HeaderText { text: "Type"; width: 130px; }
+            HeaderText { text: "Frequency (Hz)"; width: 110px; }
+            HeaderText { text: "Gain (dB)"; width: 100px; }
+            HeaderText { text: "Q"; width: 100px; }
+            HeaderText { text: "On"; width: 40px; }
+            HeaderText { text: "Solo"; width: 40px; }
+            Rectangle { }
+        }
+
+        ListView {
+            vertical-stretch: 1;
+            min-height: 120px;
+
+            for band[index] in ParametricEqUi.bands: Rectangle {
+                height: 38px;
+                background: index == ParametricEqUi.selected ? Palette.selection-background.with-alpha(0.25) : transparent;
+                border-radius: 4px;
+
+                TouchArea {
+                    clicked => {
+                        root.select(index);
                     }
                 }
 
-                Rectangle { }
+                HorizontalLayout {
+                    spacing: 6px;
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    padding-top: 3px;
+                    padding-bottom: 3px;
+
+                    Rectangle {
+                        width: 14px;
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 5px;
+                            background: band.enabled ? BandColors.of(index) : #6b7280;
+                        }
+                    }
+
+                    ComboBox {
+                        width: 130px;
+                        model: ParametricEqUi.kinds;
+                        current-index <=> band.kind;
+                        selected => {
+                            ParametricEqUi.set-kind(index, self.current-index);
+                        }
+                    }
+
+                    NumberField {
+                        width: 110px;
+                        text <=> band.freq-text;
+                        commit(v) => {
+                            ParametricEqUi.checkpoint();
+                            ParametricEqUi.set-freq(index, v);
+                        }
+                        invalid => {
+                            ParametricEqUi.refresh();
+                        }
+                    }
+
+                    Knob {
+                        value: band.gain;
+                        minimum: -ParametricEqUi.max-gain;
+                        maximum: ParametricEqUi.max-gain;
+                        origin: 0;
+                        enabled: band.uses-gain;
+                        // The arrow keys' step on the curve.
+                        notch-step: 0.5;
+                        gesture-started => {
+                            ParametricEqUi.checkpoint();
+                        }
+                        edited(gain) => {
+                            root.select(index);
+                            ParametricEqUi.set-gain(index, gain);
+                        }
+                    }
+
+                    NumberField {
+                        width: 64px;
+                        active: band.uses-gain;
+                        text <=> band.gain-text;
+                        commit(v) => {
+                            ParametricEqUi.checkpoint();
+                            ParametricEqUi.set-gain(index, v);
+                        }
+                        invalid => {
+                            ParametricEqUi.refresh();
+                        }
+                    }
+
+                    Knob {
+                        value: band.q;
+                        minimum: ParametricEqUi.min-q;
+                        maximum: ParametricEqUi.max-q;
+                        logarithmic: true;
+                        notch-step: 1.1;
+                        pinch-exponent: Pinch.q-exponent;
+                        gesture-started => {
+                            ParametricEqUi.checkpoint();
+                        }
+                        edited(q) => {
+                            root.select(index);
+                            ParametricEqUi.set-q(index, q);
+                        }
+                    }
+
+                    NumberField {
+                        width: 64px;
+                        text <=> band.q-text;
+                        commit(v) => {
+                            ParametricEqUi.checkpoint();
+                            ParametricEqUi.set-q(index, v);
+                        }
+                        invalid => {
+                            ParametricEqUi.refresh();
+                        }
+                    }
+
+                    CheckBox {
+                        width: 40px;
+                        checked <=> band.enabled;
+                        toggled => {
+                            ParametricEqUi.set-enabled(index, self.checked);
+                        }
+                    }
+
+                    CheckBox {
+                        width: 40px;
+                        checked <=> band.solo;
+                        toggled => {
+                            ParametricEqUi.set-solo(index, self.checked);
+                        }
+                    }
+
+                    Button {
+                        text: "Delete";
+                        clicked => {
+                            ParametricEqUi.remove-band(index);
+                        }
+                    }
+
+                    Rectangle { }
+                }
             }
         }
     }
