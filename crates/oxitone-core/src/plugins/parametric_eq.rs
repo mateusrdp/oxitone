@@ -15,6 +15,9 @@ impl BiquadPlugin for ParametricEq {
         id: "parametric_eq",
         name: "Parametric EQ",
         settings_version: 1,
+        // Profiles carry the same curve for both EQs; the graphic one is
+        // the one that runs unless the user switches (D63).
+        bypassed_by_default: true,
     };
 
     fn designer(sample_rate: f64) -> f64 {

@@ -130,7 +130,7 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Alternatives:** dropping what cannot be decoded; one file holding every profile.
 - **Reason:** files stay readable and diffable, older OxiTone versions do not destroy settings written by newer ones, and new plugins only add sections.
 
-## D26: built-in profiles are seeded once as ordinary files
+## D26: built-in profiles are seeded once as ordinary files *(what the curves are and their preamp: superseded by D63)*
 - **Decision:** Flat, Music, Movie, Game and Voice are written the first time a pipeline's profile directory is created. After that they are ordinary profiles that can be edited, renamed or deleted, and deleted ones stay deleted. They are graphic EQ curves (anchor points interpolated over log frequency), with the preamp set to cancel the largest boost. A missing or unreadable active profile falls back to an in-memory flat profile.
 - **Alternatives:** read-only built-ins compiled into the binary, with "save as" to edit them.
 - **Reason:** users can create, rename, duplicate and delete every profile in the same way, with no special cases in the UI. The preamp keeps every built-in from clipping at full scale.
@@ -374,3 +374,12 @@ Each entry records the decision, the alternatives considered and the reason.
 ## D62: the Release workflow publishes three formats and two repositories *(supersedes D21's steps 1 and 3)*
 - **Decision:** after working out the version (unchanged), the Release workflow calls the Packages workflow (D61) with it, signs the `.rpm`, and creates the release with the `.deb`, the `.rpm`, the AppImage and its `.zsync`. For final releases it then downloads the `.deb` and `.rpm` assets of every final release and deploys one Pages site with both repositories (D59). Pre-releases get the release assets only.
 - **Reason:** as in D21, the releases are the only state: the site can always be rebuilt from them, and `main` is never written by automation.
+
+## D63: built-in curves for both EQs, loudness-neutral, parametric EQ off by default
+- **Decision:** each built-in curve is defined once as a few parametric bands (low/high shelves and bells, fitted to the D26 anchor curves and rounded; within 0.5 dB of them). Every built-in profile carries it for both EQs: the parametric EQ gets the bands, the graphic EQ gets their response sampled at its 32 centres. Each EQ's preamp makes its curve loudness-neutral: the change in level of pink noise under ITU-R BS.1770 K-weighting, evaluated on the EQ's realised response, is cancelled (to 0.1 dB). Plugins declare `bypassed_by_default`; the parametric EQ does, so in any profile without its own setting (Flat, new profiles, the built-ins) only the graphic EQ runs.
+- **Alternatives:**
+  - Keeping the anchor curves for the graphic EQ and fitting the parametric bands to them: two definitions that can drift apart.
+  - Preamp cancelling the largest boost (D26): clip-proof, but every curve sounded 3–5 dB quieter than the EQ switched off, which reads as "worse".
+  - Preamp cancelling the mean gain in dB: treats a 30 Hz change like a 3 kHz one, so bass-heavy curves end up audibly louder or quieter.
+  - Setting the bypass only in the built-in files: new and flat profiles would run both EQs.
+- **Reason:** switching between off and a preset, or between the two EQs, should change only the tonal balance. One definition guarantees both EQs agree (up to the graphic EQ's ripple between centres, below 1 dB). K-weighting is the standard loudness weighting and costs nothing at run time: it is evaluated once when the built-ins are written. The trade-off is headroom: a curve with boosts can push full-scale material above 0 dBFS, as any EQ boost does with the preamp at 0.
