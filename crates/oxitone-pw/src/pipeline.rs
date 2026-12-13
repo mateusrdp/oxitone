@@ -1,17 +1,22 @@
-//! The output pipeline: apps → "OxiTone Output" → chain → device.
+//! The two pipelines, which share one implementation:
 //!
-//! [`OutputPipeline::reconcile`] compares the desired graph (derived from the
-//! current registry snapshot and default-device metadata) with the objects
-//! OxiTone owns and creates or destroys only what differs. It is idempotent
-//! and runs after every coalesced batch of registry changes, so ports
-//! appearing one by one, devices being unplugged and layout changes all go
-//! through the same path.
+//! - output: apps → "OxiTone Output" (virtual sink) → chain → device;
+//! - input: device → chain → "OxiTone Input" (virtual source) → apps.
+//!
+//! A [`Spec`] holds what differs between them: node names, the virtual
+//! node's media class, which devices qualify, the default-device keys and
+//! which ports are linked. [`Pipeline::reconcile`] compares the desired
+//! graph (derived from the current registry snapshot and default-device
+//! metadata) with the objects OxiTone owns and creates or destroys only what
+//! differs. It is idempotent and runs after every coalesced batch of
+//! registry changes, so ports appearing one by one, devices being unplugged
+//! and layout changes all go through the same path.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use oxitone_core::{Chain, ChainController, ChannelLayout, Profile, StateSender};
+use oxitone_core::{Chain, ChainController, ChannelLayout, PipelineKind, Profile, StateSender};
 use pipewire::core::CoreRc;
 use pipewire::link::Link;
 use pipewire::metadata::Metadata;
@@ -23,24 +28,102 @@ use crate::engine::{Device, Event, Scheduler};
 use crate::filter::{DspFilter, FilterConfig};
 use crate::graph::{Graph, NodeInfo, PortDirection, match_ports};
 
-pub const OUTPUT_SINK_NAME: &str = "oxitone_output";
-pub const OUTPUT_SINK_DESCRIPTION: &str = "OxiTone Output";
-pub const OUTPUT_FILTER_NAME: &str = "oxitone_output_chain";
-pub const OUTPUT_FILTER_DESCRIPTION: &str = "OxiTone Output Chain";
-
-const DEFAULT_SINK_KEY: &str = "default.configured.audio.sink";
 /// Rate assumed until the process callback has reported the real one.
 const INITIAL_RATE: u32 = 48_000;
 /// Largest quantum PipeWire allows by default; only informs `prepare`.
 const MAX_FRAMES: usize = 8192;
 
-/// Default-device state from the `default` metadata.
+/// What differs between the output and the input pipeline.
+#[derive(Debug)]
+pub struct Spec {
+    pub kind: PipelineKind,
+    /// The virtual device apps play to or record from.
+    pub node_name: &'static str,
+    pub node_description: &'static str,
+    media_class: &'static str,
+    pub filter_name: &'static str,
+    filter_description: &'static str,
+    /// Metadata key of the effective default device.
+    default_key: &'static str,
+    /// Metadata key of the configured default device, which OxiTone takes
+    /// while the pipeline is on.
+    configured_default_key: &'static str,
+}
+
+pub const OUTPUT: Spec = Spec {
+    kind: PipelineKind::Output,
+    node_name: "oxitone_output",
+    node_description: "OxiTone Output",
+    media_class: "Audio/Sink",
+    filter_name: "oxitone_output_chain",
+    filter_description: "OxiTone Output Chain",
+    default_key: "default.audio.sink",
+    configured_default_key: "default.configured.audio.sink",
+};
+
+pub const INPUT: Spec = Spec {
+    kind: PipelineKind::Input,
+    node_name: "oxitone_input",
+    node_description: "OxiTone Input",
+    media_class: "Audio/Source/Virtual",
+    filter_name: "oxitone_input_chain",
+    filter_description: "OxiTone Input Chain",
+    default_key: "default.audio.source",
+    configured_default_key: "default.configured.audio.source",
+};
+
+impl Spec {
+    pub fn of(kind: PipelineKind) -> &'static Spec {
+        match kind {
+            PipelineKind::Output => &OUTPUT,
+            PipelineKind::Input => &INPUT,
+        }
+    }
+}
+
+/// One kind of default device from the `default` metadata.
+#[derive(Debug, Default)]
+pub struct DefaultDevice {
+    /// The effective default (`default.audio.*`).
+    pub effective: Option<String>,
+    /// The user-configured default (`default.configured.audio.*`).
+    pub configured: Option<String>,
+}
+
+/// Default sink and source from the `default` metadata.
 #[derive(Debug, Default)]
 pub struct Defaults {
-    /// Effective default sink (`default.audio.sink`).
-    pub sink: Option<String>,
-    /// User-configured default sink (`default.configured.audio.sink`).
-    pub configured_sink: Option<String>,
+    pub sink: DefaultDevice,
+    pub source: DefaultDevice,
+}
+
+impl Defaults {
+    pub fn get(&self, kind: PipelineKind) -> &DefaultDevice {
+        match kind {
+            PipelineKind::Output => &self.sink,
+            PipelineKind::Input => &self.source,
+        }
+    }
+
+    /// Records a metadata property. Returns whether the key is one of the
+    /// default-device keys; a `None` key clears every property.
+    pub fn update(&mut self, key: Option<&str>, value: Option<&str>) -> bool {
+        let Some(key) = key else {
+            *self = Defaults::default();
+            return true;
+        };
+        for (spec, device) in [(&OUTPUT, &mut self.sink), (&INPUT, &mut self.source)] {
+            if key == spec.default_key {
+                device.effective = parse_default_name(value);
+                return true;
+            }
+            if key == spec.configured_default_key {
+                device.configured = parse_default_name(value);
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Parses the `{"name": "..."}` JSON used by default-device metadata.
@@ -99,7 +182,8 @@ impl<P: ProxyT> Owned<P> {
     }
 }
 
-struct VirtualSink {
+/// The virtual sink or source apps use.
+struct VirtualNode {
     node: Owned<Node>,
     layout: ChannelLayout,
 }
@@ -110,13 +194,14 @@ struct ChainSlot {
     chain_rate: u32,
 }
 
-pub struct OutputPipeline {
+pub struct Pipeline {
+    spec: &'static Spec,
     core: CoreRc,
     scheduler: Rc<Scheduler>,
     events: Rc<dyn Fn(Event)>,
     /// Builds chains and keeps the current one in sync with the profile.
     controller: ChainController,
-    /// Name of the device the chain plays to.
+    /// Name of the device the chain plays to or records from.
     target: Option<String>,
     /// Device chosen in the app; `None` follows the system default.
     pinned: Option<String>,
@@ -127,7 +212,7 @@ pub struct OutputPipeline {
     devices: Vec<Device>,
     /// Target and layout last reported to the application.
     reported_target: Option<(String, ChannelLayout)>,
-    sink: Option<VirtualSink>,
+    virtual_node: Option<VirtualNode>,
     chain: Option<ChainSlot>,
     /// Node id of a filter that was destroyed but whose removal the
     /// registry has not confirmed yet.
@@ -135,8 +220,9 @@ pub struct OutputPipeline {
     links: HashMap<(u32, u32), Owned<Link>>,
 }
 
-impl OutputPipeline {
+impl Pipeline {
     pub fn new(
+        spec: &'static Spec,
         core: CoreRc,
         scheduler: Rc<Scheduler>,
         events: Rc<dyn Fn(Event)>,
@@ -144,7 +230,8 @@ impl OutputPipeline {
         pinned: Option<String>,
         enabled: bool,
     ) -> Self {
-        OutputPipeline {
+        Pipeline {
+            spec,
             core,
             scheduler,
             events,
@@ -154,7 +241,7 @@ impl OutputPipeline {
             enabled,
             devices: Vec::new(),
             reported_target: None,
-            sink: None,
+            virtual_node: None,
             chain: None,
             removed_filter: None,
             links: HashMap::new(),
@@ -167,7 +254,7 @@ impl OutputPipeline {
         self.controller.set_profile(profile);
     }
 
-    /// Plays to `device`, or follows the system default with `None`. Takes
+    /// Uses `device`, or follows the system default with `None`. Takes
     /// effect at the next reconciliation.
     pub fn set_device(&mut self, device: Option<String>) {
         self.pinned = device;
@@ -180,9 +267,15 @@ impl OutputPipeline {
     }
 
     pub fn reconcile(&mut self, graph: &Graph, defaults: &Defaults, metadata: Option<&Metadata>) {
+        let kind = self.spec.kind;
+        let defaults = defaults.get(kind);
         self.links.retain(|_, l| !l.dead.get());
-        if self.sink.as_ref().is_some_and(|s| s.node.dead.get()) {
-            self.sink = None;
+        if self
+            .virtual_node
+            .as_ref()
+            .is_some_and(|v| v.node.dead.get())
+        {
+            self.virtual_node = None;
         }
 
         if self
@@ -194,7 +287,7 @@ impl OutputPipeline {
         self.report_devices(graph);
         let target = self.select_target(graph, defaults);
         if let Some(target) = target {
-            self.report_target(target, graph.sink_layout(target.id));
+            self.report_target(target, graph.device_layout(target.id, kind));
         }
         if !self.enabled {
             self.retire_all(graph, defaults, metadata);
@@ -204,7 +297,7 @@ impl OutputPipeline {
             self.drop_links();
             return;
         };
-        let layout = graph.sink_layout(target.id);
+        let layout = graph.device_layout(target.id, kind);
         if layout.is_empty() {
             // Ports not announced yet; the next registry batch retriggers.
             return;
@@ -213,20 +306,23 @@ impl OutputPipeline {
         if !self.retire_mismatched(graph, &layout) {
             return;
         }
-        self.create_sink(&layout);
+        self.create_virtual_node(&layout);
         self.create_chain(&layout);
         self.update_chain_rate();
 
-        let (Some(sink_id), Some(filter_id)) = (
-            self.sink.as_ref().and_then(|s| s.node.global_id.get()),
+        let (Some(node_id), Some(filter_id)) = (
+            self.virtual_node
+                .as_ref()
+                .and_then(|v| v.node.global_id.get()),
             self.chain.as_ref().and_then(|c| c.filter.node_id()),
         ) else {
             return;
         };
-        let desired = desired_links(graph, sink_id, filter_id, target.id, layout.channels());
+        let desired = self.desired_links(graph, node_id, filter_id, target.id, layout.channels());
         // Take the default, which makes WirePlumber move streams to the
-        // sink, only once the whole path to the device is linked; otherwise
-        // turning the pipeline on plays into a sink with no path for a moment.
+        // virtual node, only once the whole path to the device is linked;
+        // otherwise turning the pipeline on routes streams into a node with
+        // no path for a moment.
         let path_ready = !desired.is_empty()
             && desired
                 .iter()
@@ -234,8 +330,8 @@ impl OutputPipeline {
         self.apply_links(desired);
 
         if let Some(metadata) = metadata {
-            if path_ready && defaults.configured_sink.as_deref() != Some(OUTPUT_SINK_NAME) {
-                set_default_sink(metadata, OUTPUT_SINK_NAME);
+            if path_ready && defaults.configured.as_deref() != Some(self.spec.node_name) {
+                self.set_default(metadata, self.spec.node_name);
             }
         }
     }
@@ -243,7 +339,7 @@ impl OutputPipeline {
     /// Sends the selectable devices to the application when they change.
     fn report_devices(&mut self, graph: &Graph) {
         let mut devices: Vec<Device> = graph
-            .device_sinks()
+            .devices(self.spec.kind)
             .map(|n| Device {
                 name: n.name.clone(),
                 description: n.description.clone(),
@@ -251,49 +347,52 @@ impl OutputPipeline {
             .collect();
         devices.sort_by(|a, b| a.description.cmp(&b.description));
         if devices != self.devices {
-            (self.events)(Event::Devices(devices.clone()));
+            (self.events)(Event::Devices {
+                kind: self.spec.kind,
+                devices: devices.clone(),
+            });
             self.devices = devices;
         }
     }
 
-    /// Plays to the device pinned in the app while it exists. Otherwise
-    /// follows the system default sink; while OxiTone's own sink is the
-    /// default (the normal state), keeps the last real device, falling back
-    /// to the highest-priority device if that disappears.
-    fn select_target<'g>(&mut self, graph: &'g Graph, defaults: &Defaults) -> Option<&'g NodeInfo> {
-        let is_device = |n: &&NodeInfo| n.is_sink() && !n.is_own();
+    /// Uses the device pinned in the app while it exists. Otherwise follows
+    /// the system default; while OxiTone's own node is the default (the
+    /// normal state), keeps the last real device, falling back to the
+    /// highest-priority device if that disappears. Only nodes passing
+    /// [`NodeInfo::is_device_for`] are ever chosen.
+    fn select_target<'g>(
+        &mut self,
+        graph: &'g Graph,
+        defaults: &DefaultDevice,
+    ) -> Option<&'g NodeInfo> {
+        let kind = self.spec.kind;
+        let device = |name: &str| graph.node_by_name(name).filter(|n| n.is_device_for(kind));
         if let Some(pinned) = self.pinned.clone() {
-            if let Some(node) = graph.node_by_name(&pinned).filter(is_device) {
-                self.set_target(graph, pinned);
+            if let Some(node) = device(&pinned) {
+                self.set_target(node);
                 return Some(node);
             }
         }
-        if let Some(name) = &defaults.sink {
-            if graph
-                .node_by_name(name)
-                .is_some_and(|n| n.is_sink() && !n.is_own())
-            {
-                self.set_target(graph, name.clone());
-            }
+        if let Some(node) = defaults.effective.as_deref().and_then(device) {
+            self.set_target(node);
         }
-        let current = self
-            .target
-            .as_deref()
-            .and_then(|t| graph.node_by_name(t))
-            .filter(|n| n.is_sink() && !n.is_own());
-        if current.is_some() {
-            return current;
+        if let Some(current) = self.target.as_deref().and_then(device) {
+            return Some(current);
         }
-        let fallback = graph.device_sinks().max_by_key(|n| n.priority)?;
-        self.set_target(graph, fallback.name.clone());
+        let fallback = graph.devices(kind).max_by_key(|n| n.priority)?;
+        self.set_target(fallback);
         Some(fallback)
     }
 
-    fn set_target(&mut self, graph: &Graph, name: String) {
-        if self.target.as_ref() != Some(&name) {
-            let node = graph.node_by_name(&name).expect("checked by caller");
-            log::info!("output device: {} ({})", node.description, node.name);
-            self.target = Some(name);
+    fn set_target(&mut self, node: &NodeInfo) {
+        if self.target.as_ref() != Some(&node.name) {
+            log::info!(
+                "{:?} device: {} ({})",
+                self.spec.kind,
+                node.description,
+                node.name
+            );
+            self.target = Some(node.name.clone());
         }
     }
 
@@ -305,7 +404,8 @@ impl OutputPipeline {
         }
         let current = (node.name.clone(), layout);
         if self.reported_target.as_ref() != Some(&current) {
-            (self.events)(Event::OutputDevice {
+            (self.events)(Event::Device {
+                kind: self.spec.kind,
                 name: node.name.clone(),
                 description: node.description.clone(),
                 layout: current.1.clone(),
@@ -316,24 +416,24 @@ impl OutputPipeline {
 
     /// While the pipeline is off: hands the system default to the target, so
     /// streams move to it, then removes OxiTone's nodes one confirmed step at
-    /// a time (unlink, filter, sink), as when the layout changes.
-    fn retire_all(&mut self, graph: &Graph, defaults: &Defaults, metadata: Option<&Metadata>) {
+    /// a time (unlink, filter, virtual node), as when the layout changes.
+    fn retire_all(&mut self, graph: &Graph, defaults: &DefaultDevice, metadata: Option<&Metadata>) {
         if let (Some(metadata), Some(target)) = (metadata, &self.target) {
-            if defaults.configured_sink.as_deref() == Some(OUTPUT_SINK_NAME) {
-                set_default_sink(metadata, target);
+            if defaults.configured.as_deref() == Some(self.spec.node_name) {
+                self.set_default(metadata, target);
             }
         }
         if self.chain.is_some() || !self.links.is_empty() {
             self.retire_chain(graph);
         } else if self.removed_filter.is_none() {
-            self.sink = None;
+            self.virtual_node = None;
         }
     }
 
     /// Removes OxiTone's nodes whose channel layout no longer matches the
     /// device, one step per round, each waiting for the registry to confirm
     /// the previous one: unlink the filter, destroy it, then destroy the
-    /// virtual sink. The order guarantees OxiTone never holds a proxy for a
+    /// virtual node. The order guarantees OxiTone never holds a proxy for a
     /// link the server already removed together with its node; dropping such
     /// a proxy would destroy the link a second time (see [`Owned`]).
     /// Returns whether nothing is left to remove.
@@ -342,14 +442,17 @@ impl OutputPipeline {
             .chain
             .as_ref()
             .is_some_and(|c| c.filter.layout() != layout);
-        let sink_stale = self.sink.as_ref().is_some_and(|s| &s.layout != layout);
-        if chain_stale || (sink_stale && self.chain.is_some()) {
+        let node_stale = self
+            .virtual_node
+            .as_ref()
+            .is_some_and(|v| &v.layout != layout);
+        if chain_stale || (node_stale && self.chain.is_some()) {
             self.retire_chain(graph);
             return false;
         }
-        if sink_stale {
+        if node_stale {
             if self.removed_filter.is_none() {
-                self.sink = None;
+                self.virtual_node = None;
             }
             return false;
         }
@@ -379,19 +482,22 @@ impl OutputPipeline {
         }
     }
 
-    /// Creates the virtual sink if there is none. Streams playing to a
-    /// replaced sink are moved by the session manager to the new one, which
+    /// Creates the virtual sink or source if there is none. Streams using a
+    /// replaced node are moved by the session manager to the new one, which
     /// has the same node name and is the configured default.
-    fn create_sink(&mut self, layout: &ChannelLayout) {
-        if self.sink.is_some() {
+    fn create_virtual_node(&mut self, layout: &ChannelLayout) {
+        if self.virtual_node.is_some() {
             return;
         }
+        let spec = self.spec;
         let position = layout.to_property();
+        // A virtual source's capture ports are the null sink's monitor
+        // ports, so the source's own volume must apply to them.
         let props = properties! {
             "factory.name" => "support.null-audio-sink",
-            "node.name" => OUTPUT_SINK_NAME,
-            "node.description" => OUTPUT_SINK_DESCRIPTION,
-            "media.class" => "Audio/Sink",
+            "node.name" => spec.node_name,
+            "node.description" => spec.node_description,
+            "media.class" => spec.media_class,
             "audio.position" => position.as_str(),
             "monitor.channel-volumes" => "true",
             "node.virtual" => "true",
@@ -399,13 +505,13 @@ impl OutputPipeline {
         };
         match self.core.create_object::<Node>("adapter", &props) {
             Ok(node) => {
-                log::info!("created {OUTPUT_SINK_NAME} with layout {position}");
-                self.sink = Some(VirtualSink {
+                log::info!("created {} with layout {position}", spec.node_name);
+                self.virtual_node = Some(VirtualNode {
                     node: Owned::new(node, &self.scheduler),
                     layout: layout.clone(),
                 });
             }
-            Err(e) => log::error!("cannot create virtual sink: {e}"),
+            Err(e) => log::error!("cannot create {}: {e}", spec.node_name),
         }
     }
 
@@ -419,8 +525,8 @@ impl OutputPipeline {
             .build(f64::from(INITIAL_RATE), MAX_FRAMES, layout);
         let scheduler = self.scheduler.clone();
         let config = FilterConfig {
-            node_name: OUTPUT_FILTER_NAME,
-            description: OUTPUT_FILTER_DESCRIPTION,
+            node_name: self.spec.filter_name,
+            description: self.spec.filter_description,
         };
         match DspFilter::new(&self.core, &config, layout.clone(), chain, move |state| {
             log::debug!("filter state: {state:?}");
@@ -454,9 +560,51 @@ impl OutputPipeline {
             .controller
             .build(f64::from(rate), MAX_FRAMES, slot.filter.layout());
         slot.chain_sender.send(chain);
-        log::info!("chain prepared for {rate} Hz");
+        log::info!("{:?} chain prepared for {rate} Hz", self.spec.kind);
         slot.chain_rate = rate;
-        (self.events)(Event::SampleRate(rate));
+        (self.events)(Event::SampleRate {
+            kind: self.spec.kind,
+            rate,
+        });
+    }
+
+    /// The links of the whole path, or nothing until every port involved
+    /// has appeared:
+    /// - output: virtual sink monitor → filter → device playback ports;
+    /// - input: device capture ports → filter → virtual source inputs.
+    ///
+    /// The device is always a target from [`Self::select_target`], so
+    /// neither path can start or end at an OxiTone node or a sink monitor.
+    fn desired_links(
+        &self,
+        graph: &Graph,
+        virtual_node: u32,
+        filter: u32,
+        device: u32,
+        channels: usize,
+    ) -> Vec<(u32, u32)> {
+        let kind = self.spec.kind;
+        let (upstream, downstream) = match kind {
+            PipelineKind::Output => (
+                graph.ports(virtual_node, PortDirection::Out, true),
+                graph.device_ports(device, kind),
+            ),
+            PipelineKind::Input => (
+                graph.device_ports(device, kind),
+                graph.ports(virtual_node, PortDirection::In, false),
+            ),
+        };
+        let filter_in = graph.ports(filter, PortDirection::In, false);
+        let filter_out = graph.ports(filter, PortDirection::Out, false);
+        if [&upstream, &filter_in, &filter_out, &downstream]
+            .iter()
+            .any(|p| p.len() != channels)
+        {
+            return Vec::new();
+        }
+        let mut links = match_ports(&upstream, &filter_in);
+        links.extend(match_ports(&filter_out, &downstream));
+        links
     }
 
     fn apply_links(&mut self, desired: Vec<(u32, u32)>) {
@@ -492,11 +640,24 @@ impl OutputPipeline {
         self.links.clear();
     }
 
+    fn set_default(&self, metadata: &Metadata, name: &str) {
+        let value = serde_json::json!({ "name": name }).to_string();
+        metadata.set_property(
+            0,
+            self.spec.configured_default_key,
+            Some("Spa:String:JSON"),
+            Some(&value),
+        );
+    }
+
     /// Teardown, stage 1: hands the default back to the device, so
     /// streams move to it, and unlinks the filter.
-    pub fn teardown_links(&mut self, metadata: Option<&Metadata>) {
-        if let (Some(metadata), Some(target)) = (metadata, &self.target) {
-            set_default_sink(metadata, target);
+    pub fn teardown_links(&mut self, defaults: &Defaults, metadata: Option<&Metadata>) {
+        // Only while OxiTone holds it: a pipeline that is off must not
+        // overwrite the user's choice.
+        let held = defaults.get(self.spec.kind).configured.as_deref() == Some(self.spec.node_name);
+        if let (Some(metadata), Some(target), true) = (metadata, &self.target, held) {
+            self.set_default(metadata, target);
         }
         self.drop_links();
     }
@@ -507,38 +668,9 @@ impl OutputPipeline {
     }
 
     /// Teardown, stage 3, after the server has processed stage 2.
-    pub fn teardown_sink(&mut self) {
-        self.sink = None;
+    pub fn teardown_node(&mut self) {
+        self.virtual_node = None;
     }
-}
-
-fn set_default_sink(metadata: &Metadata, name: &str) {
-    let value = serde_json::json!({ "name": name }).to_string();
-    metadata.set_property(0, DEFAULT_SINK_KEY, Some("Spa:String:JSON"), Some(&value));
-}
-
-/// Links sink monitor → filter inputs and filter outputs → device, or
-/// nothing until every port involved has appeared.
-fn desired_links(
-    graph: &Graph,
-    sink: u32,
-    filter: u32,
-    device: u32,
-    channels: usize,
-) -> Vec<(u32, u32)> {
-    let monitor = graph.ports(sink, PortDirection::Out, true);
-    let filter_in = graph.ports(filter, PortDirection::In, false);
-    let filter_out = graph.ports(filter, PortDirection::Out, false);
-    let device_in = graph.ports(device, PortDirection::In, false);
-    if [&monitor, &filter_in, &filter_out, &device_in]
-        .iter()
-        .any(|p| p.len() != channels)
-    {
-        return Vec::new();
-    }
-    let mut links = match_ports(&monitor, &filter_in);
-    links.extend(match_ports(&filter_out, &device_in));
-    links
 }
 
 #[cfg(test)]
@@ -553,5 +685,24 @@ mod tests {
         );
         assert_eq!(parse_default_name(Some("not json")), None);
         assert_eq!(parse_default_name(None), None);
+    }
+
+    #[test]
+    fn defaults_are_kept_per_kind() {
+        let mut d = Defaults::default();
+        assert!(d.update(Some("default.audio.source"), Some(r#"{"name":"mic"}"#)));
+        assert!(d.update(
+            Some("default.configured.audio.sink"),
+            Some(r#"{"name":"oxitone_output"}"#)
+        ));
+        assert!(!d.update(Some("default.video.source"), Some(r#"{"name":"cam"}"#)));
+        assert_eq!(d.get(PipelineKind::Input).effective.as_deref(), Some("mic"));
+        assert_eq!(d.get(PipelineKind::Input).configured, None);
+        assert_eq!(
+            d.get(PipelineKind::Output).configured.as_deref(),
+            Some("oxitone_output")
+        );
+        assert!(d.update(None, None));
+        assert_eq!(d.get(PipelineKind::Input).effective, None);
     }
 }

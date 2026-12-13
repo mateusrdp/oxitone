@@ -33,14 +33,19 @@ const KIND: PipelineKind = PipelineKind::Output;
 const DEFAULT_RATE: f64 = 48_000.0;
 const GROUPINGS: [Grouping; 3] = [Grouping::Linked, Grouping::Roles, Grouping::Individual];
 
+/// A pipeline's profiles at start-up.
+pub struct PipelineStart {
+    pub profiles: Vec<String>,
+    pub profile_name: String,
+    pub profile: Profile,
+}
+
 /// Everything the UI needs at start-up.
 pub struct Context {
     pub registry: Arc<Registry>,
     pub saver: Saver,
     pub state: AppState,
-    pub profiles: Vec<String>,
-    pub profile_name: String,
-    pub profile: Profile,
+    pub output: PipelineStart,
     pub engine: EngineHandle,
     /// Start with the window hidden.
     pub start_hidden: bool,
@@ -201,9 +206,9 @@ impl App {
         }
         let mut model = Model {
             state: context.state,
-            profiles: context.profiles,
-            profile_name: context.profile_name,
-            profile: context.profile,
+            profiles: context.output.profiles,
+            profile_name: context.output.profile_name,
+            profile: context.output.profile,
             layout: ChannelLayout::default(),
             groups: ChannelGroups {
                 keys: Vec::new(),
@@ -483,7 +488,8 @@ impl App {
 
     fn on_event(&self, event: Event) {
         match event {
-            Event::OutputDevice {
+            Event::Device {
+                kind: KIND,
                 description,
                 layout,
                 ..
@@ -508,11 +514,14 @@ impl App {
                     self.refresh_plugin_state();
                 }
             }
-            Event::Devices(devices) => {
+            Event::Devices {
+                kind: KIND,
+                devices,
+            } => {
                 self.model.borrow_mut().devices = devices;
                 self.with_window(|window| self.push_devices(window));
             }
-            Event::SampleRate(rate) => {
+            Event::SampleRate { kind: KIND, rate } => {
                 let rate = f64::from(rate);
                 if self.curves.borrow().rate() != rate {
                     self.curves.borrow_mut().set_rate(&self.registry, rate);
@@ -524,6 +533,8 @@ impl App {
             Event::Stopped => {
                 self.show_message("The PipeWire connection was lost; audio is not processed.");
             }
+            // The input pipeline is not shown yet.
+            Event::Device { .. } | Event::Devices { .. } | Event::SampleRate { .. } => {}
         }
     }
 
@@ -538,7 +549,7 @@ impl App {
     /// Applies the profile to the running chain and schedules saving it.
     fn commit_profile(&self) {
         let model = self.model.borrow();
-        self.with_engine(|engine| engine.set_profile(model.profile.clone()));
+        self.with_engine(|engine| engine.set_profile(KIND, model.profile.clone()));
         self.saver
             .save_profile(KIND, model.profile_name.clone(), model.profile.clone());
     }
@@ -552,7 +563,7 @@ impl App {
     /// Turns the pipeline on or off, from the window or the tray.
     fn set_enabled(&self, enabled: bool) {
         self.model.borrow_mut().state.pipeline_mut(KIND).enabled = enabled;
-        self.with_engine(|engine| engine.set_enabled(enabled));
+        self.with_engine(|engine| engine.set_enabled(KIND, enabled));
         self.save_state();
         self.with_window(|window| self.push_pipeline(window));
     }
@@ -571,7 +582,7 @@ impl App {
             model.state.pipeline_mut(KIND).device = device.clone();
             device
         };
-        self.with_engine(|engine| engine.set_device(device));
+        self.with_engine(|engine| engine.set_device(KIND, device));
         self.save_state();
         self.with_window(|window| self.push_devices(window));
     }
@@ -618,7 +629,7 @@ impl App {
             model.regroup();
         }
         let profile = self.model.borrow().profile.clone();
-        self.with_engine(|engine| engine.set_profile(profile));
+        self.with_engine(|engine| engine.set_profile(KIND, profile));
         self.save_state();
         self.with_window(|window| {
             self.push_profiles(window);
