@@ -6,7 +6,9 @@
 # With VERSION, it is stamped into the tree first (set-version.sh). Needs the
 # build dependencies (install-build-deps.sh appimage), Rust, and appimagetool
 # (APPIMAGETOOL, default: appimagetool on PATH). Build on the oldest base the
-# AppImage should run on: the binary needs that glibc or newer.
+# AppImage should run on: the binary needs that glibc or newer. The build
+# fails if it needs a glibc newer than MAX_GLIBC (default 2.34, AlmaLinux 9);
+# set it higher for a local build on a newer system.
 #
 # Nothing is bundled but the binary: every library it uses must match the
 # system (PipeWire, GL/EGL, X11/Wayland) or is on the AppImage exclude list
@@ -22,11 +24,17 @@ cd "$root"
 [[ $# -eq 0 ]] || packaging/set-version.sh "$1"
 
 app_id="io.github.oxitone.OxiTone"
+MAX_GLIBC="${MAX_GLIBC:-2.34}"
 repo="${GITHUB_REPOSITORY:-mateusrdp/oxitone}"
 appimagetool="$(command -v "${APPIMAGETOOL:-appimagetool}")" || die "appimagetool not found (set APPIMAGETOOL)"
 version="$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
 
 cargo build --release -p oxitone-app
+# A newer build base would silently raise the glibc the README promises.
+glibc="$(objdump -T target/release/oxitone | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -n 1)"
+echo "needs glibc $glibc"
+[[ "$(printf '%s\n' "$glibc" "$MAX_GLIBC" | sort -V | tail -n 1)" == "$MAX_GLIBC" ]] ||
+    die "the binary needs glibc $glibc, newer than $MAX_GLIBC"
 
 appdir="target/appimage/OxiTone.AppDir"
 rm -rf "$appdir"
