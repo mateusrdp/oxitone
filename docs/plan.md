@@ -72,7 +72,7 @@ Met by:
 ## M5: tray, single instance, hidden start, autostart (M)
 - Slint `SystemTrayIcon` (fall back to `ksni` only if it proves insufficient on KDE or GNOME): show/hide, per-pipeline toggle, per-pipeline profile submenu, quit; left click toggles the window.
 - Closing or minimising hides the window completely; processing continues.
-- Single instance through D-Bus activation (`zbus`); `--hidden`; XDG autostart toggle.
+- Single instance through D-Bus activation (`zbus`); `--hidden`; XDG autostart toggle. Later, a "Start minimised to tray" setting (D68).
 
 Acceptance: a second launch raises the existing window and exits; with the window hidden, the process uses no CPU apart from audio processing.
 
