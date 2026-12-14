@@ -29,6 +29,7 @@ impl App {
         let host = window.global::<Host>();
         host.on_set_color_scheme(self.handler1(App::set_color_scheme));
         host.on_set_autostart(self.handler1(App::set_autostart));
+        host.on_set_start_hidden(self.handler1(App::set_start_hidden));
         // Another tool may have changed the entry since the last look.
         let weak = Rc::downgrade(self);
         host.on_settings_opened(move || {
@@ -216,6 +217,7 @@ impl App {
         let index = COLOR_SCHEMES.iter().position(|&s| s == scheme);
         host.set_color_scheme_index(index.unwrap_or(0) as i32);
         host.set_autostart(self.autostart.is_enabled());
+        host.set_start_hidden(self.model.borrow().state.start_hidden);
         host.set_tray_available(self.model.borrow().tray_host);
     }
 
@@ -227,6 +229,11 @@ impl App {
             return;
         };
         self.model.borrow_mut().state.color_scheme = scheme;
+        self.save_state();
+    }
+
+    fn set_start_hidden(&self, hidden: bool) {
+        self.model.borrow_mut().state.start_hidden = hidden;
         self.save_state();
     }
 

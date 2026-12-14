@@ -51,10 +51,13 @@ export global Host {
     in property <bool> can-redo;
     callback undo();
     callback redo();
-    // Settings: the colour scheme (follow the desktop, light, dark), the XDG
-    // autostart entry, and whether a tray icon can show.
+    // Settings: the colour scheme (follow the desktop, light, dark), starting
+    // hidden in the tray, the XDG autostart entry, and whether a tray icon can
+    // show.
     in-out property <int> color-scheme-index;
     callback set-color-scheme(int);
+    in-out property <bool> start-hidden;
+    callback set-start-hidden(bool);
     in-out property <bool> autostart;
     in property <bool> tray-available: true;
     callback set-autostart(bool);
@@ -280,6 +283,20 @@ export component MainWindow inherits Window {
                             Host.set-color-scheme(self.current-index);
                         }
                     }
+                }
+
+                Switch {
+                    text: "Start minimised to tray";
+                    checked <=> Host.start-hidden;
+                    toggled => {
+                        Host.set-start-hidden(self.checked);
+                    }
+                }
+
+                Label {
+                    text: "Every launch starts with only the tray icon; click it to show the window.";
+                    wrap: word-wrap;
+                    opacity: 0.75;
                 }
 
                 Switch {
