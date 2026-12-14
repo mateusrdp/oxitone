@@ -424,3 +424,12 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Alternatives:** keeping the keys on the curve. After clicking a row, a knob or a field, the keys did nothing until the curve was clicked again.
 - **Reason:** the selected band is the one place that every control in the view agrees on, so keyboard input should follow the selection rather than the last element clicked.
 - **Verified** under a headless sway (Wayland) session with a virtual pointer and keyboard. Wheel on the curve and on both knobs, a touchpad scroll (finger source with axis stop), dragging a knob and a handle, the nudge keys after using a knob, and every undo/redo path all worked. Pinch could not be produced there.
+
+## D68: a setting to start minimised to tray
+- **Decision:** the settings popup has "Start minimised to tray", saved as `start_hidden` in `state.json`. When it is on, every launch starts as with `--hidden`: only the tray icon shows, and with no tray the window shows anyway (D45). A launch while OxiTone is already running still shows the running window, because that launch is an explicit request to see it. "Start at login" keeps passing `--hidden`, so login starts hidden whatever this setting says.
+- **Alternatives:**
+  - Writing `--hidden` into the desktop entry's `Exec` when the setting changes: the system entry belongs to the package and is not writable, and a copy in `~/.local/share/applications` would shadow later package updates.
+  - Remembering whether the window was shown at quit: a quit from the tray (window hidden) would silently make the next launch hidden.
+- **Reason:** a stored preference read at start-up covers every way of launching (launcher, terminal, AppImage) with one code path that already exists for `--hidden`.
+
+- **Verified** under Xvfb with a session bus and a minimal StatusNotifierWatcher: with the setting on, the tray item registered and no window was mapped; with it off, the window showed; with it on and no watcher, the window showed and the log said why. Turning the switch on in the popup wrote `"start_hidden": true`.

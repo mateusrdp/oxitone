@@ -335,12 +335,15 @@ fn state_round_trips_and_keeps_unknown_fields() {
         (900.0, 600.0, false)
     );
     assert_eq!(state.color_scheme, ColorScheme::System);
+    assert!(!state.start_hidden);
     state.pipeline_mut(PipelineKind::Input).enabled = true;
     state.color_scheme = ColorScheme::Dark;
+    state.start_hidden = true;
     store.save_state(&state).unwrap();
 
     let raw: Value = serde_json::from_slice(&std::fs::read(store.state_path()).unwrap()).unwrap();
     assert_eq!(raw["color_scheme"], "dark");
+    assert_eq!(raw["start_hidden"], true);
     assert_eq!(raw["theme"]["accent"], 900);
     assert_eq!(raw["window"]["width"], 900.0);
     assert_eq!(raw["output"]["zoom"], 2);

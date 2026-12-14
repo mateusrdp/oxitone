@@ -50,7 +50,7 @@ pub struct Context {
     pub output: PipelineStart,
     pub input: PipelineStart,
     pub engine: EngineHandle,
-    /// Start with the window hidden.
+    /// Start with the window hidden: `--hidden` or the setting.
     pub start_hidden: bool,
     /// Whether a tray host is on the bus at start.
     pub tray_host: bool,
@@ -112,7 +112,7 @@ pub fn run(
     } else if !tray_host {
         // Hidden with no tray, the window could only come back by
         // launching OxiTone again.
-        log::warn!("no system tray: showing the window despite --hidden");
+        log::warn!("no system tray: showing the window although it should start hidden");
         app.show_window();
     }
     let result = slint::run_event_loop_until_quit();

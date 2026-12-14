@@ -177,6 +177,7 @@ fn main() -> ExitCode {
             std::env::var_os("APPDIR"),
         )
     });
+    let start_hidden = options.hidden || state.start_hidden;
     let context = ui::Context {
         registry,
         saver,
@@ -184,7 +185,7 @@ fn main() -> ExitCode {
         output,
         input,
         engine,
-        start_hidden: options.hidden,
+        start_hidden,
         tray_host,
         autostart: Autostart::new(&config_dir, launcher.as_deref()),
     };

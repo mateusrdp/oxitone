@@ -31,7 +31,7 @@ Done:
 - The UI renders only when something it shows changes, and a curve redraw takes under 1 ms at 1920 px.
 - A tray icon: a left click shows or hides the window, and its menu turns each pipeline on or off, picks each pipeline's profile and quits. Closing the window hides it and audio keeps being processed; a hidden window renders nothing.
 - One instance per session: launching OxiTone again shows the running one's window.
-- Settings: Appearance (follow the desktop, light or dark), and "Start at login", which adds an XDG autostart entry that starts OxiTone hidden in the tray.
+- Settings: Appearance (follow the desktop, light or dark), "Start minimised to tray", which makes every launch start with only the tray icon, and "Start at login", which adds an XDG autostart entry that starts OxiTone hidden in the tray.
 
 - Packages: a `.deb` and an apt repository for Debian sid, an `.rpm` and a dnf repository for Fedora, and an AppImage for other distributions, with a desktop entry, icons and AppStream metadata so the app appears in launchers and software centres.
 
@@ -117,7 +117,7 @@ The tray icon is a StatusNotifierItem. KDE Plasma and most panels show it as is;
 
 Minimising works as usual (the window stays in the taskbar); only closing hides it to the tray.
 
-Profiles live in `$XDG_CONFIG_HOME/oxitone/profiles/{output,input}/<name>.json` (default `~/.config/oxitone`), and the built-ins are created on first start. `state.json` next to them keeps the active profiles, the selected devices, whether each pipeline is on, the window size and the colour scheme. "Start at login" writes `$XDG_CONFIG_HOME/autostart/io.github.oxitone.OxiTone.desktop`.
+Profiles live in `$XDG_CONFIG_HOME/oxitone/profiles/{output,input}/<name>.json` (default `~/.config/oxitone`), and the built-ins are created on first start. `state.json` next to them keeps the active profiles, the selected devices, whether each pipeline is on, the window size, the colour scheme and whether to start minimised to tray. "Start at login" writes `$XDG_CONFIG_HOME/autostart/io.github.oxitone.OxiTone.desktop`.
 
 Inspect the graph with `pw-link -l`, `pw-dump` or `wpctl status`.
 
