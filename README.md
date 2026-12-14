@@ -117,7 +117,7 @@ The tray icon is a StatusNotifierItem. KDE Plasma and most panels show it as is;
 
 Minimising works as usual (the window stays in the taskbar); only closing hides it to the tray.
 
-Profiles live in `$XDG_CONFIG_HOME/oxitone/profiles/{output,input}/<name>.json` (default `~/.config/oxitone`), and the built-ins are created on first start. `state.json` next to them keeps the active profiles, the selected devices, whether each pipeline is on, the window size, the colour scheme and whether to start minimised to tray. "Start at login" writes `$XDG_CONFIG_HOME/autostart/io.github.oxitone.OxiTone.desktop`.
+Profiles live in `$XDG_CONFIG_HOME/oxitone/profiles/{output,input}/<name>.json` (default `~/.config/oxitone`), and the built-ins are created on first start. `state.json` next to them keeps the active profiles, the selected devices, whether each pipeline is on, the window size, the colour scheme, whether to start minimised to tray, and whether the last run had a system tray (a hidden start waits for one at login). "Start at login" writes `$XDG_CONFIG_HOME/autostart/io.github.oxitone.OxiTone.desktop`.
 
 Inspect the graph with `pw-link -l`, `pw-dump` or `wpctl status`.
 

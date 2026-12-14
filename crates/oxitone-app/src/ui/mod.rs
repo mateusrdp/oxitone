@@ -109,13 +109,20 @@ pub fn run(
     app.restore_geometry(&window);
     if !start_hidden {
         app.show_window();
-    } else if !tray_host {
+    } else if !tray_host && !app.model.borrow().state.tray_seen {
         // Hidden with no tray, the window could only come back by
         // launching OxiTone again.
         log::warn!("no system tray: showing the window although it should start hidden");
         app.show_window();
+    } else if !tray_host {
+        // At login the panel registers its tray after autostart apps start.
+        log::info!("starting hidden: waiting for the system tray that the last run had");
+    }
+    if tray_host {
+        app.note_tray_seen();
     }
     let result = slint::run_event_loop_until_quit();
+    app.end_tray_record();
     // A hidden window saved its geometry when it hid.
     if app.is_window_shown() {
         app.save_geometry(&window);
@@ -217,6 +224,8 @@ struct Model {
     output: PipelineModel,
     input: PipelineModel,
     tray_host: bool,
+    /// A tray host was on the bus at some point during this run.
+    tray_seen_this_run: bool,
 }
 
 impl Model {
@@ -287,6 +296,7 @@ impl App {
             output: PipelineModel::new(context.output),
             input: PipelineModel::new(context.input),
             tray_host: context.tray_host,
+            tray_seen_this_run: false,
         };
         let app = Rc::new(App {
             window: window.as_weak(),

@@ -243,7 +243,7 @@ Each entry records the decision, the alternatives considered and the reason.
 
   None of these called for `ksni` directly. GNOME shows SNI items only with the AppIndicator extension, and plain X11 trays (XEmbed) are not supported; the README says so.
 
-## D45: tray visibility and state come from Rust
+## D45: tray visibility and state come from Rust *(the no-tray fallback at start refined by D69)*
 - **Decision:**
   - The tray's `visible` follows whether `org.kde.StatusNotifierWatcher` has an owner. The app asks once at start and then follows `NameOwnerChanged` on a thread blocked on the bus. Changes reach the UI through `invoke_from_event_loop`. `--hidden` with no tray shows the window, which could otherwise only come back by launching OxiTone again.
   - The tray shares no globals with the window, so the app pushes the window state, the pipeline switch and the profile list to it wherever it pushes them to the window. Profiles changed in the window (created, renamed, duplicated, deleted, switched) and the pipeline switch therefore show in the menu at once, and the other way round.
@@ -433,3 +433,14 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Reason:** a stored preference read at start-up covers every way of launching (launcher, terminal, AppImage) with one code path that already exists for `--hidden`.
 
 - **Verified** under Xvfb with a session bus and a minimal StatusNotifierWatcher: with the setting on, the tray item registered and no window was mapped; with it off, the window showed; with it on and no watcher, the window showed and the log said why. Turning the switch on in the popup wrote `"start_hidden": true`.
+
+## D69: a hidden start waits for a tray that the last run had
+- **Decision:** `state.json` keeps `tray_seen`: whether a tray host appeared during the last run. A hidden start (`--hidden`, "Start at login" or "Start minimised to tray") with no tray on the bus shows the window only if `tray_seen` is false. Otherwise it stays hidden, and the icon registers when the tray host appears (D45). `tray_seen` is set as soon as a tray appears, and cleared at exit only if none appeared during the whole run.
+- **Problem:** at login, the panel registers `org.kde.StatusNotifierWatcher` after autostart apps start. The fallback in D45 then always showed the window, so neither "Start at login" nor "Start minimised to tray" (D68) started hidden after a reboot.
+- **Alternatives:**
+  - Waiting a few seconds for a tray before showing the window: a timer, and no fixed time fits every login.
+  - Never showing the window on a hidden start: on a desktop with no tray, OxiTone would run with no visible sign.
+  - Showing the window and hiding it when the tray appears: the window flashes at every login.
+  - Keeping the last known tray state instead of "seen during the run": the panel often exits before OxiTone at logout, which would record no tray.
+- **Reason:** whether a desktop has a tray rarely changes between logins, so the last run predicts it without waiting. If the tray is removed, one hidden start shows nothing (launching OxiTone again shows the window), and the next one shows the window.
+- **Verified** under Xvfb with the watcher started 2 s after OxiTone: the first hidden start with no record showed the window and recorded the tray. The next starts with the setting and with `--hidden` stayed hidden and registered the icon. With no watcher at all, the start stayed hidden and cleared the record at exit. With the setting off, the window showed.

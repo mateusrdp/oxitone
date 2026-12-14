@@ -124,6 +124,9 @@ pub struct AppState {
     /// Every launch starts with only the tray icon, as with `--hidden`.
     #[serde(default)]
     pub start_hidden: bool,
+    /// A system tray appeared during the last run.
+    #[serde(default)]
+    pub tray_seen: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -165,6 +168,7 @@ impl Default for AppState {
             window: None,
             color_scheme: ColorScheme::default(),
             start_hidden: false,
+            tray_seen: false,
             extra: Map::new(),
         }
     }

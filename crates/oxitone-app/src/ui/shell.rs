@@ -171,6 +171,33 @@ impl App {
         self.model.borrow_mut().tray_host = available;
         self.tray.set_host_available(available);
         self.with_window(|window| window.global::<Host>().set_tray_available(available));
+        if available {
+            self.note_tray_seen();
+        }
+    }
+
+    /// Remembers that this desktop has a tray, so the next hidden start
+    /// waits for it instead of showing the window.
+    pub(super) fn note_tray_seen(&self) {
+        let mut model = self.model.borrow_mut();
+        model.tray_seen_this_run = true;
+        if !model.state.tray_seen {
+            model.state.tray_seen = true;
+            drop(model);
+            self.save_state();
+        }
+    }
+
+    /// At exit: a run that never had a tray makes the next hidden start
+    /// show the window again. Not cleared when the tray goes away, because
+    /// the panel often exits before OxiTone at logout.
+    pub(super) fn end_tray_record(&self) {
+        let mut model = self.model.borrow_mut();
+        if model.state.tray_seen && !model.tray_seen_this_run {
+            model.state.tray_seen = false;
+            drop(model);
+            self.save_state();
+        }
     }
 
     pub(super) fn push_tray_profiles(&self, kind: PipelineKind) {
