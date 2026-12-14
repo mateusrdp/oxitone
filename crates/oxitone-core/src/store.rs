@@ -121,6 +121,9 @@ pub struct AppState {
     pub window: Option<WindowState>,
     #[serde(default)]
     pub color_scheme: ColorScheme,
+    /// Every launch starts with only the tray icon, as with `--hidden`.
+    #[serde(default)]
+    pub start_hidden: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -161,6 +164,7 @@ impl Default for AppState {
             input: input_default(),
             window: None,
             color_scheme: ColorScheme::default(),
+            start_hidden: false,
             extra: Map::new(),
         }
     }
