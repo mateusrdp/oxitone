@@ -189,7 +189,7 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Alternatives:** sending per-parameter commands to the engine; loading profiles directly on the UI thread.
 - **Reason:** one code path for every kind of edit (sliders, curve, import, profile switch). A profile clone costs a few microseconds, far less than computing coefficients. Loading directly could read a profile while its latest edits still wait in the saver.
 
-## D36: device selection
+## D36: device selection *(what to follow: D70)*
 - **Decision:** the device selector offers "Follow system default" and every real sink (OxiTone's own nodes are never listed). Choosing a device pins the target (`Command::SetDevice`), stored as its node name in `state.json`. While a pinned device is missing, the pipeline follows the default as in D14 and the selector shows the device as "(not connected)"; it returns to the device when it reappears.
 - **Alternatives:** dropping the pin when the device disappears; moving streams with `target.object`.
 - **Reason:** unplugging a USB DAC should not lose the user's choice, and audio keeps playing on another device meanwhile.
@@ -444,3 +444,23 @@ Each entry records the decision, the alternatives considered and the reason.
   - Keeping the last known tray state instead of "seen during the run": the panel often exits before OxiTone at logout, which would record no tray.
 - **Reason:** whether a desktop has a tray rarely changes between logins, so the last run predicts it without waiting. If the tray is removed, one hidden start shows nothing (launching OxiTone again shows the window), and the next one shows the window.
 - **Verified** under Xvfb with the watcher started 2 s after OxiTone: the first hidden start with no record showed the window and recorded the tray. The next starts with the setting and with `--hidden` stayed hidden and registered the icon. With no watcher at all, the start stayed hidden and cleared the record at exit. With the setting off, the window showed.
+
+## D70: "Follow active device", the new default device selection
+- **Decision:** the device selector offers "Follow active device", "Follow system default" and the devices. Following the active device, the target is the device WirePlumber would make the default if OxiTone's node were not there, by WirePlumber's own rules: the effective default while it names a real device; otherwise the most recent configured default that is present and whose card route is not unplugged (`Route` parameter `available` is not `no`), then the current target, then the highest-`priority.session` available device. Each pipeline keeps that history in memory (16 entries), from the configured default seen at startup and every real device the configured default changes to. The hand-back at quit or when turned off writes the most recent choice, even if it is unplugged. It is the default: `state.json` stores `follow` (`active` or `default`) next to `device`, and a missing `follow` means `active`. A device chosen in the app falls back to following the active device while it is missing (D36 followed the system default).
+- **Problem (issue #24):** OxiTone holds the configured default, so WirePlumber's effective default is always OxiTone's node and its own device choice never shows. "Follow system default" therefore stayed on whatever device was the default at startup and ignored headphones being plugged in or reconnected.
+- **Alternatives:**
+  - Not taking the default and moving streams with `target.object`, as EasyEffects does: per-stream bookkeeping, rejected in D14.
+  - Reading WirePlumber's state file for its history: private to WirePlumber, and its format differs between 0.4 and 0.5.
+  - Persisting OxiTone's history in `state.json`: the configured default already carries the most recent choice across restarts, because the hand-back writes it. Older choices are lost at restart, which matters only when the most recent one is unavailable.
+  - Mapping an old `"device": null` to "Follow system default": that value was written by every install that never chose a device, so it did not express a choice, and the new behaviour is what such users expect.
+- **Reason:** following the active device matches what the desktop does without OxiTone, so plugging in or reconnecting a device the user picked before, or unplugging a jack, moves the audio as expected. Handing back the most recent choice rather than the target keeps a fallback from being ranked above the user's choice in WirePlumber's own history. A separate `follow` key keeps `device` readable by older versions.
+
+## D71: Pages are deployed by a workflow of their own, in a separate job
+- **Decision:** the repository site moved from the Release workflow's `repositories` job to a Pages workflow (`workflow_call` and `workflow_dispatch`, `main` only). Its `build` job downloads every final release, builds and signs the site and uploads it as `github-pages-<run attempt>`; a separate `deploy` job runs `deploy-pages` with that name. Release calls it for final releases, with the secrets inherited.
+- **Problem:** the 1.0.9 release was published, but Pages kept serving 1.0.8. In the first attempt, `deploy-pages` listed the run's artifacts 0.3 s after the upload finished, in the same job, and found none. Re-running the job then failed because `deploy-pages` finds the artifact by name, refuses more than one, and the first attempt's `github-pages` artifact is kept.
+- **Alternatives:**
+  - Keeping one job and retrying the deployment: a loop around an eventually consistent listing.
+  - Calling the Pages deployment API with the artifact id from `upload-pages-artifact`: reimplements `deploy-pages`, including its status polling.
+  - Deleting the earlier artifact before uploading: needs `actions: write` and still leaves the listing race.
+- **Reason:** a deployment job of its own is the setup `deploy-pages` documents, and the job boundary orders the listing after the upload is visible. One artifact name per attempt makes re-runs work. As the site is rebuilt from the releases alone (D62), running the workflow by hand redeploys it at any time without a release.
+

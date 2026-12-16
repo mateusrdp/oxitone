@@ -41,7 +41,7 @@ The workflow refuses versions that already exist or are not newer than the lates
 | | `oxitone_X.Y.Z-1_amd64.deb` |
 | | `oxitone-X.Y.Z-1.x86_64.rpm`, signed |
 | | `OxiTone-X.Y.Z-x86_64.AppImage` and its `.zsync` (for AppImage updates) |
-| repositories | apt and dnf repositories rebuilt from every final release, signed, deployed to Pages |
+| repositories | the Pages workflow (below): apt and dnf repositories rebuilt from every final release, signed, deployed to Pages |
 
 Pre-releases (`X.Y.Z-something`) stop after the GitHub release, so repository users and AppImage updates only get final releases. In package versions a pre-release is written `X.Y.Z~something`, which sorts before `X.Y.Z`.
 
@@ -56,6 +56,15 @@ Pre-releases (`X.Y.Z-something`) stop after the GitHub release, so repository us
 | test | `debian:sid`, `fedora:latest`, `almalinux:9` | installs the package file, then from the repository (and checks that a wrong key is refused), then runs the AppImage |
 
 It also runs on pull requests that change packaging (`packaging/`, `data/`, the manifests, the workflows), so breakage shows before a release (D61).
+
+## The Pages workflow
+
+| Job | Does |
+|---|---|
+| build | downloads the `.deb` and `.rpm` of every final release, `packaging/build-site.sh`, uploads the site as `github-pages-<attempt>` |
+| deploy | deploys that artifact to Pages |
+
+Release calls it for final releases. It can also be started by hand (**Actions → Pages → Run workflow**, on `main`) to redeploy the repositories without releasing, for example after a failed deployment. Re-running a failed `deploy` job works too: each attempt uploads its own artifact.
 
 ## The site
 

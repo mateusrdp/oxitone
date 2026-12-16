@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use pipewire::core::{CoreRc, PW_ID_CORE};
+use pipewire::device::{Device as DeviceProxy, DeviceListener};
 use pipewire::metadata::{Metadata, MetadataListener};
 use pipewire::node::{Node, NodeListener};
 use pipewire::registry::{GlobalObject, RegistryRc};
@@ -17,20 +18,22 @@ use pipewire::spa::utils::result::AsyncSeq;
 use pipewire::types::ObjectType;
 use pipewire::{channel, context::ContextRc, main_loop::MainLoopRc};
 
-use oxitone_core::{ChainController, ChannelLayout, PipelineKind, Profile, Registry};
+use oxitone_core::{
+    ChainController, ChannelLayout, DeviceSelection, PipelineKind, Profile, Registry,
+};
 
 use crate::Error;
 use crate::graph::{Graph, LinkInfo, NodeInfo, PortDirection, PortInfo};
 use crate::pipeline::{Defaults, Pipeline, Spec};
-use crate::volume;
+use crate::{route, volume};
 
 /// Requests from the application to the PipeWire thread.
 #[derive(Debug)]
 pub enum Command {
     /// Apply a profile to a pipeline.
     SetProfile(PipelineKind, Box<Profile>),
-    /// Use this device (node name), or follow the system default.
-    SetDevice(PipelineKind, Option<String>),
+    /// Use a device (node name), or follow the active or default device.
+    SetDevice(PipelineKind, DeviceSelection),
     /// Turn a pipeline on or off.
     SetEnabled(PipelineKind, bool),
     /// Remove every OxiTone object, restore the default device and stop.
@@ -75,8 +78,7 @@ pub struct Device {
 #[derive(Debug, Clone)]
 pub struct PipelineConfig {
     pub profile: Profile,
-    /// Device to use; `None` follows the system default.
-    pub device: Option<String>,
+    pub device: DeviceSelection,
     pub enabled: bool,
 }
 
@@ -100,9 +102,9 @@ impl EngineHandle {
         self.send(Command::SetProfile(kind, Box::new(profile)))
     }
 
-    /// Uses `device` (a node name from [`Event::Devices`]), or follows the
-    /// system default with `None`.
-    pub fn set_device(&self, kind: PipelineKind, device: Option<String>) -> Result<(), Error> {
+    /// Uses a device (a node name from [`Event::Devices`]), or follows the
+    /// active or default device.
+    pub fn set_device(&self, kind: PipelineKind, device: DeviceSelection) -> Result<(), Error> {
         self.send(Command::SetDevice(kind, device))
     }
 
@@ -216,6 +218,12 @@ struct Engine {
     /// the sink has reported all it will, and a sink that reported none is
     /// taken as unity.
     sink_syncs: RefCell<Vec<(AsyncSeq, u32)>>,
+    /// Cards whose route availability is followed, by device id.
+    card_watchers: RefCell<HashMap<u32, CardWatcher>>,
+    /// Syncs sent after subscribing to a card's routes. The first
+    /// reconciliation waits for them, so it does not pick an unplugged
+    /// device.
+    card_syncs: RefCell<Vec<AsyncSeq>>,
     pipelines: RefCell<Pipelines>,
     scheduler: Rc<Scheduler>,
     /// Set once the initial registry contents and default-device metadata
@@ -224,6 +232,8 @@ struct Engine {
     /// Sync sent right after binding the default metadata; its reply means
     /// the initial properties have arrived.
     metadata_sync: Cell<Option<AsyncSeq>>,
+    /// Whether that reply arrived.
+    metadata_known: Cell<bool>,
     shutdown: Cell<Option<(Shutdown, AsyncSeq)>>,
 }
 
@@ -232,6 +242,12 @@ struct Engine {
 struct SinkWatcher {
     _listener: NodeListener,
     _proxy: Node,
+}
+
+/// A bound card and the listener that reports its routes.
+struct CardWatcher {
+    _listener: DeviceListener,
+    _proxy: DeviceProxy,
 }
 
 /// Teardown runs in stages, each confirmed by a server roundtrip and each
@@ -276,6 +292,8 @@ fn run(
         metadata: RefCell::new(None),
         sink_watchers: RefCell::default(),
         sink_syncs: RefCell::default(),
+        card_watchers: RefCell::default(),
+        card_syncs: RefCell::default(),
         pipelines: RefCell::new(Pipelines {
             output: new_pipeline(PipelineKind::Output, config.output),
             input: new_pipeline(PipelineKind::Input, config.input),
@@ -283,6 +301,7 @@ fn run(
         scheduler: scheduler.clone(),
         ready: Cell::new(false),
         metadata_sync: Cell::new(None),
+        metadata_known: Cell::new(false),
         shutdown: Cell::new(None),
     });
 
@@ -330,10 +349,17 @@ fn run(
                     }
                     return;
                 }
-                if engine.metadata_sync.get() == Some(seq) {
+                let card_synced = {
+                    let mut syncs = engine.card_syncs.borrow_mut();
+                    let at = syncs.iter().position(|s| *s == seq);
+                    at.map(|i| syncs.swap_remove(i)).is_some()
+                };
+                if card_synced {
+                    engine.check_ready();
+                } else if engine.metadata_sync.get() == Some(seq) {
                     engine.metadata_sync.set(None);
-                    engine.ready.set(true);
-                    engine.scheduler.request();
+                    engine.metadata_known.set(true);
+                    engine.check_ready();
                 } else if engine.scheduler.complete(seq) {
                     // Without a session manager there is no default metadata;
                     // start once the initial registry roundtrip is complete.
@@ -371,6 +397,7 @@ fn run(
             })
             .global_remove(move |id| {
                 engine_remove.sink_watchers.borrow_mut().remove(&id);
+                engine_remove.card_watchers.borrow_mut().remove(&id);
                 if engine_remove.graph.borrow_mut().remove(id) {
                     engine_remove.scheduler.request();
                 }
@@ -440,6 +467,15 @@ impl Engine {
         }
     }
 
+    /// Starts reconciling once the default metadata and the routes of the
+    /// cards present at startup are known.
+    fn check_ready(&self) {
+        if !self.ready.get() && self.metadata_known.get() && self.card_syncs.borrow().is_empty() {
+            self.ready.set(true);
+            self.scheduler.request();
+        }
+    }
+
     fn reconcile(&self) {
         let (graph, defaults, metadata) = (
             self.graph.borrow(),
@@ -471,6 +507,11 @@ impl Engine {
                         .get("priority.session")
                         .and_then(|p| p.parse().ok())
                         .unwrap_or(0),
+                    route: props.get("device.id").and_then(|d| d.parse().ok()).zip(
+                        props
+                            .get("card.profile.device")
+                            .and_then(|d| d.parse().ok()),
+                    ),
                 };
                 let watch = node.is_device_for(PipelineKind::Output);
                 graph.insert_node(node);
@@ -515,6 +556,10 @@ impl Engine {
                     input_port,
                 });
             }
+            ObjectType::Device if props.get("media.class") == Some("Audio/Device") => {
+                drop(graph);
+                self.watch_card(registry, global);
+            }
             ObjectType::Metadata if props.get("metadata.name") == Some("default") => {
                 drop(graph);
                 self.bind_default_metadata(registry, global);
@@ -558,6 +603,53 @@ impl Engine {
         self.sink_watchers.borrow_mut().insert(
             id,
             SinkWatcher {
+                _listener: listener,
+                _proxy: proxy,
+            },
+        );
+    }
+
+    /// Follows which of a card's routes are plugged in, so that following
+    /// the active device skips an unplugged headphone jack.
+    fn watch_card(self: &Rc<Self>, registry: &RegistryRc, global: &GlobalObject<&DictRef>) {
+        let id = global.id;
+        let proxy: DeviceProxy = match registry.bind(global) {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!("cannot follow the routes of device {id}: {e}");
+                return;
+            }
+        };
+        let engine = Rc::downgrade(self);
+        let listener = proxy
+            .add_listener_local()
+            .param(move |_, _, _, _, param| {
+                let (Some(engine), Some((profile_device, available))) = (
+                    engine.upgrade(),
+                    param.and_then(|p| route::availability_of(p.as_bytes())),
+                ) else {
+                    return;
+                };
+                let changed =
+                    engine
+                        .graph
+                        .borrow_mut()
+                        .set_route_available(id, profile_device, available);
+                if changed {
+                    engine.scheduler.request();
+                }
+            })
+            .register();
+        proxy.subscribe_params(&[ParamType::Route]);
+        if !self.ready.get() {
+            match self.scheduler.core.sync(0) {
+                Ok(seq) => self.card_syncs.borrow_mut().push(seq),
+                Err(e) => log::warn!("core sync failed: {e}"),
+            }
+        }
+        self.card_watchers.borrow_mut().insert(
+            id,
+            CardWatcher {
                 _listener: listener,
                 _proxy: proxy,
             },
