@@ -15,7 +15,7 @@ Done:
 - A native Rust biquad engine. It processes channels in parallel with SIMD (runtime CPU detection, no `target-cpu=native`) and is allocation-free on the audio thread.
 - A 32-band 1/3-octave graphic EQ with band-interaction compensation, and a parametric EQ with an unlimited number of bands (bell, shelves, pass filters, notch, band pass, all pass).
 - Click-free parameter changes through a 10 ms crossfade.
-- PipeWire output pipeline: apps → virtual sink "OxiTone Output" → one N-channel `pw_filter` running Graphic EQ → Parametric EQ → the default device. It handles any channel layout the device exposes and follows default-device changes.
+- PipeWire output pipeline: apps → virtual sink "OxiTone Output" → one N-channel `pw_filter` running Graphic EQ → Parametric EQ → the active device. It handles any channel layout the device exposes and follows device changes, hotplug and unplugged jacks.
 - PipeWire input pipeline (off until turned on): the capture device → its own chain → virtual source "OxiTone Input", which becomes the default source so apps record the processed microphone. Neither pipeline ever uses OxiTone's own nodes or a sink monitor as its device, so they cannot feed each other.
 - A plugin registry: a new plugin needs only its implementation plus one registration line. Each plugin can be bypassed without clicks.
 - Channel groups: settings are linked across all channels by default and can be split by speaker role (front, centre, LFE, surrounds, rears) or into individual channels.
@@ -23,7 +23,7 @@ Done:
 - Volume: while the output pipeline is on, OxiTone Output's volume is the master. It starts at the device's volume and sounds the same as the device at that volume without processing, and the device's own volume is not changed (it is cancelled, not written).
 - Equalizer APO / AutoEQ `ParametricEQ.txt` import and export.
 - A Slint UI:
-  - Output and Input tabs, each with its own on/off switch, device selector (follow the system default or a fixed device) and profile management (create, rename, duplicate, delete);
+  - Output and Input tabs, each with its own on/off switch, device selector (follow the active device, follow the system default, or a fixed device) and profile management (create, rename, duplicate, delete);
   - the plugin list with bypass switches and a channel-group selector that follows the device's layout;
   - graphic EQ sliders, and a parametric band table with Equalizer APO import and export. Gain and Q each have a knob next to their field: drag up or scroll up to raise the value, and pinch in to raise Q (out to lower it). Pinching on the curve also changes Q;
   - response curves for each plugin and for the whole chain. The parametric curve is editable: drag a point for frequency and gain, scroll or pinch for Q, double-click to add a band, right-click for type and delete, and use the arrow keys (Shift for fine steps) and Page Up/Down to nudge the selected band. The keys work wherever you last used the view, apart from inside a text field;
