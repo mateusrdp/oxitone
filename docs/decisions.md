@@ -455,3 +455,12 @@ Each entry records the decision, the alternatives considered and the reason.
   - Mapping an old `"device": null` to "Follow system default": that value was written by every install that never chose a device, so it did not express a choice, and the new behaviour is what such users expect.
 - **Reason:** following the active device matches what the desktop does without OxiTone, so plugging in or reconnecting a device the user picked before, or unplugging a jack, moves the audio as expected. Handing back the most recent choice rather than the target keeps a fallback from being ranked above the user's choice in WirePlumber's own history. A separate `follow` key keeps `device` readable by older versions.
 
+## D71: Pages are deployed by a workflow of their own, in a separate job
+- **Decision:** the repository site moved from the Release workflow's `repositories` job to a Pages workflow (`workflow_call` and `workflow_dispatch`, `main` only). Its `build` job downloads every final release, builds and signs the site and uploads it as `github-pages-<run attempt>`; a separate `deploy` job runs `deploy-pages` with that name. Release calls it for final releases, with the secrets inherited.
+- **Problem:** the 1.0.9 release was published, but Pages kept serving 1.0.8. In the first attempt, `deploy-pages` listed the run's artifacts 0.3 s after the upload finished, in the same job, and found none. Re-running the job then failed because `deploy-pages` finds the artifact by name, refuses more than one, and the first attempt's `github-pages` artifact is kept.
+- **Alternatives:**
+  - Keeping one job and retrying the deployment: a loop around an eventually consistent listing.
+  - Calling the Pages deployment API with the artifact id from `upload-pages-artifact`: reimplements `deploy-pages`, including its status polling.
+  - Deleting the earlier artifact before uploading: needs `actions: write` and still leaves the listing race.
+- **Reason:** a deployment job of its own is the setup `deploy-pages` documents, and the job boundary orders the listing after the upload is visible. One artifact name per attempt makes re-runs work. As the site is rebuilt from the releases alone (D62), running the workflow by hand redeploys it at any time without a release.
+
