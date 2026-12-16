@@ -12,6 +12,14 @@ pub const OWN_NODE_PREFIX: &str = "oxitone_";
 const SINK_CLASS: &str = "Audio/Sink";
 const SOURCE_CLASSES: [&str; 2] = ["Audio/Source", "Audio/Source/Virtual"];
 
+/// The class a card profile lists for the devices of a `kind` pipeline.
+fn card_class(kind: PipelineKind) -> &'static str {
+    match kind {
+        PipelineKind::Output => SINK_CLASS,
+        PipelineKind::Input => SOURCE_CLASSES[0],
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeInfo {
     pub id: u32,
@@ -20,9 +28,11 @@ pub struct NodeInfo {
     pub media_class: String,
     /// `priority.session`, used to pick a fallback device.
     pub priority: i64,
-    /// The card device and profile device (`device.id`,
-    /// `card.profile.device`) whose route carries this node, if any.
-    pub route: Option<(u32, i32)>,
+    /// The card (`device.id`) the node belongs to, if any.
+    pub card: Option<u32>,
+    /// The card's profile device (`card.profile.device`) whose route
+    /// carries this node, if any.
+    pub profile_device: Option<i32>,
 }
 
 impl NodeInfo {
@@ -83,8 +93,18 @@ pub struct Graph {
     links: BTreeMap<u32, LinkInfo>,
     /// Linear gain each watched sink applies, once it has reported one.
     volumes: BTreeMap<u32, f32>,
-    /// Route availability per card device, by profile device.
-    routes: BTreeMap<u32, BTreeMap<i32, bool>>,
+    cards: BTreeMap<u32, Card>,
+}
+
+/// An `Audio/Device`: an ALSA card or a Bluetooth device.
+#[derive(Debug)]
+struct Card {
+    /// `device.name`, stable across restarts and profile changes.
+    name: String,
+    /// Route availability by profile device.
+    routes: BTreeMap<i32, bool>,
+    /// Node classes the active profile provides; `None` until reported.
+    classes: Option<Vec<String>>,
 }
 
 impl Graph {
@@ -100,10 +120,21 @@ impl Graph {
         self.links.insert(link.id, link);
     }
 
+    pub fn insert_card(&mut self, id: u32, name: String) {
+        self.cards.insert(
+            id,
+            Card {
+                name,
+                routes: BTreeMap::new(),
+                classes: None,
+            },
+        );
+    }
+
     /// Removes a global of any kind. Returns whether it was tracked.
     pub fn remove(&mut self, id: u32) -> bool {
         self.volumes.remove(&id);
-        self.routes.remove(&id).is_some()
+        self.cards.remove(&id).is_some()
             || self.nodes.remove(&id).is_some()
             || self.ports.remove(&id).is_some()
             || self.links.remove(&id).is_some()
@@ -140,23 +171,64 @@ impl Graph {
         profile_device: i32,
         available: bool,
     ) -> bool {
-        self.routes
-            .entry(device)
-            .or_default()
-            .insert(profile_device, available)
-            != Some(available)
+        self.cards
+            .get_mut(&device)
+            .is_some_and(|card| card.routes.insert(profile_device, available) != Some(available))
+    }
+
+    /// Records the node classes a card's active profile provides. Returns
+    /// whether they changed.
+    pub fn set_card_classes(&mut self, device: u32, classes: Vec<String>) -> bool {
+        self.cards.get_mut(&device).is_some_and(|card| {
+            let classes = Some(classes);
+            card.classes != classes && {
+                card.classes = classes;
+                true
+            }
+        })
+    }
+
+    /// The name of the card a node belongs to.
+    pub fn card_name(&self, node: &NodeInfo) -> Option<&str> {
+        self.cards.get(&node.card?).map(|c| c.name.as_str())
+    }
+
+    /// Where a card named `card` now leads for a `kind` pipeline: its
+    /// highest-priority available device, or any device of it. `Pending`
+    /// while its active profile provides such a device that has not
+    /// appeared yet, as during a profile change.
+    pub fn card_device(&self, card: &str, kind: PipelineKind) -> CardDevice<'_> {
+        let Some((&id, info)) = self.cards.iter().find(|(_, c)| c.name == card) else {
+            return CardDevice::None;
+        };
+        let devices = || self.devices(kind).filter(|n| n.card == Some(id));
+        let best = devices()
+            .filter(|n| self.is_available(n))
+            .max_by_key(|n| n.priority)
+            .or_else(|| devices().max_by_key(|n| n.priority));
+        match best {
+            Some(node) => CardDevice::Device(node),
+            None if info
+                .classes
+                .as_ref()
+                .is_some_and(|c| c.iter().any(|c| c == card_class(kind))) =>
+            {
+                CardDevice::Pending
+            }
+            None => CardDevice::None,
+        }
     }
 
     /// Whether audio can reach the node: false only when its route is known
     /// to be unplugged. Nodes without a route (virtual devices, Bluetooth
     /// without routes) count as available, as in WirePlumber.
     pub fn is_available(&self, node: &NodeInfo) -> bool {
-        let Some((device, profile_device)) = node.route else {
+        let (Some(card), Some(profile_device)) = (node.card, node.profile_device) else {
             return true;
         };
-        self.routes
-            .get(&device)
-            .and_then(|r| r.get(&profile_device))
+        self.cards
+            .get(&card)
+            .and_then(|c| c.routes.get(&profile_device))
             .copied()
             .unwrap_or(true)
     }
@@ -234,6 +306,14 @@ impl Graph {
     }
 }
 
+/// What a card offers a pipeline; see [`Graph::card_device`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardDevice<'g> {
+    Device(&'g NodeInfo),
+    Pending,
+    None,
+}
+
 /// Pairs output ports with input ports channel by channel. Ports match on
 /// `audio.channel`; if the names do not line up one to one (unnamed or
 /// duplicated channels), they are paired by index instead.
@@ -293,7 +373,8 @@ mod tests {
             description: "X".into(),
             media_class: "Audio/Sink".into(),
             priority: 0,
-            route: None,
+            card: None,
+            profile_device: None,
         });
         g.insert_port(port(12, 10, 1, PortDirection::In, "FR", false));
         g.insert_port(port(11, 10, 0, PortDirection::In, "FL", false));
@@ -332,7 +413,8 @@ mod tests {
             description: String::new(),
             media_class: class.into(),
             priority: 0,
-            route: None,
+            card: None,
+            profile_device: None,
         }
     }
 
@@ -376,8 +458,10 @@ mod tests {
     #[test]
     fn only_a_known_unplugged_route_makes_a_node_unavailable() {
         let mut g = Graph::default();
+        g.insert_card(40, "alsa_card.pci".into());
         let headphones = NodeInfo {
-            route: Some((40, 1)),
+            card: Some(40),
+            profile_device: Some(1),
             ..node(41, "alsa_output.headphones", "Audio/Sink")
         };
         let virtual_sink = node(42, "virtual", "Audio/Sink");
@@ -391,6 +475,37 @@ mod tests {
         assert!(g.set_route_available(40, 1, false));
         assert!(g.remove(40));
         assert!(g.is_available(&headphones));
+    }
+
+    #[test]
+    fn a_card_leads_to_its_device_or_waits_for_it_during_a_profile_change() {
+        let mut g = Graph::default();
+        let out = PipelineKind::Output;
+        assert_eq!(g.card_device("alsa_card.pci", out), CardDevice::None);
+        g.insert_card(40, "alsa_card.pci".into());
+        // Classes not reported yet: nothing to wait for.
+        assert_eq!(g.card_device("alsa_card.pci", out), CardDevice::None);
+        assert!(g.set_card_classes(40, vec!["Audio/Sink".into()]));
+        assert!(!g.set_card_classes(40, vec!["Audio/Sink".into()]));
+        assert_eq!(g.card_device("alsa_card.pci", out), CardDevice::Pending);
+        assert_eq!(
+            g.card_device("alsa_card.pci", PipelineKind::Input),
+            CardDevice::None
+        );
+        let stereo = NodeInfo {
+            card: Some(40),
+            ..node(41, "alsa_output.pci.analog-stereo", "Audio/Sink")
+        };
+        g.insert_node(stereo.clone());
+        assert_eq!(g.card_name(&stereo), Some("alsa_card.pci"));
+        assert_eq!(
+            g.card_device("alsa_card.pci", out),
+            CardDevice::Device(&stereo)
+        );
+        // An "off" profile provides nothing.
+        g.remove(41);
+        assert!(g.set_card_classes(40, Vec::new()));
+        assert_eq!(g.card_device("alsa_card.pci", out), CardDevice::None);
     }
 
     #[test]
