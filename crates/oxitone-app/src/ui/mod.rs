@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use oxitone_core::groups::ALL;
 use oxitone_core::{
-    AppState, ChannelGroups, ChannelLayout, Grouping, PipelineKind, Plugin, PluginSettings,
-    Profile, Registry, Saver,
+    AppState, ChannelGroups, ChannelLayout, DeviceSelection, Follow, Grouping, PipelineKind,
+    Plugin, PluginSettings, Profile, Registry, Saver,
 };
 use oxitone_pw::{Device, EngineHandle, Event};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -34,6 +34,11 @@ const TABS: [PipelineKind; 2] = [PipelineKind::Output, PipelineKind::Input];
 /// Assumed until the engine reports the graph's rate.
 const DEFAULT_RATE: f64 = 48_000.0;
 const GROUPINGS: [Grouping; 3] = [Grouping::Linked, Grouping::Roles, Grouping::Individual];
+/// The device selector's first entries, before the devices.
+const FOLLOW_ENTRIES: [(&str, Follow); 2] = [
+    ("Follow active device", Follow::Active),
+    ("Follow system default", Follow::Default),
+];
 
 /// A pipeline's profiles at start-up.
 pub struct PipelineStart {
@@ -455,23 +460,30 @@ impl App {
     fn push_devices(&self, window: &MainWindow) {
         let model = self.model.borrow();
         let current = model.current();
-        let pinned = model.state.pipeline(model.tab).device.as_deref();
-        let mut entries: Vec<SharedString> = vec!["Follow system default".into()];
+        let mut entries: Vec<SharedString> = FOLLOW_ENTRIES
+            .iter()
+            .map(|(label, _)| SharedString::from(*label))
+            .collect();
         entries.extend(
             current
                 .devices
                 .iter()
                 .map(|d| SharedString::from(d.description.as_str())),
         );
-        let index = match pinned {
-            None => 0,
-            Some(name) => match current.devices.iter().position(|d| d.name == name) {
-                Some(i) => i + 1,
-                None => {
-                    entries.push(format!("{name} (not connected)").into());
-                    entries.len() - 1
+        let index = match model.state.pipeline(model.tab).selection() {
+            DeviceSelection::Follow(follow) => FOLLOW_ENTRIES
+                .iter()
+                .position(|(_, f)| *f == follow)
+                .unwrap_or_default(),
+            DeviceSelection::Device(name) => {
+                match current.devices.iter().position(|d| d.name == name) {
+                    Some(i) => FOLLOW_ENTRIES.len() + i,
+                    None => {
+                        entries.push(format!("{name} (not connected)").into());
+                        entries.len() - 1
+                    }
                 }
-            },
+            }
         };
         let host = window.global::<Host>();
         host.set_devices(string_model(entries));
@@ -717,15 +729,18 @@ impl App {
         let (kind, device) = {
             let mut model = self.model.borrow_mut();
             let kind = model.tab;
-            let device = match usize::try_from(index) {
-                Ok(0) | Err(_) => None,
-                Ok(i) => match model.current().devices.get(i - 1) {
-                    Some(d) => Some(d.name.clone()),
-                    // The "not connected" entry keeps the pinned device.
+            let Ok(index) = usize::try_from(index) else {
+                return;
+            };
+            let device = match FOLLOW_ENTRIES.get(index) {
+                Some((_, follow)) => DeviceSelection::Follow(*follow),
+                None => match model.current().devices.get(index - FOLLOW_ENTRIES.len()) {
+                    Some(d) => DeviceSelection::Device(d.name.clone()),
+                    // The "not connected" entry keeps the chosen device.
                     None => return,
                 },
             };
-            model.state.pipeline_mut(kind).device = device.clone();
+            model.state.pipeline_mut(kind).set_selection(device.clone());
             (kind, device)
         };
         self.with_engine(|engine| engine.set_device(kind, device));

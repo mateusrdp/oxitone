@@ -147,7 +147,7 @@ fn main() -> ExitCode {
         let state = state.pipeline(kind);
         PipelineConfig {
             profile: start.profile.clone(),
-            device: state.device.clone(),
+            device: state.selection(),
             enabled: state.enabled,
         }
     };

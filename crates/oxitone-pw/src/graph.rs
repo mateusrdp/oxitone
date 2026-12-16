@@ -20,6 +20,9 @@ pub struct NodeInfo {
     pub media_class: String,
     /// `priority.session`, used to pick a fallback device.
     pub priority: i64,
+    /// The card device and profile device (`device.id`,
+    /// `card.profile.device`) whose route carries this node, if any.
+    pub route: Option<(u32, i32)>,
 }
 
 impl NodeInfo {
@@ -80,6 +83,8 @@ pub struct Graph {
     links: BTreeMap<u32, LinkInfo>,
     /// Linear gain each watched sink applies, once it has reported one.
     volumes: BTreeMap<u32, f32>,
+    /// Route availability per card device, by profile device.
+    routes: BTreeMap<u32, BTreeMap<i32, bool>>,
 }
 
 impl Graph {
@@ -98,7 +103,8 @@ impl Graph {
     /// Removes a global of any kind. Returns whether it was tracked.
     pub fn remove(&mut self, id: u32) -> bool {
         self.volumes.remove(&id);
-        self.nodes.remove(&id).is_some()
+        self.routes.remove(&id).is_some()
+            || self.nodes.remove(&id).is_some()
             || self.ports.remove(&id).is_some()
             || self.links.remove(&id).is_some()
     }
@@ -124,6 +130,35 @@ impl Graph {
     /// The gain a sink applies; `None` until it has reported one.
     pub fn volume(&self, node: u32) -> Option<f32> {
         self.volumes.get(&node).copied()
+    }
+
+    /// Records whether a card device's route for `profile_device` is
+    /// available. Returns whether it changed.
+    pub fn set_route_available(
+        &mut self,
+        device: u32,
+        profile_device: i32,
+        available: bool,
+    ) -> bool {
+        self.routes
+            .entry(device)
+            .or_default()
+            .insert(profile_device, available)
+            != Some(available)
+    }
+
+    /// Whether audio can reach the node: false only when its route is known
+    /// to be unplugged. Nodes without a route (virtual devices, Bluetooth
+    /// without routes) count as available, as in WirePlumber.
+    pub fn is_available(&self, node: &NodeInfo) -> bool {
+        let Some((device, profile_device)) = node.route else {
+            return true;
+        };
+        self.routes
+            .get(&device)
+            .and_then(|r| r.get(&profile_device))
+            .copied()
+            .unwrap_or(true)
     }
 
     pub fn node_by_name(&self, name: &str) -> Option<&NodeInfo> {
@@ -258,6 +293,7 @@ mod tests {
             description: "X".into(),
             media_class: "Audio/Sink".into(),
             priority: 0,
+            route: None,
         });
         g.insert_port(port(12, 10, 1, PortDirection::In, "FR", false));
         g.insert_port(port(11, 10, 0, PortDirection::In, "FL", false));
@@ -296,6 +332,7 @@ mod tests {
             description: String::new(),
             media_class: class.into(),
             priority: 0,
+            route: None,
         }
     }
 
@@ -334,6 +371,26 @@ mod tests {
         assert_eq!(g.volume(3), Some(0.343));
         assert!(g.remove(3));
         assert_eq!(g.volume(3), None);
+    }
+
+    #[test]
+    fn only_a_known_unplugged_route_makes_a_node_unavailable() {
+        let mut g = Graph::default();
+        let headphones = NodeInfo {
+            route: Some((40, 1)),
+            ..node(41, "alsa_output.headphones", "Audio/Sink")
+        };
+        let virtual_sink = node(42, "virtual", "Audio/Sink");
+        assert!(g.is_available(&headphones));
+        assert!(g.set_route_available(40, 1, false));
+        assert!(!g.set_route_available(40, 1, false));
+        assert!(!g.is_available(&headphones));
+        assert!(g.is_available(&virtual_sink));
+        assert!(g.set_route_available(40, 1, true));
+        assert!(g.is_available(&headphones));
+        assert!(g.set_route_available(40, 1, false));
+        assert!(g.remove(40));
+        assert!(g.is_available(&headphones));
     }
 
     #[test]

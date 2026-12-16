@@ -16,7 +16,10 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use oxitone_core::{Chain, ChainController, ChannelLayout, PipelineKind, Profile, StateSender};
+use oxitone_core::{
+    Chain, ChainController, ChannelLayout, DeviceSelection, Follow, PipelineKind, Profile,
+    StateSender,
+};
 use pipewire::core::CoreRc;
 use pipewire::link::Link;
 use pipewire::metadata::Metadata;
@@ -28,13 +31,15 @@ use pipewire::spa::pod::Pod;
 
 use crate::engine::{Device, Event, Scheduler};
 use crate::filter::{DspFilter, FilterConfig};
-use crate::graph::{Graph, NodeInfo, PortDirection, match_ports};
+use crate::graph::{Graph, NodeInfo, OWN_NODE_PREFIX, PortDirection, match_ports};
 use crate::volume::{MIN_GAIN, props_pod};
 
 /// Rate assumed until the process callback has reported the real one.
 const INITIAL_RATE: u32 = 48_000;
 /// Largest quantum PipeWire allows by default; only informs `prepare`.
 const MAX_FRAMES: usize = 8192;
+/// Past system default choices kept for following the active device.
+const HISTORY_LEN: usize = 16;
 
 /// What differs between the output and the input pipeline.
 #[derive(Debug)]
@@ -135,6 +140,68 @@ impl Defaults {
     }
 }
 
+/// The device the session manager would make the default without OxiTone's
+/// node, by WirePlumber's rules: while the effective default is a real
+/// device, that is its own choice; otherwise the most recent choice in
+/// `history` that is plugged in, then the current target, then the
+/// highest-priority device. Unplugged routes are skipped throughout.
+fn active_device<'g>(
+    graph: &'g Graph,
+    kind: PipelineKind,
+    defaults: &DefaultDevice,
+    history: &[String],
+    target: Option<&str>,
+) -> Option<&'g NodeInfo> {
+    let active = |name: &str| {
+        graph
+            .node_by_name(name)
+            .filter(|n| n.is_device_for(kind) && graph.is_available(n))
+    };
+    defaults
+        .effective
+        .as_deref()
+        .and_then(active)
+        .or_else(|| history.iter().find_map(|n| active(n)))
+        .or_else(|| target.and_then(active))
+        .or_else(|| {
+            graph
+                .devices(kind)
+                .filter(|n| graph.is_available(n))
+                .max_by_key(|n| n.priority)
+        })
+        // With every route unplugged, any device beats none.
+        .or_else(|| graph.devices(kind).max_by_key(|n| n.priority))
+}
+
+/// Moves `name` to the front of a choice history, as WirePlumber's
+/// default-node stack does. OxiTone's own nodes are not choices.
+fn remember(history: &mut Vec<String>, name: &str) {
+    if name.starts_with(OWN_NODE_PREFIX) {
+        return;
+    }
+    history.retain(|n| n != name);
+    history.insert(0, name.to_owned());
+    history.truncate(HISTORY_LEN);
+}
+
+/// Follows the system default; while OxiTone's own node is the default (the
+/// normal state), keeps the current target, falling back to the
+/// highest-priority device if that disappears.
+fn default_device<'g>(
+    graph: &'g Graph,
+    kind: PipelineKind,
+    defaults: &DefaultDevice,
+    target: Option<&str>,
+) -> Option<&'g NodeInfo> {
+    let device = |name: &str| graph.node_by_name(name).filter(|n| n.is_device_for(kind));
+    defaults
+        .effective
+        .as_deref()
+        .and_then(device)
+        .or_else(|| target.and_then(device))
+        .or_else(|| graph.devices(kind).max_by_key(|n| n.priority))
+}
+
 /// Parses the `{"name": "..."}` JSON used by default-device metadata.
 pub fn parse_default_name(value: Option<&str>) -> Option<String> {
     let json: serde_json::Value = serde_json::from_str(value?).ok()?;
@@ -212,8 +279,14 @@ pub struct Pipeline {
     controller: ChainController,
     /// Name of the device the chain plays to or records from.
     target: Option<String>,
-    /// Device chosen in the app; `None` follows the system default.
-    pinned: Option<String>,
+    /// What the app selected: a device, or what to follow.
+    selection: DeviceSelection,
+    /// Devices the user made the system default, most recent first. While
+    /// OxiTone's node holds the default, the session manager's own choice is
+    /// hidden; this history reproduces it.
+    history: Vec<String>,
+    /// The configured default as last seen, to notice the user's choices.
+    seen_configured: Option<String>,
     /// Whether the pipeline is on. While off, OxiTone's nodes are removed
     /// and the system default goes back to the target device.
     enabled: bool,
@@ -236,7 +309,7 @@ impl Pipeline {
         scheduler: Rc<Scheduler>,
         events: Rc<dyn Fn(Event)>,
         controller: ChainController,
-        pinned: Option<String>,
+        selection: DeviceSelection,
         enabled: bool,
     ) -> Self {
         Pipeline {
@@ -246,7 +319,9 @@ impl Pipeline {
             events,
             controller,
             target: None,
-            pinned,
+            selection,
+            history: Vec::new(),
+            seen_configured: None,
             enabled,
             devices: Vec::new(),
             reported_target: None,
@@ -263,10 +338,10 @@ impl Pipeline {
         self.controller.set_profile(profile);
     }
 
-    /// Uses `device`, or follows the system default with `None`. Takes
-    /// effect at the next reconciliation.
-    pub fn set_device(&mut self, device: Option<String>) {
-        self.pinned = device;
+    /// Changes the device selection. Takes effect at the next
+    /// reconciliation.
+    pub fn set_device(&mut self, selection: DeviceSelection) {
+        self.selection = selection;
     }
 
     /// Turns the pipeline on or off. Takes effect at the next
@@ -294,6 +369,7 @@ impl Pipeline {
             self.removed_filter = None;
         }
         self.report_devices(graph);
+        self.record_choice(defaults);
         let target = self.select_target(graph, defaults);
         if let Some(target) = target {
             self.report_target(target, graph.device_layout(target.id, kind));
@@ -380,11 +456,23 @@ impl Pipeline {
         }
     }
 
-    /// Uses the device pinned in the app while it exists. Otherwise follows
-    /// the system default; while OxiTone's own node is the default (the
-    /// normal state), keeps the last real device, falling back to the
-    /// highest-priority device if that disappears. Only nodes passing
-    /// [`NodeInfo::is_device_for`] are ever chosen.
+    /// Records a new configured default that names a real device, which is
+    /// the user's choice in system settings (or, at startup, the choice the
+    /// session manager restored). The device need not exist: a choice made
+    /// while it is unplugged applies once it is back.
+    fn record_choice(&mut self, defaults: &DefaultDevice) {
+        if self.seen_configured == defaults.configured {
+            return;
+        }
+        self.seen_configured.clone_from(&defaults.configured);
+        if let Some(name) = defaults.configured.as_deref() {
+            remember(&mut self.history, name);
+        }
+    }
+
+    /// Uses the device chosen in the app while it exists; otherwise follows
+    /// the active device or the system default, as selected. Only nodes
+    /// passing [`NodeInfo::is_device_for`] are ever chosen.
     fn select_target<'g>(
         &mut self,
         graph: &'g Graph,
@@ -392,21 +480,34 @@ impl Pipeline {
     ) -> Option<&'g NodeInfo> {
         let kind = self.spec.kind;
         let device = |name: &str| graph.node_by_name(name).filter(|n| n.is_device_for(kind));
-        if let Some(pinned) = self.pinned.clone() {
-            if let Some(node) = device(&pinned) {
-                self.set_target(node);
-                return Some(node);
+        let target = self.target.as_deref();
+        let node = match &self.selection {
+            DeviceSelection::Device(name) => {
+                device(name).or_else(|| active_device(graph, kind, defaults, &self.history, target))
             }
+            DeviceSelection::Follow(Follow::Active) => {
+                active_device(graph, kind, defaults, &self.history, target)
+            }
+            DeviceSelection::Follow(Follow::Default) => {
+                default_device(graph, kind, defaults, target)
+            }
+        }?;
+        self.set_target(node);
+        Some(node)
+    }
+
+    /// The device the configured default goes back to when OxiTone lets go
+    /// of it. Following the active device, that is the user's latest choice
+    /// even if it is unplugged, so the session manager keeps resolving it
+    /// as it would have; handing over the current target instead would rank
+    /// a fallback above the user's choice.
+    fn handback(&self) -> Option<&str> {
+        match self.selection {
+            DeviceSelection::Follow(Follow::Active) => self.history.first(),
+            _ => None,
         }
-        if let Some(node) = defaults.effective.as_deref().and_then(device) {
-            self.set_target(node);
-        }
-        if let Some(current) = self.target.as_deref().and_then(device) {
-            return Some(current);
-        }
-        let fallback = graph.devices(kind).max_by_key(|n| n.priority)?;
-        self.set_target(fallback);
-        Some(fallback)
+        .or(self.target.as_ref())
+        .map(String::as_str)
     }
 
     fn set_target(&mut self, node: &NodeInfo) {
@@ -443,9 +544,9 @@ impl Pipeline {
     /// streams move to it, then removes OxiTone's nodes one confirmed step at
     /// a time (unlink, filter, virtual node), as when the layout changes.
     fn retire_all(&mut self, graph: &Graph, defaults: &DefaultDevice, metadata: Option<&Metadata>) {
-        if let (Some(metadata), Some(target)) = (metadata, &self.target) {
+        if let (Some(metadata), Some(device)) = (metadata, self.handback()) {
             if defaults.configured.as_deref() == Some(self.spec.node_name) {
-                self.set_default(metadata, target);
+                self.set_default(metadata, device);
             }
         }
         if self.chain.is_some() || !self.links.is_empty() {
@@ -701,8 +802,8 @@ impl Pipeline {
         // Only while OxiTone holds it: a pipeline that is off must not
         // overwrite the user's choice.
         let held = defaults.get(self.spec.kind).configured.as_deref() == Some(self.spec.node_name);
-        if let (Some(metadata), Some(target), true) = (metadata, &self.target, held) {
-            self.set_default(metadata, target);
+        if let (Some(metadata), Some(device), true) = (metadata, self.handback(), held) {
+            self.set_default(metadata, device);
         }
         self.drop_links();
     }
@@ -749,5 +850,125 @@ mod tests {
         );
         assert!(d.update(None, None));
         assert_eq!(d.get(PipelineKind::Input).effective, None);
+    }
+
+    const OUT: PipelineKind = PipelineKind::Output;
+
+    fn sink(id: u32, name: &str, priority: i64, route: Option<(u32, i32)>) -> NodeInfo {
+        NodeInfo {
+            id,
+            name: name.into(),
+            description: String::new(),
+            media_class: "Audio/Sink".into(),
+            priority,
+            route,
+        }
+    }
+
+    /// Speakers and a headphone jack on one card (separate nodes, as with
+    /// UCM), plus OxiTone's own sink holding the default.
+    fn laptop() -> Graph {
+        let mut g = Graph::default();
+        g.insert_node(sink(1, "oxitone_output", 0, None));
+        g.insert_node(sink(2, "speakers", 1000, Some((9, 0))));
+        g.insert_node(sink(3, "headphones", 900, Some((9, 1))));
+        g
+    }
+
+    fn held() -> DefaultDevice {
+        DefaultDevice {
+            effective: Some("oxitone_output".into()),
+            configured: Some("oxitone_output".into()),
+        }
+    }
+
+    fn name(node: Option<&NodeInfo>) -> Option<&str> {
+        node.map(|n| n.name.as_str())
+    }
+
+    #[test]
+    fn the_active_device_is_the_latest_choice_that_is_plugged_in() {
+        let mut g = laptop();
+        let history = ["bluetooth".to_owned(), "headphones".to_owned()];
+        let pick = |g: &Graph| {
+            active_device(g, OUT, &held(), &history, Some("speakers")).map(|n| n.name.clone())
+        };
+        assert_eq!(pick(&g).as_deref(), Some("headphones"));
+        // Unplugging the jack moves to the current target, the speakers.
+        g.set_route_available(9, 1, false);
+        assert_eq!(pick(&g).as_deref(), Some("speakers"));
+        // Connecting the earlier choice takes it back.
+        g.insert_node(sink(4, "bluetooth", 500, None));
+        assert_eq!(pick(&g).as_deref(), Some("bluetooth"));
+    }
+
+    #[test]
+    fn without_a_usable_choice_the_active_device_falls_back_by_priority() {
+        let mut g = laptop();
+        assert_eq!(
+            name(active_device(&g, OUT, &held(), &[], None)),
+            Some("speakers")
+        );
+        assert_eq!(
+            name(active_device(&g, OUT, &held(), &[], Some("headphones"))),
+            Some("headphones")
+        );
+        g.set_route_available(9, 0, false);
+        assert_eq!(
+            name(active_device(&g, OUT, &held(), &[], None)),
+            Some("headphones")
+        );
+        g.set_route_available(9, 1, false);
+        assert_eq!(
+            name(active_device(&g, OUT, &held(), &[], None)),
+            Some("speakers")
+        );
+    }
+
+    #[test]
+    fn a_real_effective_default_is_the_session_managers_own_choice() {
+        let g = laptop();
+        let defaults = DefaultDevice {
+            effective: Some("headphones".into()),
+            configured: Some("speakers".into()),
+        };
+        let history = ["speakers".to_owned()];
+        assert_eq!(
+            name(active_device(&g, OUT, &defaults, &history, None)),
+            Some("headphones")
+        );
+    }
+
+    #[test]
+    fn choices_move_to_the_front_and_own_nodes_are_skipped() {
+        let mut history = Vec::new();
+        for name in ["a", "b", "oxitone_output", "a"] {
+            remember(&mut history, name);
+        }
+        assert_eq!(history, ["a", "b"]);
+        for i in 0..HISTORY_LEN + 4 {
+            remember(&mut history, &i.to_string());
+        }
+        assert_eq!(history.len(), HISTORY_LEN);
+        assert_eq!(history[0], (HISTORY_LEN + 3).to_string());
+    }
+
+    #[test]
+    fn following_the_default_keeps_the_target_and_ignores_hotplug() {
+        let mut g = laptop();
+        g.set_route_available(9, 1, false);
+        assert_eq!(
+            name(default_device(&g, OUT, &held(), Some("headphones"))),
+            Some("headphones")
+        );
+        g.insert_node(sink(4, "usb_dac", 2000, None));
+        assert_eq!(
+            name(default_device(&g, OUT, &held(), Some("speakers"))),
+            Some("speakers")
+        );
+        assert_eq!(
+            name(default_device(&g, OUT, &held(), None)),
+            Some("usb_dac")
+        );
     }
 }
