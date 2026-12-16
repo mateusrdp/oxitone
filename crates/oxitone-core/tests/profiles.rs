@@ -8,8 +8,8 @@ use oxitone_core::plugins::{GraphicEq, ParametricEq};
 use oxitone_core::presets::builtin_names;
 use oxitone_core::store::validate_name;
 use oxitone_core::{
-    AppState, BiquadPlugin, ChannelLayout, ColorScheme, Debounce, Grouping, PipelineKind, Profile,
-    ProfileError, ProfileStore, Registry, Saver, StoreError,
+    AppState, BiquadPlugin, ChannelLayout, ColorScheme, Debounce, DeviceSelection, Follow,
+    Grouping, PipelineKind, Profile, ProfileError, ProfileStore, Registry, Saver, StoreError,
 };
 use oxitone_dsp::{FilterKind, GraphicSettings, ParametricBand, ParametricSettings};
 use serde_json::{Value, json};
@@ -350,6 +350,40 @@ fn state_round_trips_and_keeps_unknown_fields() {
     assert_eq!(raw["theme"]["accent"], 900);
     assert_eq!(raw["window"]["width"], 900.0);
     assert_eq!(raw["output"]["zoom"], 2);
+    assert_eq!(store.load_state().unwrap(), state);
+}
+
+#[test]
+fn device_selection_defaults_to_the_active_device_and_keeps_old_files_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(dir.path());
+    // Written before `follow` existed: a null device follows the new default.
+    std::fs::write(
+        store.state_path(),
+        r#"{ "version": 1, "output": { "device": null }, "input": { "device": "mic" } }"#,
+    )
+    .unwrap();
+    let mut state = store.load_state().unwrap();
+    assert_eq!(
+        state.output.selection(),
+        DeviceSelection::Follow(Follow::Active)
+    );
+    assert_eq!(
+        state.input.selection(),
+        DeviceSelection::Device("mic".into())
+    );
+
+    state
+        .output
+        .set_selection(DeviceSelection::Follow(Follow::Default));
+    state
+        .input
+        .set_selection(DeviceSelection::Follow(Follow::Active));
+    store.save_state(&state).unwrap();
+    let raw: Value = serde_json::from_slice(&std::fs::read(store.state_path()).unwrap()).unwrap();
+    assert_eq!(raw["output"]["follow"], "default");
+    assert_eq!(raw["output"]["device"], Value::Null);
+    assert_eq!(raw["input"]["follow"], "active");
     assert_eq!(store.load_state().unwrap(), state);
 }
 

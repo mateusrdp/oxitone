@@ -27,5 +27,6 @@ pub use processor::{BankProcessor, Chain, Processor};
 pub use profile::{PROFILE_VERSION, PluginSection, Profile, ProfileError};
 pub use saver::{Debounce, Saver};
 pub use store::{
-    AppState, ColorScheme, PipelineKind, PipelineState, ProfileStore, StoreError, WindowState,
+    AppState, ColorScheme, DeviceSelection, Follow, PipelineKind, PipelineState, ProfileStore,
+    StoreError, WindowState,
 };
