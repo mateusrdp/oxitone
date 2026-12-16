@@ -24,7 +24,7 @@ export global Host {
     in property <int> selected-plugin;
     in-out property <bool> enabled: true;
     // Index 0 is "Follow system default".
-    in property <[string]> devices: ["Follow system default"];
+    in property <[string]> devices: ["Follow active device", "Follow system default"];
     in-out property <int> device-index;
     in property <string> device-status;
     in property <[string]> profiles;

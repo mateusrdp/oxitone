@@ -82,11 +82,61 @@ pub struct PipelineState {
     pub enabled: bool,
     #[serde(default = "active_profile_default")]
     pub active_profile: String,
-    /// Target device's node name; `None` follows the system default.
+    /// Target device's node name; `None` follows what `follow` says.
     #[serde(default)]
     pub device: Option<String>,
+    /// What to follow while no device is chosen. A separate key, so that
+    /// older versions still read `device`.
+    #[serde(default)]
+    pub follow: Follow,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// What a pipeline follows while no device is chosen in the app.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Follow {
+    /// The device the session manager would make the default if OxiTone's
+    /// node were not there: it tracks hotplug and the user's past choices.
+    #[default]
+    Active,
+    /// The system default device, kept until the user picks another one.
+    Default,
+}
+
+/// Which device a pipeline uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceSelection {
+    Follow(Follow),
+    /// A device chosen in the app, by node name. While it is missing, the
+    /// pipeline follows the active device.
+    Device(String),
+}
+
+impl Default for DeviceSelection {
+    fn default() -> Self {
+        DeviceSelection::Follow(Follow::default())
+    }
+}
+
+impl PipelineState {
+    pub fn selection(&self) -> DeviceSelection {
+        match &self.device {
+            Some(name) => DeviceSelection::Device(name.clone()),
+            None => DeviceSelection::Follow(self.follow),
+        }
+    }
+
+    pub fn set_selection(&mut self, selection: DeviceSelection) {
+        match selection {
+            DeviceSelection::Follow(follow) => {
+                self.device = None;
+                self.follow = follow;
+            }
+            DeviceSelection::Device(name) => self.device = Some(name),
+        }
+    }
 }
 
 fn enabled_default() -> bool {
@@ -103,6 +153,7 @@ impl Default for PipelineState {
             enabled: enabled_default(),
             active_profile: active_profile_default(),
             device: None,
+            follow: Follow::default(),
             extra: Map::new(),
         }
     }
