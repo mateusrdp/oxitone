@@ -25,7 +25,7 @@ use oxitone_core::{
 use crate::Error;
 use crate::graph::{Graph, LinkInfo, NodeInfo, PortDirection, PortInfo};
 use crate::pipeline::{Defaults, Pipeline, Spec};
-use crate::{route, volume};
+use crate::{card, volume};
 
 /// Requests from the application to the PipeWire thread.
 #[derive(Debug)]
@@ -218,7 +218,7 @@ struct Engine {
     /// the sink has reported all it will, and a sink that reported none is
     /// taken as unity.
     sink_syncs: RefCell<Vec<(AsyncSeq, u32)>>,
-    /// Cards whose route availability is followed, by device id.
+    /// Cards whose routes and profile are followed, by device id.
     card_watchers: RefCell<HashMap<u32, CardWatcher>>,
     /// Syncs sent after subscribing to a card's routes. The first
     /// reconciliation waits for them, so it does not pick an unplugged
@@ -507,11 +507,10 @@ impl Engine {
                         .get("priority.session")
                         .and_then(|p| p.parse().ok())
                         .unwrap_or(0),
-                    route: props.get("device.id").and_then(|d| d.parse().ok()).zip(
-                        props
-                            .get("card.profile.device")
-                            .and_then(|d| d.parse().ok()),
-                    ),
+                    card: props.get("device.id").and_then(|d| d.parse().ok()),
+                    profile_device: props
+                        .get("card.profile.device")
+                        .and_then(|d| d.parse().ok()),
                 };
                 let watch = node.is_device_for(PipelineKind::Output);
                 graph.insert_node(node);
@@ -557,6 +556,8 @@ impl Engine {
                 });
             }
             ObjectType::Device if props.get("media.class") == Some("Audio/Device") => {
+                let name = props.get("device.name").unwrap_or_default().to_owned();
+                graph.insert_card(id, name);
                 drop(graph);
                 self.watch_card(registry, global);
             }
@@ -610,37 +611,43 @@ impl Engine {
     }
 
     /// Follows which of a card's routes are plugged in, so that following
-    /// the active device skips an unplugged headphone jack.
+    /// the active device skips an unplugged headphone jack, and what its
+    /// active profile provides, so that it follows a profile change to the
+    /// card's new device.
     fn watch_card(self: &Rc<Self>, registry: &RegistryRc, global: &GlobalObject<&DictRef>) {
         let id = global.id;
         let proxy: DeviceProxy = match registry.bind(global) {
             Ok(p) => p,
             Err(e) => {
-                log::warn!("cannot follow the routes of device {id}: {e}");
+                log::warn!("cannot follow card {id}: {e}");
                 return;
             }
         };
         let engine = Rc::downgrade(self);
         let listener = proxy
             .add_listener_local()
-            .param(move |_, _, _, _, param| {
-                let (Some(engine), Some((profile_device, available))) = (
-                    engine.upgrade(),
-                    param.and_then(|p| route::availability_of(p.as_bytes())),
-                ) else {
+            .param(move |_, kind, _, _, param| {
+                let (Some(engine), Some(param)) = (engine.upgrade(), param) else {
                     return;
                 };
-                let changed =
-                    engine
-                        .graph
-                        .borrow_mut()
-                        .set_route_available(id, profile_device, available);
+                let mut graph = engine.graph.borrow_mut();
+                let changed = match kind {
+                    ParamType::Route => card::availability_of(param.as_bytes()).is_some_and(
+                        |(profile_device, available)| {
+                            graph.set_route_available(id, profile_device, available)
+                        },
+                    ),
+                    ParamType::Profile => card::profile_classes(param.as_bytes())
+                        .is_some_and(|classes| graph.set_card_classes(id, classes)),
+                    _ => false,
+                };
+                drop(graph);
                 if changed {
                     engine.scheduler.request();
                 }
             })
             .register();
-        proxy.subscribe_params(&[ParamType::Route]);
+        proxy.subscribe_params(&[ParamType::Route, ParamType::Profile]);
         if !self.ready.get() {
             match self.scheduler.core.sync(0) {
                 Ok(seq) => self.card_syncs.borrow_mut().push(seq),
