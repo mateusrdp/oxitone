@@ -19,7 +19,7 @@ use pipewire::types::ObjectType;
 use pipewire::{channel, context::ContextRc, main_loop::MainLoopRc};
 
 use oxitone_core::{
-    ChainController, ChannelLayout, DeviceSelection, PipelineKind, Profile, Registry,
+    ChainController, ChannelLayout, ChosenDevice, DeviceSelection, PipelineKind, Profile, Registry,
 };
 
 use crate::Error;
@@ -59,6 +59,15 @@ pub enum Event {
         kind: PipelineKind,
         devices: Vec<Device>,
     },
+    /// The device chosen in the app resolved to a different node (its card
+    /// changed profile) or revealed its card or description. Store it as
+    /// the new choice.
+    Chosen {
+        kind: PipelineKind,
+        /// The node name the choice had, so a newer choice is not replaced.
+        previous: String,
+        device: ChosenDevice,
+    },
     /// A pipeline's sample rate, once known and whenever it changes. The
     /// two pipelines can run in different driver groups at different rates.
     SampleRate { kind: PipelineKind, rate: u32 },
@@ -72,6 +81,8 @@ pub struct Device {
     /// PipeWire node name, stable across restarts.
     pub name: String,
     pub description: String,
+    /// The card's `device.name`, if the device belongs to one.
+    pub card: Option<String>,
 }
 
 /// Initial configuration of a pipeline.
@@ -512,7 +523,9 @@ impl Engine {
                         .get("card.profile.device")
                         .and_then(|d| d.parse().ok()),
                 };
-                let watch = node.is_device_for(PipelineKind::Output);
+                // OxiTone Output too: its volume carries over when it is
+                // re-created for a new layout.
+                let watch = node.is_sink();
                 graph.insert_node(node);
                 if watch {
                     drop(graph);
@@ -570,8 +583,8 @@ impl Engine {
         self.scheduler.request();
     }
 
-    /// Follows a sink's volume: the output pipeline cancels it, so that
-    /// OxiTone's own volume is the only one that counts while it is on.
+    /// Follows a sink's volume: the output pipeline cancels a device's, so
+    /// that OxiTone's own volume is the only one that counts while it is on.
     fn watch_sink(self: &Rc<Self>, registry: &RegistryRc, global: &GlobalObject<&DictRef>) {
         let id = global.id;
         let proxy: Node = match registry.bind(global) {
