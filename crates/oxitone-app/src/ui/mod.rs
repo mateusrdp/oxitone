@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use oxitone_core::groups::ALL;
 use oxitone_core::{
-    AppState, ChannelGroups, ChannelLayout, DeviceSelection, Follow, Grouping, PipelineKind,
-    Plugin, PluginSettings, Profile, Registry, Saver,
+    AppState, ChannelGroups, ChannelLayout, ChosenDevice, DeviceSelection, Follow, Grouping,
+    PipelineKind, Plugin, PluginSettings, Profile, Registry, Saver,
 };
 use oxitone_pw::{Device, EngineHandle, Event};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -475,11 +475,12 @@ impl App {
                 .iter()
                 .position(|(_, f)| *f == follow)
                 .unwrap_or_default(),
-            DeviceSelection::Device(name) => {
-                match current.devices.iter().position(|d| d.name == name) {
+            DeviceSelection::Device(chosen) => {
+                match current.devices.iter().position(|d| d.name == chosen.name) {
                     Some(i) => FOLLOW_ENTRIES.len() + i,
                     None => {
-                        entries.push(format!("{name} (not connected)").into());
+                        let label = chosen.description.as_deref().unwrap_or(&chosen.name);
+                        entries.push(format!("{label} (not connected)").into());
                         entries.len() - 1
                     }
                 }
@@ -654,6 +655,23 @@ impl App {
                 self.model.borrow_mut().pipeline_mut(kind).devices = devices;
                 self.with_tab(kind, |window| self.push_devices(window));
             }
+            Event::Chosen {
+                kind,
+                previous,
+                device,
+            } => {
+                {
+                    let mut model = self.model.borrow_mut();
+                    let state = model.state.pipeline_mut(kind);
+                    // A selection changed in the meantime wins.
+                    if state.device.as_ref() != Some(&previous) {
+                        return;
+                    }
+                    state.set_selection(DeviceSelection::Device(device));
+                }
+                self.save_state();
+                self.with_tab(kind, |window| self.push_devices(window));
+            }
             Event::SampleRate { kind, rate } => {
                 let rate = f64::from(rate);
                 let changed = {
@@ -735,7 +753,11 @@ impl App {
             let device = match FOLLOW_ENTRIES.get(index) {
                 Some((_, follow)) => DeviceSelection::Follow(*follow),
                 None => match model.current().devices.get(index - FOLLOW_ENTRIES.len()) {
-                    Some(d) => DeviceSelection::Device(d.name.clone()),
+                    Some(d) => DeviceSelection::Device(ChosenDevice {
+                        name: d.name.clone(),
+                        card: d.card.clone(),
+                        description: Some(d.description.clone()),
+                    }),
                     // The "not connected" entry keeps the chosen device.
                     None => return,
                 },
