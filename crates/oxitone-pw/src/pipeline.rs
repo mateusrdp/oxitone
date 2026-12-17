@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use oxitone_core::{
-    Chain, ChainController, ChannelLayout, DeviceSelection, Follow, PipelineKind, Profile,
-    StateSender,
+    Chain, ChainController, ChannelLayout, ChosenDevice, DeviceSelection, Follow, PipelineKind,
+    Profile, StateSender,
 };
 use pipewire::core::CoreRc;
 use pipewire::link::Link;
@@ -102,6 +102,21 @@ pub struct DefaultDevice {
     pub effective: Option<String>,
     /// The user-configured default (`default.configured.audio.*`).
     pub configured: Option<String>,
+}
+
+impl DefaultDevice {
+    /// The session manager's own choice of device: the effective default,
+    /// unless the configured default is OxiTone's node. Then the effective
+    /// default is OxiTone's node, or, while that is being re-created for a
+    /// new channel layout, only a stand-in. Following the stand-in moved
+    /// the target to another device with another layout, whose re-creation
+    /// revealed the first device as the stand-in, endlessly.
+    fn session_choice(&self) -> Option<&str> {
+        match self.configured.as_deref() {
+            Some(name) if name.starts_with(OWN_NODE_PREFIX) => None,
+            _ => self.effective.as_deref(),
+        }
+    }
 }
 
 /// Default sink and source from the `default` metadata.
@@ -189,9 +204,29 @@ fn resolve<'g>(
     }
 }
 
+/// Resolves the device chosen in the app: its node while it exists (plugged
+/// in or not, since the user picked it), else its card's current device.
+fn chosen_device<'g>(
+    graph: &'g Graph,
+    kind: PipelineKind,
+    chosen: &ChosenDevice,
+) -> Resolution<'g> {
+    if let Some(node) = graph
+        .node_by_name(&chosen.name)
+        .filter(|n| n.is_device_for(kind))
+    {
+        return Resolution::Device(node);
+    }
+    match chosen.card.as_deref().map(|c| graph.card_device(c, kind)) {
+        Some(CardDevice::Device(node)) => Resolution::Device(node),
+        Some(CardDevice::Pending) => Resolution::Pending,
+        _ => Resolution::Skip,
+    }
+}
+
 /// The device the session manager would make the default without OxiTone's
-/// node, by WirePlumber's rules: while the effective default is a real
-/// device, that is its own choice; otherwise the most recent choice in
+/// node, by WirePlumber's rules: while the configured default is a real
+/// device, the effective default is its own choice; otherwise the most recent choice in
 /// `history` that is plugged in, then the current target (each followed to
 /// its card's new device after a profile change), then the
 /// highest-priority device. Unplugged routes are skipped throughout.
@@ -205,8 +240,7 @@ fn active_device<'g>(
     target: Option<(&str, Option<&str>)>,
 ) -> Option<&'g NodeInfo> {
     if let Some(Resolution::Device(node)) = defaults
-        .effective
-        .as_deref()
+        .session_choice()
         .map(|name| resolve(graph, kind, name, None))
     {
         return Some(node);
@@ -277,9 +311,10 @@ fn update_choices(history: &mut Vec<Choice>, graph: &Graph, kind: PipelineKind) 
     });
 }
 
-/// Follows the system default; while OxiTone's own node is the default (the
-/// normal state), keeps the current target, falling back to the
-/// highest-priority device if that disappears.
+/// Follows the system default: the session manager's choice while the
+/// configured default is a real device. While OxiTone's own node is the
+/// default (the normal state), keeps the current target, falling back to
+/// the highest-priority device if that disappears.
 fn default_device<'g>(
     graph: &'g Graph,
     kind: PipelineKind,
@@ -288,8 +323,7 @@ fn default_device<'g>(
 ) -> Option<&'g NodeInfo> {
     let device = |name: &str| graph.node_by_name(name).filter(|n| n.is_device_for(kind));
     defaults
-        .effective
-        .as_deref()
+        .session_choice()
         .and_then(device)
         .or_else(|| target.and_then(device))
         .or_else(|| graph.devices(kind).max_by_key(|n| n.priority))
@@ -380,6 +414,9 @@ pub struct Pipeline {
     history: Vec<Choice>,
     /// Card of the target, to follow it through a profile change.
     target_card: Option<String>,
+    /// Volume of a virtual node retired for a new layout, for its
+    /// replacement.
+    carried_volume: Option<f32>,
     /// The configured default as last seen, to notice the user's choices.
     seen_configured: Option<String>,
     /// Whether the pipeline is on. While off, OxiTone's nodes are removed
@@ -417,6 +454,7 @@ impl Pipeline {
             selection,
             history: Vec::new(),
             target_card: None,
+            carried_volume: None,
             seen_configured: None,
             enabled,
             devices: Vec::new(),
@@ -541,6 +579,7 @@ impl Pipeline {
             .map(|n| Device {
                 name: n.name.clone(),
                 description: n.description.clone(),
+                card: graph.card_name(n).map(str::to_owned),
             })
             .collect();
         devices.sort_by(|a, b| a.description.cmp(&b.description));
@@ -576,12 +615,17 @@ impl Pipeline {
         defaults: &DefaultDevice,
     ) -> Option<&'g NodeInfo> {
         let kind = self.spec.kind;
-        let device = |name: &str| graph.node_by_name(name).filter(|n| n.is_device_for(kind));
         let target = self.target.as_deref();
         let remembered = target.map(|t| (t, self.target_card.as_deref()));
         let node = match &self.selection {
-            DeviceSelection::Device(name) => device(name)
-                .or_else(|| active_device(graph, kind, defaults, &self.history, remembered)),
+            DeviceSelection::Device(chosen) => match chosen_device(graph, kind, chosen) {
+                Resolution::Device(node) => {
+                    self.update_chosen(graph, node);
+                    Some(node)
+                }
+                Resolution::Pending => None,
+                Resolution::Skip => active_device(graph, kind, defaults, &self.history, remembered),
+            },
             DeviceSelection::Follow(Follow::Active) => {
                 active_device(graph, kind, defaults, &self.history, remembered)
             }
@@ -591,6 +635,36 @@ impl Pipeline {
         }?;
         self.set_target(node, graph.card_name(node));
         Some(node)
+    }
+
+    /// Keeps the device chosen in the app in step with the node it resolved
+    /// to: learns its card and description, and after a card profile change
+    /// moves the choice to the card's new node. The application stores the
+    /// result, so the selector shows the device and a restart finds it.
+    fn update_chosen(&mut self, graph: &Graph, node: &NodeInfo) {
+        let DeviceSelection::Device(chosen) = &mut self.selection else {
+            return;
+        };
+        let updated = ChosenDevice {
+            name: node.name.clone(),
+            card: graph.card_name(node).map(str::to_owned),
+            description: Some(node.description.clone()).filter(|d| !d.is_empty()),
+        };
+        if *chosen != updated {
+            if chosen.name != updated.name {
+                log::info!(
+                    "{:?} chosen device moved to {} after a profile change",
+                    self.spec.kind,
+                    updated.name
+                );
+            }
+            let previous = std::mem::replace(chosen, updated.clone()).name;
+            (self.events)(Event::Chosen {
+                kind: self.spec.kind,
+                previous,
+                device: updated,
+            });
+        }
     }
 
     /// The device the configured default goes back to when OxiTone lets go
@@ -678,7 +752,12 @@ impl Pipeline {
         }
         if node_stale {
             if self.removed_filter.is_none() {
-                self.virtual_node = None;
+                let retired = self.virtual_node.take();
+                if self.spec.cancels_device_volume {
+                    self.carried_volume = retired
+                        .and_then(|v| v.node.global_id.get())
+                        .and_then(|id| graph.volume(id));
+                }
             }
             return false;
         }
@@ -742,6 +821,11 @@ impl Pipeline {
                     node: Owned::new(node, &self.scheduler),
                     layout: layout.clone(),
                 });
+                // A replacement for a new layout keeps the user's volume;
+                // the new node would otherwise start at 100%.
+                if let Some(gain) = self.carried_volume.take() {
+                    self.set_virtual_volume(gain, layout.channels());
+                }
             }
             Err(e) => log::error!("cannot create {}: {e}", spec.node_name),
         }
@@ -1098,6 +1182,36 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_device_follows_its_card_and_stays_chosen_while_unplugged() {
+        let mut g = laptop();
+        let chosen = ChosenDevice {
+            name: "headphones".into(),
+            card: Some(CARD.into()),
+            description: None,
+        };
+        g.set_route_available(9, 1, false);
+        // Picked by the user, so used even while unplugged.
+        assert!(matches!(
+            chosen_device(&g, OUT, &chosen),
+            Resolution::Device(n) if n.name == "headphones"
+        ));
+        g.remove(2);
+        g.remove(3);
+        assert_eq!(chosen_device(&g, OUT, &chosen), Resolution::Pending);
+        g.insert_node(sink(4, "hdmi-surround", 1000, Some((9, 0))));
+        assert!(matches!(
+            chosen_device(&g, OUT, &chosen),
+            Resolution::Device(n) if n.name == "hdmi-surround"
+        ));
+        // Without a card, a missing device leaves the choice to the active
+        // device.
+        assert_eq!(
+            chosen_device(&g, OUT, &ChosenDevice::named("headphones")),
+            Resolution::Skip
+        );
+    }
+
+    #[test]
     fn a_profile_without_the_device_falls_back() {
         let mut g = laptop();
         let history = choices(&["speakers"]);
@@ -1119,6 +1233,34 @@ mod tests {
         assert_eq!(
             name(active_device(&g, OUT, &held(), &history, None)),
             Some("usb_dac")
+        );
+    }
+
+    /// Re-creating OxiTone Output for a new layout leaves the configured
+    /// default naming it while the session manager stands in another
+    /// device. Following that device looped between two layouts.
+    #[test]
+    fn a_stand_in_for_oxitones_own_node_is_not_a_choice() {
+        let mut g = laptop();
+        g.remove(1);
+        g.insert_node(sink(5, "scarlett", 1500, None));
+        let recreating = DefaultDevice {
+            effective: Some("scarlett".into()),
+            configured: Some("oxitone_output".into()),
+        };
+        assert_eq!(
+            name(active_device(
+                &g,
+                OUT,
+                &recreating,
+                &choices(&["headphones"]),
+                None
+            )),
+            Some("headphones")
+        );
+        assert_eq!(
+            name(default_device(&g, OUT, &recreating, Some("speakers"))),
+            Some("speakers")
         );
     }
 

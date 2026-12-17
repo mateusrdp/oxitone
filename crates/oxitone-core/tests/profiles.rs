@@ -8,8 +8,9 @@ use oxitone_core::plugins::{GraphicEq, ParametricEq};
 use oxitone_core::presets::builtin_names;
 use oxitone_core::store::validate_name;
 use oxitone_core::{
-    AppState, BiquadPlugin, ChannelLayout, ColorScheme, Debounce, DeviceSelection, Follow,
-    Grouping, PipelineKind, Profile, ProfileError, ProfileStore, Registry, Saver, StoreError,
+    AppState, BiquadPlugin, ChannelLayout, ChosenDevice, ColorScheme, Debounce, DeviceSelection,
+    Follow, Grouping, PipelineKind, Profile, ProfileError, ProfileStore, Registry, Saver,
+    StoreError,
 };
 use oxitone_dsp::{FilterKind, GraphicSettings, ParametricBand, ParametricSettings};
 use serde_json::{Value, json};
@@ -370,7 +371,7 @@ fn device_selection_defaults_to_the_active_device_and_keeps_old_files_readable()
     );
     assert_eq!(
         state.input.selection(),
-        DeviceSelection::Device("mic".into())
+        DeviceSelection::Device(ChosenDevice::named("mic"))
     );
 
     state
@@ -378,13 +379,22 @@ fn device_selection_defaults_to_the_active_device_and_keeps_old_files_readable()
         .set_selection(DeviceSelection::Follow(Follow::Default));
     state
         .input
-        .set_selection(DeviceSelection::Follow(Follow::Active));
+        .set_selection(DeviceSelection::Device(ChosenDevice {
+            name: "alsa_input.analog-stereo".into(),
+            card: Some("alsa_card.pci".into()),
+            description: Some("Built-in Audio Analog Stereo".into()),
+        }));
     store.save_state(&state).unwrap();
     let raw: Value = serde_json::from_slice(&std::fs::read(store.state_path()).unwrap()).unwrap();
     assert_eq!(raw["output"]["follow"], "default");
     assert_eq!(raw["output"]["device"], Value::Null);
-    assert_eq!(raw["input"]["follow"], "active");
+    assert_eq!(raw["input"]["device_card"], "alsa_card.pci");
     assert_eq!(store.load_state().unwrap(), state);
+    state
+        .input
+        .set_selection(DeviceSelection::Follow(Follow::Active));
+    assert_eq!(state.input.device_card, None);
+    assert_eq!(state.input.device_description, None);
 }
 
 #[test]

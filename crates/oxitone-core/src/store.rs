@@ -85,6 +85,13 @@ pub struct PipelineState {
     /// Target device's node name; `None` follows what `follow` says.
     #[serde(default)]
     pub device: Option<String>,
+    /// The chosen device's card (`device.name`), to follow it through card
+    /// profile changes, which rename its node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_card: Option<String>,
+    /// The chosen device's description, shown while it is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_description: Option<String>,
     /// What to follow while no device is chosen. A separate key, so that
     /// older versions still read `device`.
     #[serde(default)]
@@ -109,9 +116,30 @@ pub enum Follow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceSelection {
     Follow(Follow),
-    /// A device chosen in the app, by node name. While it is missing, the
-    /// pipeline follows the active device.
-    Device(String),
+    /// A device chosen in the app. While it is missing, the pipeline
+    /// follows its card's current device, or else the active device.
+    Device(ChosenDevice),
+}
+
+/// A device chosen in the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChosenDevice {
+    /// PipeWire node name.
+    pub name: String,
+    /// The card's `device.name`, if the device belongs to one.
+    pub card: Option<String>,
+    pub description: Option<String>,
+}
+
+impl ChosenDevice {
+    /// A device known only by its node name.
+    pub fn named(name: impl Into<String>) -> Self {
+        ChosenDevice {
+            name: name.into(),
+            card: None,
+            description: None,
+        }
+    }
 }
 
 impl Default for DeviceSelection {
@@ -123,7 +151,11 @@ impl Default for DeviceSelection {
 impl PipelineState {
     pub fn selection(&self) -> DeviceSelection {
         match &self.device {
-            Some(name) => DeviceSelection::Device(name.clone()),
+            Some(name) => DeviceSelection::Device(ChosenDevice {
+                name: name.clone(),
+                card: self.device_card.clone(),
+                description: self.device_description.clone(),
+            }),
             None => DeviceSelection::Follow(self.follow),
         }
     }
@@ -132,9 +164,15 @@ impl PipelineState {
         match selection {
             DeviceSelection::Follow(follow) => {
                 self.device = None;
+                self.device_card = None;
+                self.device_description = None;
                 self.follow = follow;
             }
-            DeviceSelection::Device(name) => self.device = Some(name),
+            DeviceSelection::Device(device) => {
+                self.device = Some(device.name);
+                self.device_card = device.card;
+                self.device_description = device.description;
+            }
         }
     }
 }
@@ -153,6 +191,8 @@ impl Default for PipelineState {
             enabled: enabled_default(),
             active_profile: active_profile_default(),
             device: None,
+            device_card: None,
+            device_description: None,
             follow: Follow::default(),
             extra: Map::new(),
         }
