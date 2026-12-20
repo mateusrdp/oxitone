@@ -14,7 +14,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M6 | done (verified under Xvfb with null sinks and remapped test sources; a real microphone is still to be tried) |
 | M7 | done (packages verified in containers and CI; the live audio and tray test ran on Debian sid only, because Fedora and AlmaLinux images could not be pulled into the session) |
 | M8 | done (verified with unit tests and under Xvfb with a null sink; checking the drag on a real desktop and with a touchpad still open) |
-| M9 | in progress: foundations for non-EQ plugins |
+| M9 | done: foundations for non-EQ plugins |
 | M10–M16 | planned: bass enhancer, noise gate, limiter, auto gain, compressor, noise reduction, mic auto gain and compressor |
 
 ## M1: workspace and DSP core (M)
@@ -164,3 +164,11 @@ Acceptance criteria
 - Dynamics core unit tests cover the static curve (hard and soft knee), attack and release time constants, the sliding maximum, linking (group of any size, LFE left out), and no allocation (counting allocator). The fast log2/exp2 stay within 0.01 dB of `std`.
 - All existing tests pass; fmt, clippy `-D warnings` and CI are green.
 - Per-quantum costs (best-of-N) are recorded in `docs/performance.md`.
+
+Met by:
+- Per-pipeline sets (D79): `tests/profiles.rs::each_pipeline_orders_its_own_plugins_and_profiles_keep_the_rest`; each pipeline's chain and tab list use `Registry::default_order`.
+- Latency (D80): `tests/latency.rs` (sum over several plugins, bypass, reorder crossfade). Live, null sink: `pw-dump` ProcessLatency `rate` 0, 480, 1024 for the test probe at those frames, and 259 after editing 256 → 259 in the running UI; `jack_iodelay` 1024, 1504 and 2048 frames. The update runs in `Pipeline::sync_latency` on the PipeWire thread.
+- Meters (D81): one relaxed store per value. Render counter, release build, 5 s each: 310 frames visible and streaming, 0 with no audio, 0 on another page while streaming, 0 minimised, 0 after the audio stopped.
+- Dynamics core (D82): `tests/dynamics.rs` (11 tests), `tests/dynamics_no_alloc.rs`, `fastmath` unit tests (under 0.001 dB; the criterion asks for 0.01 dB).
+- Host UI: `MeterStrip`, `TransferView` and `src/ui/transfer.rs`, shown by the test-only probe view.
+- Costs in `docs/performance.md`.

@@ -54,6 +54,33 @@ The first version of the graphic EQ solve took 400 µs. Two changes brought it d
 
 `tests/no_alloc.rs` runs `process`, a transition, a full crossfade and retirement under a counting global allocator and asserts zero allocations. `oxitone-core/tests/no_alloc.rs` does the same for a reorder: adopting the new chain, running both chains through the warm-up and crossfade, and retiring the old one.
 
+## Dynamics core
+
+`cargo test --release -p oxitone-dsp --test dynamics_timing -- --nocapture`. One group, a 1 kHz tone with a 4:1 compressor curve, quantum of 1024 frames at 48 kHz (budget 21 333 µs). Best of 3000 quanta, development container (±15 % between runs):
+
+| Configuration | 2 ch | 8 ch |
+|---|---:|---:|
+| Peak detector | 7.5 µs (0.035 %) | 8.4 µs (0.039 %) |
+| RMS + sidechain high-pass | 14.9 µs (0.070 %) | 32.2 µs (0.151 %) |
+| Peak + 2 ms lookahead | 14.4 µs (0.067 %) | 20.9 µs (0.098 %) |
+| RMS + high-pass + lookahead | 22.3 µs (0.104 %) | 41.8 µs (0.196 %) |
+
+The detector and the gain apply scale with channels, the gain computer and ballistics do not, so 8 channels cost 1.1 to 2.2 times stereo. Fast `log2` and `exp2` against `std`, best of 3000 blocks of 1024 values: 0.46 ns against 2.91 ns, and 0.55 ns against 2.32 ns per value (D82). The dynamics core allocates nothing (`tests/dynamics_no_alloc.rs`).
+
+## Meters
+
+The audio thread's cost is one relaxed `AtomicU32` store per published value per quantum (D81). Checked on the release build in Xvfb (llvmpipe, no GPU), a stereo tone through the test probe:
+
+| State | Frames rendered in 5 s | App CPU (10 s, one core) |
+|---|---:|---:|
+| No audio, meter page shown | 0 | 0.1 % |
+| Streaming, another page shown | 0 | 0.1 % |
+| Streaming, meter page shown | 310 (62 fps) | 79 % |
+| Streaming, window minimised | 0 | 0.2 % |
+| Audio stopped, meter page shown | 0 | not measured |
+
+The 79 % is software rendering: FemtoVG on llvmpipe repaints the whole 1180 × 800 window at 62 fps. It is an upper bound for a page with meters, which on a GPU costs far less, but it has not been measured on one.
+
 ## Reordering plugins
 
 A new plugin order costs one chain build on the control side (0.2–0.6 ms, above). On the audio thread both chains run for 110 ms (100 ms warm-up, 10 ms crossfade), so the chain's cost roughly doubles for that time, plus copying the input to scratch buffers. The scratch buffers, channels × 8192 samples of `f32` (64 KiB at stereo, 256 KiB at 8 channels), are allocated with the new chain on the control side and freed with the old one, so nothing stays allocated between reorders (D76).

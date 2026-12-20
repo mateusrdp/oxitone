@@ -22,11 +22,11 @@ oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp
      └──────────────────────────────┘
 ```
 
-- **`oxitone-dsp`** holds the pure DSP. It covers RBJ biquad design, the analytic response used for curves, the K-weighted loudness change used to level-match the built-in curves, the SIMD multichannel `BiquadBank`, the graphic EQ solver with band-interaction compensation, and the parametric EQ. It has no I/O, and its processing path never allocates.
+- **`oxitone-dsp`** holds the pure DSP. It covers RBJ biquad design, the analytic response used for curves, the K-weighted loudness change used to level-match the built-in curves, the SIMD multichannel `BiquadBank`, the graphic EQ solver with band-interaction compensation, the parametric EQ, and the dynamics core (detector, curve, ballistics, sliding maximum, lookahead, fast log2/exp2) shared by the planned gate, limiter and compressor. It has no I/O, and its processing path never allocates.
 - **`oxitone-core`** holds the host-independent model. It contains no PipeWire or UI code:
   - `ChannelLayout` and channel groups;
   - the `Processor` trait and `Chain`, and the lock-free `handover`;
-  - the plugin model, its registry and the built-in plugins;
+  - the plugin model, its registry (a catalogue and a default order per pipeline), the meter slots and the built-in plugins;
   - `ChainController`, which builds chains from the registry and the profile;
   - profiles, the store and the debounced `Saver`;
   - Equalizer APO import and export.
@@ -75,10 +75,10 @@ The callback takes no locks, does no logging, makes no system calls, never alloc
 ## Plugin model
 
 ```
-Registry (default chain order) ── Plugin (object-safe)
+Registry (catalogue + one default order per pipeline) ── Plugin (object-safe)
                             ├─ info(): id, name, settings_version
                             ├─ default_settings() / decode_settings(version, json)
-                            └─ instantiate(rate, layout, initial) → (Processor, PluginControl)
+                            └─ instantiate(rate, layout, initial, meters) → (Processor, PluginControl)
 
 BiquadPlugin (typed) ──Biquad<P>──► Plugin
    Settings (serde), Designer (per rate), stages(designer, settings)
@@ -86,7 +86,10 @@ BiquadPlugin (typed) ──Biquad<P>──► Plugin
 
 - **Control side.** `Plugin` describes a plugin and is stateless. `instantiate` creates, for one prepared chain, the real-time `Processor` and a `PluginControl` whose `apply` turns settings into processor state and hands it over. Native EQs implement `BiquadPlugin`, which needs only a settings type, a designer built once per sample rate, and a function from settings to biquad stages.
 - **Real-time side.** A `Processor` has `prepare(sample_rate, max_frames, layout)` and `process(&mut [&mut [f32]])`. Biquad plugins use `BankProcessor`. An LV2 or C-library plugin wraps its instance behind the same trait and implements `Plugin` directly, so the chain and host stay unchanged.
-- **Adding a plugin:** implement it in `oxitone-core/src/plugins/`, then add one line to `register_builtin`. Its UI is a view in `oxitone-app/ui/plugins/` plus a `PluginUi` binding in `oxitone-app/src/ui/plugins/`, registered with one line each in `views.slint`, `globals.slint` and `plugins/mod.rs` (see the UI section).
+- **Per-pipeline sets** (D79). `Registry::register` adds a plugin to the catalogue, with a stable global index; `place(kind, id)` adds it to a pipeline's default order. Output and input may run different plugins. Profiles keep sections and order entries for plugins their pipeline does not run.
+- **Latency** (D80). `Processor::latency()` is in frames; the chain sums it, and the pipeline publishes the sum as the filter's ProcessLatency from the PipeWire thread whenever it changes.
+- **Meters** (D81). `instantiate` hands a processor a `MeterWriter` for its plugin; `set(slot, f32)` is one relaxed atomic store. The UI reads the same slots through `Meters::read`.
+- **Adding a plugin:** implement it in `oxitone-core/src/plugins/`, then add `register` and `place` lines to `register_builtin`. Its UI is a view in `oxitone-app/ui/plugins/` plus a `PluginUi` binding in `oxitone-app/src/ui/plugins/`, registered with one line each in `views.slint`, `globals.slint` and `plugins/mod.rs` (see the UI section).
 - **Curves.** `Plugin::response(rate)` optionally returns a `ResponseModel` that turns settings into biquad stages for drawing. `Biquad<P>` provides it for every biquad plugin.
 - **Bypass** hands a bank an empty state. The bank crossfades to it and then skips processing.
 
@@ -114,7 +117,7 @@ Slint callbacks ──► App (main thread)
                      │                                  ├─ Saver::save_profile (debounced)
                      │                                  └─ CurveSet::update(plugin) → render → Curves.image
                      ├─ engine events ◄── invoke_from_event_loop ◄── PipeWire thread
-                     │   Device (target + layout), Devices, SampleRate (each per pipeline), Stopped
+                     │   Device (target + layout), Devices, SampleRate, Streaming (each per pipeline), Stopped
                      ├─ Tray (SystemTrayIcon) ◄── pushes ── window state, pipeline, profiles
                      │        └── menu and clicks ──► the same App actions as the window
                      └─ Activate, tray host ◄── invoke_from_event_loop ◄── zbus threads
@@ -126,6 +129,7 @@ Slint callbacks ──► App (main thread)
 - **Channel groups** come from the current device's layout: switching the grouping calls `Profile::set_grouping`, and the group selector chooses which group's settings the views edit. Until the engine reports a layout, edits go to the linked group.
 - **Profiles.** Switching loads the profile through `Saver::with_store`, after pending writes. Create, rename, duplicate and delete run there too and re-read the list. The active profile, the device choice, the pipeline switch and the window size are kept in `state.json`.
 - **Curves.** `CurveSet` keeps one dB array per plugin, evaluated at one frequency per pixel column, and re-evaluates only the edited plugin. `CurveRenderer` draws the selected plugin's curve, filled to 0 dB, over the combined curve of the plugins that are not bypassed, with tiny-skia into one of two reused `SharedPixelBuffer`s. Slint draws the grid, labels and band handles on top, using the same axis mapping (`Curves` global, `curves::x_for` and `y_for`).
+- **Meters** (D81). `Live.streaming` follows the shown pipeline's `Event::Streaming`. `MeterStrip` and `TransferView` read `Live.read(slot, animation-tick())` only while streaming, so they update once per rendered frame, only while visible, and nothing renders when audio stops or the page is hidden. The transfer curve is a static tiny-skia image (`src/ui/transfer.rs`), redrawn only when a plugin's curve is edited; the live operating point is a Slint item driven by two meter slots.
 - **Rendering** happens only when a shown property changes. The view reports its physical size through `Curves.resized`, and the image is redrawn on edits, profile or group changes, rate changes and resizes. Nothing polls.
 - **Window and tray** (`src/ui/shell.rs`, D44–D46):
   - The event loop runs until it is quit, so closing the window only hides it (no taskbar entry) and audio keeps being processed. A hidden window renders nothing. The geometry is saved whenever the window hides.
