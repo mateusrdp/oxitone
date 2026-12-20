@@ -566,3 +566,38 @@ Each entry records the decision, the alternatives considered and the reason.
   - f64 detectors: not needed; the f32 high-pass and power stay within the accuracy tests.
 - **Fast math:** `fastmath::log2` (degree-5 minimax on the mantissa, split at √2) and `exp2` (degree-4 polynomial with the exponent built in the float bits). Worst error against `std` over the audio range is under 0.001 dB, ten times better than the 0.01 dB requirement (`fastmath` unit tests, `dynamics_timing`).
 - **Verified:** `tests/dynamics.rs` (static curve through the engine, RMS 3 dB under peak, attack and release constants within 5 %, gate, linking over 1–64 channels, LFE masked, a per-sample f64 reference, a lookahead limiter, the envelope kept across a parameter change, the makeup ramp, the sidechain filter), `tests/dynamics_no_alloc.rs` (counting allocator).
+
+## D83: the bass enhancer has no detector in its signal path
+- **Decision:** the shaper is a static polynomial of the band, so the plugin does not use `oxitone-dsp::dynamics` for its sound. The harmonics follow the input level by construction (the 2nd rises 2 dB per dB of input, the 3rd 3 dB). The meters publish `power_to_db` of the block peak squared (D81, D82), so the fast logarithm is the only part of the core it uses.
+- **Alternatives:**
+  - Normalising the band level with a detector before the shaper, so that harmonics stay constant with level: it adds a gain stage whose attack and release are audible on bass notes, and the plan asked for the dynamics core only where a detector is needed.
+  - An envelope-driven drive to keep the harmonic content steady on quiet passages: the same cost, and it changes the character of the effect with the material.
+- **Reason:** no detector means no ballistics to tune, no extra state to hand over, and no gain that pumps with the bass.
+- **Verified:** `tests/bass_enhancer.rs::a_60_hz_sine_gets_the_designed_harmonics`, and live: 60 Hz at −30 dBFS with Amount 100 %, Drive +6 dB gave the 2nd harmonic at −58.3 dBFS against −57 dBFS from the closed form, which is the design with the low-pass gain included.
+
+## D84: a corner-free soft limit before the polynomial, and drive up to +12 dB
+- **Decision:** the driven band goes through `limit(v)`, the identity up to |v| = 0.5 and a quadratic ease to 1 with zero slope after it (continuous in value and slope), before the polynomial `even·u² + odd·u³`. Drive ranges from −12 to +12 dB (the first plan allowed +24).
+- **Alternatives:**
+  - A hard clamp at ±1: a flattened bass wave has corners, whose spectrum reaches the treble. Measured at 40 Hz and +12 dB it put about −26 dBFS above 12 kHz.
+  - Oversampling the shaper: it removes aliasing, but the content above 12 kHz here is not aliasing; it is the steep edges of the flattened wave, which oversampling does not remove. It would also cost 4 to 8 times the processing.
+  - `tanh`: smooth, but never exact, so even a small band is changed. The limit is exact up to the knee, so the closed-form harmonics hold there.
+- **Finding:** the plan's criterion "everything above 12 kHz below −90 dBFS" cannot hold for a full-scale bass that is driven into the limit. Measured above 12 kHz: below −100 dBFS (about −150 dBFS in practice) while the driven band stays under the knee; −85 dBFS at 40 and 120 Hz and about −70 dBFS at 250 Hz, +12 dB, for full-scale overdriven bass. The criterion in the plan is revised to these numbers.
+- **Verified:** `tests/bass_enhancer.rs` (`nothing_is_added_above_12_khz_while_the_band_is_inside_the_polynomial` at 44.1, 48 and 96 kHz; `overdriven_bass_adds_only_the_edges_of_a_flattened_wave`), and the `limit` unit tests (exact to the knee, no slope corner, bounded).
+
+## D85: loudness compensation by simulating the plugin on the control side
+- **Decision:** on every `apply`, for each distinct set of group settings, the control side runs the real `BassProcessor` over 1.65 s of deterministic pink noise at −18 dBFS RMS (0.15 s to settle, 1.5 s measured), compares the K-weighted mean square with the input's, and scales the dry and wet gains by 1/√ratio. At amount 0 the factor is exactly 1.0, so the plugin is bit-exact. The K-weighting is a time-domain filter in `oxitone-dsp::loudness` (the standard's Vh/Vb shelf and the RLB high-pass), and `PinkNoise` is a seeded generator with an exact RMS.
+- **Alternatives:**
+  - A closed form from the harmonic levels: pink noise has no single frequency, and the polynomial is not linear, so the closed form is only an approximation.
+  - Compensating at run time from the meters: it needs a detector and changes with the music.
+  - Measuring a sine: the loudness change of noise differs from a sine's.
+- **Reason:** it uses the code that runs on the audio thread, so what it measures is what plays. The cost is on the control side: 3.3 ms per distinct setting in release (`tests/bass_timing.rs`), once per edit.
+- **Accuracy:** the compensation is exact at the −18 dBFS reference by construction (0.2 LU after a different 8 s noise draw), because the level the plugin sees changes the amount of harmonics. At ±6 dB around the reference the loudness change is under 0.02 LU at the default settings and 0.35 to 0.41 LU for strong settings (Amount 1, Drive +12 dB). The plan's ±0.5 LU holds. A 0.5 s measurement varied by 0.14 LU between noise draws, so the measured window is 1.5 s.
+- **Verified:** `tests/bass_enhancer.rs` (`switching_on_keeps_the_loudness_of_pink_noise`, `compensation_grows_with_the_amount`), `loudness` and `noise` unit tests. Live: the RMS of a 60 Hz sine at −30 dBFS changed by 0.03 dB with the plugin on.
+
+## D86: the processor keeps its filters and shaper per channel, and sleeps when every shaper is off
+- **Decision:** the control side sends an `Update` through the lock-free handover with the changed low-pass bank, high-pass bank and per-channel shapers. The processor holds the current and target shaper for each channel and crossfades gains over the block (a per-sample ramp, a steady fast path otherwise). When every channel's current and target shaper is off (dry 1, wet 0) it does no work, and when it wakes, `prepare` clears the filter state so no old samples leak out. Control only sends banks that changed, and leaves a channel's filters alone while its shaper is off. The plugin is placed in the output pipeline only, after the EQs, and is bypassed by default.
+- **Alternatives:**
+  - Always running the filters: the plugin would cost full price while it is off.
+  - Keeping the filter state while asleep: it would hold stale samples that burst out on waking.
+  - Placing it in both pipelines: bass enhancement is made for speakers, and a microphone input has no use for it.
+- **Verified:** `tests/bass_enhancer.rs` (bit-exact bypass and amount 0, no clicks on switching on and off or when moving any control, channel groups kept apart), `tests/bass_no_alloc.rs` (zero allocations over every change, including waking), `tests/profiles.rs` (output only; input profiles keep the section).

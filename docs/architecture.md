@@ -22,7 +22,7 @@ oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp
      └──────────────────────────────┘
 ```
 
-- **`oxitone-dsp`** holds the pure DSP. It covers RBJ biquad design, the analytic response used for curves, the K-weighted loudness change used to level-match the built-in curves, the SIMD multichannel `BiquadBank`, the graphic EQ solver with band-interaction compensation, the parametric EQ, and the dynamics core (detector, curve, ballistics, sliding maximum, lookahead, fast log2/exp2) shared by the planned gate, limiter and compressor. It has no I/O, and its processing path never allocates.
+- **`oxitone-dsp`** holds the pure DSP. It covers RBJ biquad design, the analytic response used for curves, the K-weighted loudness change used to level-match the built-in curves, the SIMD multichannel `BiquadBank`, the graphic EQ solver with band-interaction compensation, the parametric EQ, and the dynamics core (detector, curve, ballistics, sliding maximum, lookahead, fast log2/exp2) shared by the planned gate, limiter and compressor, the bass enhancer's design, shaper and mixer, a seeded pink noise source, and a time-domain K-weighting. It has no I/O, and its processing path never allocates.
 - **`oxitone-core`** holds the host-independent model. It contains no PipeWire or UI code:
   - `ChannelLayout` and channel groups;
   - the `Processor` trait and `Chain`, and the lock-free `handover`;
@@ -90,6 +90,7 @@ BiquadPlugin (typed) ──Biquad<P>──► Plugin
 - **Latency** (D80). `Processor::latency()` is in frames; the chain sums it, and the pipeline publishes the sum as the filter's ProcessLatency from the PipeWire thread whenever it changes.
 - **Meters** (D81). `instantiate` hands a processor a `MeterWriter` for its plugin; `set(slot, f32)` is one relaxed atomic store. The UI reads the same slots through `Meters::read`.
 - **Adding a plugin:** implement it in `oxitone-core/src/plugins/`, then add `register` and `place` lines to `register_builtin`. Its UI is a view in `oxitone-app/ui/plugins/` plus a `PluginUi` binding in `oxitone-app/src/ui/plugins/`, registered with one line each in `views.slint`, `globals.slint` and `plugins/mod.rs` (see the UI section).
+- **Bass enhancer** (D83–D86). The first plugin that is not a biquad plugin: `BassEnhancer` implements `Plugin` directly. The control side sends an `Update` (two filter banks and per-channel shapers) through `handover`; `BassProcessor` low-passes into a band, shapes it, high-passes the result and mixes it into the dry signal in chunks of a scratch buffer, and does no work while every shaper is off. It runs in the output pipeline only. Its loudness compensation is measured by running the same processor over pink noise on the control side.
 - **Curves.** `Plugin::response(rate)` optionally returns a `ResponseModel` that turns settings into biquad stages for drawing. `Biquad<P>` provides it for every biquad plugin.
 - **Bypass** hands a bank an empty state. The bank crossfades to it and then skips processing.
 
