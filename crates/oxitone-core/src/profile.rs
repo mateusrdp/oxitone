@@ -5,8 +5,12 @@
 //! ```json
 //! { "version": 1, "grouping": "linked",
 //!   "plugins": { "graphic_eq": { "settings_version": 1, "bypass": false,
-//!                                "groups": { "all": { ... } } } } }
+//!                                "groups": { "all": { ... } } } },
+//!   "order": ["parametric_eq", "graphic_eq"] }
 //! ```
+//!
+//! `order` is optional: without it the plugins run in registry order. It is
+//! a plain top-level field, so builds that predate it keep it verbatim.
 //!
 //! Each plugin owns its section under its stable id and decodes its own
 //! group settings. Sections of plugins this build does not know, sections
@@ -104,6 +108,9 @@ enum Section {
 pub struct Profile {
     grouping: Grouping,
     sections: BTreeMap<String, Section>,
+    /// Plugin ids in the order the user arranged them, unknown ids
+    /// included; `None` means registry order.
+    order: Option<Vec<String>>,
     /// Unknown top-level fields.
     extra: Map<String, Value>,
 }
@@ -147,6 +154,67 @@ impl Profile {
             section.groups.extend(seeds);
         }
         self.grouping = grouping;
+    }
+
+    /// Registry indices of every registered plugin, in chain order.
+    ///
+    /// Listed plugins come in the listed order. A plugin the list does not
+    /// name (one added after the profile was arranged) goes right after the
+    /// nearest plugin that precedes it in the registry, or first, so new
+    /// plugins land where the registry places them.
+    pub fn chain_order(&self, registry: &Registry) -> Vec<usize> {
+        let mut order: Vec<usize> = Vec::with_capacity(registry.len());
+        for index in self
+            .order
+            .iter()
+            .flatten()
+            .filter_map(|id| registry.index_of(id))
+        {
+            if !order.contains(&index) {
+                order.push(index);
+            }
+        }
+        for index in 0..registry.len() {
+            if order.contains(&index) {
+                continue;
+            }
+            let at = (0..index)
+                .rev()
+                .find_map(|earlier| order.iter().position(|&o| o == earlier))
+                .map_or(0, |p| p + 1);
+            order.insert(at, index);
+        }
+        order
+    }
+
+    /// Moves the plugin at position `from` of the chain order to position
+    /// `to`, shifting the plugins in between.
+    pub fn move_plugin(&mut self, registry: &Registry, from: usize, to: usize) {
+        let mut order = self.chain_order(registry);
+        if from >= order.len() || to >= order.len() || from == to {
+            return;
+        }
+        let index = order.remove(from);
+        order.insert(to, index);
+        let unknown: Vec<String> = self
+            .order
+            .iter()
+            .flatten()
+            .filter(|id| registry.index_of(id).is_none())
+            .cloned()
+            .collect();
+        // The registry's own order is stored as no order, so a profile moved
+        // back compares equal to one never rearranged and keeps following
+        // the registry.
+        self.order = if unknown.is_empty() && order.iter().copied().eq(0..registry.len()) {
+            None
+        } else {
+            let known = order
+                .iter()
+                .filter_map(|&i| registry.iter().nth(i))
+                .map(|p| p.info().id.to_owned());
+            Some(known.chain(unknown).collect())
+        };
     }
 
     /// The section of a known plugin, if the profile has one.
@@ -287,9 +355,17 @@ impl Profile {
             None => BTreeMap::new(),
             Some(_) => return Err(ProfileError::Malformed("plugins is not an object".into())),
         };
+        let order = match root.remove("order") {
+            Some(order) => Some(
+                serde_json::from_value(order)
+                    .map_err(|_| ProfileError::Malformed("order is not a list of ids".into()))?,
+            ),
+            None => None,
+        };
         Ok(Profile {
             grouping,
             sections,
+            order,
             extra: root,
         })
     }
@@ -318,6 +394,9 @@ impl Profile {
         root.insert("version".into(), json!(PROFILE_VERSION));
         root.insert("grouping".into(), serde_json::to_value(self.grouping)?);
         root.insert("plugins".into(), Value::Object(plugins));
+        if let Some(order) = &self.order {
+            root.insert("order".into(), json!(order));
+        }
         Ok(Value::Object(root))
     }
 }

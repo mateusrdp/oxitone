@@ -441,3 +441,82 @@ fn saver_debounces_and_orders_file_operations() {
     drop(saver);
     assert_eq!(store.load_state().unwrap(), state);
 }
+
+/// A third plugin, to place one that a stored order does not name.
+struct Extra;
+
+impl BiquadPlugin for Extra {
+    type Settings = ParametricSettings;
+    type Designer = ();
+    const INFO: oxitone_core::PluginInfo = oxitone_core::PluginInfo {
+        id: "extra",
+        name: "Extra",
+        settings_version: 1,
+        bypassed_by_default: true,
+    };
+
+    fn designer(_sample_rate: f64) {}
+
+    fn stages(_designer: &(), _settings: &ParametricSettings) -> Vec<oxitone_dsp::Coefficients> {
+        Vec::new()
+    }
+}
+
+fn ids(registry: &Registry, profile: &Profile) -> Vec<&'static str> {
+    profile
+        .chain_order(registry)
+        .into_iter()
+        .map(|i| registry.iter().nth(i).unwrap().info().id)
+        .collect()
+}
+
+#[test]
+fn plugins_run_in_registry_order_until_moved() {
+    let registry = Registry::builtin();
+    let mut profile = Profile::flat();
+    assert_eq!(ids(&registry, &profile), [GRAPHIC, PARAMETRIC]);
+    assert!(profile.to_json().unwrap().get("order").is_none());
+
+    profile.move_plugin(&registry, 1, 0);
+    assert_eq!(ids(&registry, &profile), [PARAMETRIC, GRAPHIC]);
+    let json = profile.to_json().unwrap();
+    assert_eq!(json["order"], json!([PARAMETRIC, GRAPHIC]));
+    let decoded = Profile::from_json(&registry, json).unwrap();
+    assert_eq!(decoded, profile);
+
+    // Moving back stores no order, so it equals a profile never moved.
+    profile.move_plugin(&registry, 0, 1);
+    assert_eq!(profile, Profile::flat());
+    // Out-of-range moves change nothing.
+    profile.move_plugin(&registry, 0, 5);
+    assert_eq!(profile, Profile::flat());
+}
+
+#[test]
+fn unlisted_plugins_follow_their_registry_neighbour_and_unknown_ids_are_kept() {
+    let mut registry = Registry::builtin();
+    registry.register(oxitone_core::Biquad::<Extra>::new());
+    let raw = json!({
+        "version": 1,
+        "plugins": {},
+        "order": ["future_plugin", PARAMETRIC, GRAPHIC, PARAMETRIC],
+    });
+    let mut profile = Profile::from_json(&registry, raw).unwrap();
+    // "extra" follows the parametric EQ, its registry predecessor; the
+    // duplicate and the unknown id are ignored for processing.
+    assert_eq!(ids(&registry, &profile), [PARAMETRIC, "extra", GRAPHIC]);
+
+    profile.move_plugin(&registry, 2, 0);
+    assert_eq!(ids(&registry, &profile), [GRAPHIC, PARAMETRIC, "extra"]);
+    // The registry order again, but the unknown id still needs storing.
+    assert_eq!(
+        profile.to_json().unwrap()["order"],
+        json!([GRAPHIC, PARAMETRIC, "extra", "future_plugin"])
+    );
+
+    let bad = json!({ "version": 1, "order": "graphic_eq" });
+    assert!(matches!(
+        Profile::from_json(&registry, bad),
+        Err(ProfileError::Malformed(_))
+    ));
+}
