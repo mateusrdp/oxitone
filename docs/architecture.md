@@ -123,7 +123,7 @@ Slint callbacks ──► App (main thread)
   - The tray is a separate Slint component without shared globals. The app pushes the window state and both pipelines' switches and profile lists to it wherever they change, and the tray's menu calls the same `App` actions as the window, so both always agree. Its Output and Input items act on their own pipeline whatever tab the window shows.
   - The tray icon is registered only while a StatusNotifierWatcher owns its bus name.
 - **Single instance** (`src/bus.rs`, D47). At start-up, after the signals are blocked, the app claims `io.github.oxitone.OxiTone` on the session bus. If another instance owns it, the app calls its `Activate` (unless started with `--hidden`) and exits before touching profiles or the graph.
-- **Settings.** A popup from the header holds the Appearance choice (D50), the autostart switch (`src/autostart.rs`, D48) and Quit.
+- **Settings.** A popup from the header holds the Appearance choice (D50), the start-minimised and autostart switches (`src/autostart.rs`, D48, D68), Quit, and a caption with the version and a link to the manual of that version (D74).
 - **Shutdown.** Quit from the tray or the settings, or a termination signal through the signal thread, ends the event loop. The geometry is saved if the window is still shown, the app drops (the saver writes what is pending), the engine tears down the graph, and the bus name is released last.
 
 ## PipeWire graph
