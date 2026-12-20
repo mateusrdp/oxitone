@@ -7,12 +7,14 @@
 //! audio thread, and it never allocates, locks or blocks.
 
 pub mod bank;
+pub mod bass;
 pub mod biquad;
 pub mod denormals;
 pub mod dynamics;
 pub mod graphic;
 mod linalg;
 pub mod loudness;
+pub mod noise;
 pub mod parametric;
 pub mod response;
 

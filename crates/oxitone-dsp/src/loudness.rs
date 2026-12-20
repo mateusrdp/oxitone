@@ -58,6 +58,70 @@ pub fn loudness_change_db(stages: &[Coefficients], sample_rate: f64) -> f64 {
     10.0 * (weighted / reference).log10()
 }
 
+/// BS.1770 K-weighting as a time-domain filter at any sample rate, for
+/// measuring the loudness of a signal that has no closed-form response (a
+/// non-linear processor). The stages are the standard's analogue
+/// prototypes (head-effect shelf, RLB high-pass) through the bilinear
+/// transform; at 48 kHz they equal the coefficients above. The shelf is not
+/// an RBJ shelf: the standard's has a different gain split between its
+/// poles, and the RLB high-pass keeps an un-normalised numerator.
+#[derive(Debug, Clone)]
+pub struct KWeighting {
+    stages: [Coefficients; 2],
+    state: [[f64; 2]; 2],
+}
+
+impl KWeighting {
+    pub fn new(sample_rate: f64) -> Self {
+        let tan = |f: f64| (std::f64::consts::PI * f / sample_rate).tan();
+
+        let (q, gain) = (0.707_175_236_955_419_6, 3.999_843_853_973_347);
+        let k = tan(1_681.974_450_955_533);
+        let vh = 10f64.powf(gain / 20.0);
+        let vb = vh.powf(0.499_666_774_154_541_6);
+        let a0 = 1.0 + k / q + k * k;
+        let shelf = Coefficients {
+            b0: (vh + vb * k / q + k * k) / a0,
+            b1: 2.0 * (k * k - vh) / a0,
+            b2: (vh - vb * k / q + k * k) / a0,
+            a1: 2.0 * (k * k - 1.0) / a0,
+            a2: (1.0 - k / q + k * k) / a0,
+        };
+
+        let q = 0.500_327_037_323_877_3;
+        let k = tan(38.135_470_876_024_44);
+        let a0 = 1.0 + k / q + k * k;
+        let rlb = Coefficients {
+            b0: 1.0,
+            b1: -2.0,
+            b2: 1.0,
+            a1: 2.0 * (k * k - 1.0) / a0,
+            a2: (1.0 - k / q + k * k) / a0,
+        };
+        KWeighting {
+            stages: [shelf, rlb],
+            state: [[0.0; 2]; 2],
+        }
+    }
+
+    /// Mean square of the weighted signal over `samples`, continuing from
+    /// the filter's state.
+    pub fn mean_square(&mut self, samples: &[f32]) -> f64 {
+        let mut sum = 0.0;
+        for &x in samples {
+            let mut v = f64::from(x);
+            for (c, s) in self.stages.iter().zip(&mut self.state) {
+                let y = c.b0 * v + s[0];
+                s[0] = c.b1 * v - c.a1 * y + s[1];
+                s[1] = c.b2 * v - c.a2 * y;
+                v = y;
+            }
+            sum += v * v;
+        }
+        sum / samples.len().max(1) as f64
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +170,34 @@ mod tests {
             loudness_change_db(&[c], fs)
         };
         assert!((at(44_100.0) - at(96_000.0)).abs() < 0.05);
+    }
+
+    #[test]
+    fn time_domain_weighting_equals_the_standard_coefficients_at_48k() {
+        let designed = KWeighting::new(K_RATE).stages;
+        for (ours, standard) in designed.iter().zip(&K_WEIGHTING) {
+            for (a, b) in [
+                (ours.b0, standard.b0),
+                (ours.b1, standard.b1),
+                (ours.b2, standard.b2),
+                (ours.a1, standard.a1),
+                (ours.a2, standard.a2),
+            ] {
+                assert!((a - b).abs() < 1e-9, "{ours:?} against {standard:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn weighted_sine_power_follows_the_response() {
+        let fs = 44_100.0;
+        let mut k = KWeighting::new(fs);
+        let tone: Vec<f32> = (0..44_100)
+            .map(|n| (2.0 * std::f64::consts::PI * 1000.0 * n as f64 / fs).sin() as f32)
+            .collect();
+        k.mean_square(&tone[..4410]);
+        let measured = 10.0 * (k.mean_square(&tone[4410..]) / 0.5).log10();
+        // +0.70 dB at 1 kHz, the offset the standard's loudness formula removes.
+        assert!((measured - 0.70).abs() < 0.05, "{measured}");
     }
 }
