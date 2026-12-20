@@ -15,7 +15,8 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M7 | done (packages verified in containers and CI; the live audio and tray test ran on Debian sid only, because Fedora and AlmaLinux images could not be pulled into the session) |
 | M8 | done (verified with unit tests and under Xvfb with a null sink; checking the drag on a real desktop and with a touchpad still open) |
 | M9 | done: foundations for non-EQ plugins |
-| M10–M16 | planned: bass enhancer, noise gate, limiter, auto gain, compressor, noise reduction, mic auto gain and compressor |
+| M10 | in progress: bass enhancer |
+| M11–M16 | planned: noise gate, limiter, auto gain, compressor, noise reduction, mic auto gain and compressor |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -172,3 +173,24 @@ Met by:
 - Dynamics core (D82): `tests/dynamics.rs` (11 tests), `tests/dynamics_no_alloc.rs`, `fastmath` unit tests (under 0.001 dB; the criterion asks for 0.01 dB).
 - Host UI: `MeterStrip`, `TransferView` and `src/ui/transfer.rs`, shown by the test-only probe view.
 - Costs in `docs/performance.md`.
+
+## M10: bass enhancer (S–M), output pipeline
+The first audible plugin on the M9 foundations. It adds 2nd and 3rd harmonics of the bass, so small speakers and headphones that cannot reproduce the fundamental still suggest it.
+
+- **Signal path** per channel: the input is split with a 4th-order Linkwitz-Riley low-pass at *Scope* (default 120 Hz) into a band. The band is driven into a memoryless polynomial (`p·u² + q·u³`, the even term making it slightly asymmetric), high-passed at *Floor* (default 30 Hz, 4th order) so nothing lands below what the speaker can play, scaled by *Amount* and added to the dry signal. The band is limited to about 250 Hz and the polynomial has order 3, so the harmonics stay far below Nyquist and no oversampling is needed.
+- **Level compensation** (as D63 does for the EQs): the plugin scales its output so that switching it on leaves the K-weighted loudness of pink noise at a reference level unchanged. It is measured on the control side by running the real processor over a deterministic noise buffer.
+- **Meters:** the level of the band entering the shaper and the level of the harmonics added, in dB.
+- **UI:** *Amount* as the one main control. Under *Advanced*: Scope, Floor, Harmonics (2nd to 3rd balance) and Drive. A band view shades the processed range, and a meter strip shows the band and the harmonics. The view is a Slint component with no timer; its meters follow D81.
+- **Pipeline:** output only, last in the default order after the EQs. Bypassed by default, so existing profiles sound the same. Zero latency. Sections kept by the input pipeline's profiles, as for any plugin it does not run (D79).
+- **Detector:** the shaper is static, so no level detector is needed in the signal path. The dynamics core is used where a detector is required (M11 onward). Recorded in D83.
+
+Acceptance criteria
+- For a sine at 60 Hz, the 2nd and 3rd harmonic levels match the closed-form design (crossover gain included) within 0.5 dB at several input levels and balance settings. Fourier components are taken with a single-bin DFT over whole periods.
+- Everything above 12 kHz stays below −90 dBFS for full-scale sines at the largest drive and for a noise burst, at 44.1, 48 and 96 kHz.
+- After compensation the K-weighted loudness change on pink noise at default settings is within ±0.5 LU at the reference level and at ±6 dB around it; at the reference level it is within 0.1 LU for any setting.
+- Bypassed, the output is bit-identical to the input and costs nothing. Switching on and off, and moving any control, keeps the largest sample step within the dry sine's slope.
+- No allocation on the audio thread over a run that changes every setting and toggles bypass (counting allocator).
+- The plugin is in the output pipeline's set and not in the input's; an input profile that carries its section keeps it and writes it back unchanged.
+- The reported latency stays 0 (`pw-dump`).
+- Meters are one relaxed store per value. The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped, and frames only while the view is visible and audio flows.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best-of-N, 2 and 8 channels, bypassed and active) are recorded in `docs/performance.md`.
