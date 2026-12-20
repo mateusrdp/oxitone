@@ -1,4 +1,3 @@
-import { Palette } from "std-widgets.slint";
 import { Live } from "live.slint";
 
 // Horizontal bar for one meter slot, in dB. A level fills from the left
@@ -28,6 +27,7 @@ export component MeterStrip inherits Rectangle {
         text: root.label + "  " + Math.round(root.value * 10) / 10 + " dB";
         font-size: 10px;
         vertical-alignment: center;
-        color: Palette.foreground;
+        // Fixed: the bar is dark in both themes.
+        color: #e6e8ec;
     }
 }
