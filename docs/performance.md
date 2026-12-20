@@ -52,7 +52,11 @@ The first version of the graphic EQ solve took 400 µs. Two changes brought it d
 
 ## Allocation
 
-`tests/no_alloc.rs` runs `process`, a transition, a full crossfade and retirement under a counting global allocator and asserts zero allocations.
+`tests/no_alloc.rs` runs `process`, a transition, a full crossfade and retirement under a counting global allocator and asserts zero allocations. `oxitone-core/tests/no_alloc.rs` does the same for a reorder: adopting the new chain, running both chains through the warm-up and crossfade, and retiring the old one.
+
+## Reordering plugins
+
+A new plugin order costs one chain build on the control side (0.2–0.6 ms, above). On the audio thread both chains run for 110 ms (100 ms warm-up, 10 ms crossfade), so the chain's cost roughly doubles for that time, plus copying the input to scratch buffers. The scratch buffers, channels × 8192 samples of `f32` (64 KiB at stereo, 256 KiB at 8 channels), are allocated with the new chain on the control side and freed with the old one, so nothing stays allocated between reorders (D76).
 
 ## UI
 

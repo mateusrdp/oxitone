@@ -10,7 +10,7 @@ OxiTone keeps everything under `~/.config/oxitone/` (`$XDG_CONFIG_HOME/oxitone/`
 |---|---|
 | `profiles/output/<name>.json` | Output [profiles](profiles.md) |
 | `profiles/input/<name>.json` | Input profiles |
-| `state.json` | The active profile, device selection and switch of each pipeline, the window size, the colour scheme, whether to start minimised, and whether the last run had a tray |
+| `state.json` | The active profile, device selection and switch of each pipeline, the window size, the colour scheme, whether to start minimised, whether to hide disabled plugins, and whether the last run had a tray |
 
 "Start at login" writes `~/.config/autostart/io.github.oxitone.OxiTone.desktop`.
 

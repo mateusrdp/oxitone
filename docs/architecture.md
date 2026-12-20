@@ -49,8 +49,16 @@ Command::SetProfile(profile)
   (drops it)
 
 rate or layout change
-  → ChainController::build ── mailbox ──────►  DspFilter RtData::swap_latest
-  ◄── rtrb ─────────────────────────────────   retire the old Chain
+  → ChainController::build ── mailbox ──────►  DspFilter RtData: adopt the new Chain
+  ◄── rtrb ─────────────────────────────────   retire the old Chain (at once)
+
+plugin order change (D76)
+  → ChainController::set_profile
+    → build + Chain::with_fade_in ── mailbox ►  new Chain adopts the old one;
+      (allocates scratch buffers)               both run on the same input:
+                                                100 ms old heard, new warms up,
+                                                then 10 ms crossfade
+  ◄── rtrb ─────────────────────────────────   Chain::take_finished: retire the old
 ```
 
 The mailbox holds at most one state: a newer one replaces an unread one, so a suspended device (whose process callback does not run) never makes updates pile up or get lost.
@@ -58,7 +66,7 @@ The mailbox holds at most one state: a newer one replaces an unread one, so a su
 Each callback of the audio thread does the following:
 
 1. Set FTZ/DAZ.
-2. Adopt any queued chain.
+2. Adopt any queued chain. A chain built for a new plugin order keeps the old one running until it has faded in; any other chain retires it at once.
 3. Copy each input port into the corresponding output buffer.
 4. Run the chain in place on the output buffers. This is skipped while the graph rate differs from the chain's rate, until the control side delivers a chain prepared for the new rate.
 
@@ -67,7 +75,7 @@ The callback takes no locks, does no logging, makes no system calls, never alloc
 ## Plugin model
 
 ```
-Registry (chain order) ── Plugin (object-safe)
+Registry (default chain order) ── Plugin (object-safe)
                             ├─ info(): id, name, settings_version
                             ├─ default_settings() / decode_settings(version, json)
                             └─ instantiate(rate, layout, initial) → (Processor, PluginControl)
@@ -86,7 +94,8 @@ BiquadPlugin (typed) ──Biquad<P>──► Plugin
 
 - **Groups.** A profile's grouping is `linked` (`all`), `roles` (`front`, `center`, `lfe`, `surround`, `rear`, `other`) or `individual` (position names such as `FL` or `AUX3`). Settings are keyed by group name, not channel index, and a group without settings falls back to the broader groups that contain it, then to the plugin's defaults. So a profile written for one layout works on any other.
 - **Profiles.** Each profile is a JSON file under `$XDG_CONFIG_HOME/oxitone/profiles/{output,input}/<name>.json`, with app state in `state.json`. Each plugin's section sits under its stable id, with its own `settings_version`. `profile::migrate` upgrades older schemas. Unknown or undecodable sections and unknown fields are written back unchanged.
-- **Controller.** `ChainController` owns the active profile. It builds each chain already in the profile's state, and on a profile change it applies new settings only to plugins whose effective per-group settings changed. Each distinct group is computed once, not once per channel.
+- **Order** (D75). A profile's optional `order` lists plugin ids; `Profile::chain_order` resolves it to registry indices, placing plugins it does not name after their registry predecessor. Without it the registry order applies.
+- **Controller.** `ChainController` owns the active profile. It builds each chain already in the profile's state and order, and on a profile change it applies new settings only to plugins whose effective per-group settings changed. Each distinct group is computed once, not once per channel. If the order changed, it builds a new chain instead and returns it for the pipeline to send (D76).
 - **Saving.** `Saver` runs a writer thread. Snapshots are coalesced per file and written atomically (temporary file, fsync, rename, directory fsync) after a quiet period, capped at a maximum delay. While nothing is pending the thread blocks with no deadline. Renames and deletes run on the same thread after pending writes.
 - **Built-ins.** Flat, Music, Movie, Game and Voice are written once, when a pipeline's profile directory is first created; from then on they are ordinary profiles. `presets.rs` defines each curve once as parametric bands, derives the graphic sliders from them, and level-matches both (D63).
 - **Equalizer APO.** `apo::import` and `apo::export` convert between `ParametricEQ.txt` and parametric EQ settings. Skipped lines come back as warnings.
@@ -112,7 +121,7 @@ Slint callbacks ──► App (main thread)
 ```
 
 - **Pipelines and tabs** (D55). The Output and Input tabs choose which pipeline the host controls, plugin views and curves show and edit. Each pipeline keeps its own model: profiles and the active profile, the device's layout and channel groups, the device list and status, the selected plugin and group, and its sample rate. Engine events update their own pipeline's model and touch the window only when it shows that pipeline. A plugin edit names its target pipeline and group (`Target`); file dialogs pin the target before they open, so switching tabs while a dialog is open cannot send an import to the other pipeline. One `CurveSet` serves both tabs: switching re-evaluates every curve for the shown pipeline at its rate.
-- **Host and plugins.** The host (`ui/main.slint`, `src/ui/mod.rs`) shows the pipeline switch, the device and profile selectors, the plugin list from the registry with bypass switches, and the channel-group selector. Plugin views (`ui/plugins/`) talk to their Rust bindings through their own globals and edit settings only through an `Editor`. The selected plugin's view is chosen by plugin id in `views.slint`.
+- **Host and plugins.** The host (`ui/main.slint`, `src/ui/mod.rs`) shows the pipeline switch, the device and profile selectors, the plugin list in processing order with bypass switches, and the channel-group selector. The list's rows are placed by hand so they can be dragged into a new order (D77); `App::rows` maps rows to registry indices, leaving out bypassed plugins other than the selected one when "Hide disabled" is on (D78), and everything else addresses plugins by registry index. Plugin views (`ui/plugins/`) talk to their Rust bindings through their own globals and edit settings only through an `Editor`. The selected plugin's view is chosen by plugin id in `views.slint`.
 - **Undo and redo** (`src/ui/history.rs`, D66). Each pipeline keeps a history of whole-profile snapshots, up to 200 steps. Plugin edits, bypass switches and grouping changes push a step. `Editor::adjust` names the control being changed, and repeated adjustments of the same control extend the newest step, until the view calls `checkpoint` (a new drag or pinch, or a typed value). Undo and redo restore a snapshot through the same path as an edit (`commit_profile`, then push to the host and views). Activating another profile clears the pipeline's history. The window's root `FocusScope` holds the shortcuts, which key events that the focused element rejects bubble up to.
 - **Channel groups** come from the current device's layout: switching the grouping calls `Profile::set_grouping`, and the group selector chooses which group's settings the views edit. Until the engine reports a layout, edits go to the linked group.
 - **Profiles.** Switching loads the profile through `Saver::with_store`, after pending writes. Create, rename, duplicate and delete run there too and re-read the list. The active profile, the device choice, the pipeline switch and the window size are kept in `state.json`.

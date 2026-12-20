@@ -497,3 +497,37 @@ Each entry records the decision, the alternatives considered and the reason.
   - The `webbrowser` or `open` crate: Slint's winit backend already opens URLs through `webbrowser`, and `Platform.open-url` exposes it.
 - **Reason:** every release, pre-releases included, is tagged `vX.Y.Z`, and packaged builds carry that version (`set-version.sh`), so the link always shows the manual that matches the installed app; GitHub renders the Markdown and its relative links. Branch builds keep the placeholder version, which links the first release's manual.
 
+
+## D75: the plugin order lives in the profile
+- **Decision:** a profile may hold a top-level `"order"`, a list of plugin ids. `Profile::chain_order` resolves it against the registry: listed plugins in the listed order (duplicates ignored); a plugin the list does not name goes right after the nearest plugin that precedes it in the registry, or first if none does. Unknown ids are kept and written back after the known ones. Moving the plugins back into registry order (with no unknown ids) removes the field. The registry order is now only the default.
+- **Alternatives:**
+  - One order per pipeline in `state.json`: switching profiles would keep the order, but a profile could not say "noise reduction first" (the planned Microphone built-in), undo would not cover it, and a copied profile file would sound different on another machine.
+  - Appending unlisted plugins at the end: a plugin added in a later version would always land last, wherever the registry places it.
+  - Bumping the profile schema: the field is optional, and older builds keep unknown top-level fields verbatim, so a profile saved by this build still loads and round-trips there.
+- **Reason:** the order is part of how a profile sounds once non-linear plugins exist. Keeping it in the profile makes undo/redo (D66), duplication and built-ins cover it with no extra code, and storing no field for the default order keeps unchanged profiles byte-for-byte as before.
+
+## D76: a new plugin order warms up for 100 ms, then crossfades in over 10 ms
+- **Decision:** when the order changes, `ChainController::set_profile` returns a new chain in that order (`Chain::with_fade_in`), and the pipeline sends it like a rate rebuild. On the audio thread the new chain adopts the running one (`Chain::adopt`); both process the same input, from a copy in scratch buffers that came with the new chain. For `REORDER_WARMUP_SECONDS` (0.1 s) the old chain's output is heard while the new one builds up its filter state, then a linear crossfade of `REORDER_FADE_SECONDS` (10 ms) follows, and the old chain goes back through the return ring (`Chain::take_finished`). A chain that declines (no fade requested, or a different rate or channel count) hands the old one straight back, so rate and layout rebuilds still switch at once. The slice table moved from `oxitone-pw` to `oxitone-core` for the scratch buffers.
+- **Problem:** the order changes the signal path, so per-processor state cannot be kept: a filter that was fed the raw input would suddenly be fed another filter's output. A new chain starts with empty filter state, and a hard switch to it clicks.
+- **Alternatives:**
+  - A crossfade without warm-up: measured on a +24 dB bass boost at 100 Hz, the level dipped to 0.70 (−3 dB) with a 10 ms fade, 0.80 with 20 ms, 0.91 with 50 ms and 0.94 with 80 ms, because low, narrow filters take tens of milliseconds to build up from empty state. The step test alone passes all of these, so it does not catch the dip.
+  - Permuting the existing processors on the audio thread: keeps each processor's state, but that state belongs to its old input, so the switch still produces a transient, and there is nothing to crossfade from.
+  - Skipping the rebuild when every plugin is linear (both EQs commute): correct today, but a special case that the planned dynamics plugins make obsolete.
+- **Reason:** with 50 ms of warm-up the dip was 0.977, with 100 ms 0.998 and with 200 ms 1.000; 100 ms is inaudible as a delay after a drop and leaves no measurable dip. The cost is running two chains for 110 ms per reorder, and scratch buffers of channels × 8192 samples (64 KiB at stereo) that are freed with the old chain.
+- **Verified:** `tests/chain.rs::reordering_while_running_is_click_free` (switch at the output's peak, step within the sine's slope, level within 1 %; the same switch without a crossfade exceeds the step bound, and without warm-up the level check fails at 0.70), `tests/no_alloc.rs` (adoption, both chains and retirement allocate nothing). Live with a null sink: three reorders during a 1 kHz tone at −23 dBFS through a +12 dB profile, every 10 ms window at −11.00 dBFS and the largest step within the sine's slope.
+
+## D77: the plugin list is reordered by dragging rows
+- **Decision:** `PluginList` in `main.slint` places its rows by hand (`y` per row) instead of in a layout. A press that moves more than 4 px becomes a drag: the row follows the pointer, raised with a shadow, and the rows it passes slide aside (120 ms); on release it drops into the row it is over and `Host.move-plugin(from, to)` fires. A press without movement still selects; the bypass switch keeps its own events. Rows map to plugins only in `App::rows` (`src/ui/mod.rs`); selection, views, curves, edits and undo keys keep using registry indices, so nothing else changed. A move is one undo step.
+- **Alternatives:**
+  - Slint's `DragArea` and `DropArea`: built for moving data between elements and applications, with no live preview of the new order.
+  - Up and down buttons on each row: no extra state, but two more controls per row in a narrow list, and slower for longer chains.
+  - Passing registry indices to Slint: the list order would leak into the plugin views, which pick their view through the selected row.
+- **Reason:** dragging is what users expect for an ordered list, and placing rows by hand gives the sliding preview with a few properties and no extra components. Mapping rows in one place keeps the reorder from touching the plugin model and the views.
+- **Not done:** keyboard reordering. Rows take no focus yet; it fits with focusable rows if they come.
+
+## D78: "Hide disabled" filters the plugin list
+- **Decision:** a "Hide disabled" checkbox next to the **Plugins** heading leaves bypassed plugins out of the list, apart from the selected one; it disappears once another plugin is selected. One setting for both tabs, saved as `hide_bypassed` in `state.json` (default off). Dragging works on the filtered list: the moved plugin takes the place of the plugin it is dropped on, in the full order.
+- **Alternatives:**
+  - Hiding the selected plugin too: bypassing it would pull its row and controls away under the pointer.
+  - One setting per pipeline: a view preference, not part of how a pipeline sounds.
+- **Reason:** with more plugins coming, most users will run a few of them; the list should show what is active without losing the one being edited.

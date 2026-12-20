@@ -20,7 +20,7 @@ Settings → **Manual** opens this page for the version you have installed.
 | [Devices](manual/devices.md) | Following the active device or the system default, or using a fixed device |
 | [Volume](manual/volume.md) | How OxiTone's volume relates to your device's volume |
 | [Profiles](manual/profiles.md) | The built-in profiles, and creating, renaming, duplicating, deleting and switching profiles |
-| [Plugins and bypass](manual/plugins.md) | The processing chain, selecting a plugin, bypassing it without clicks |
+| [Plugins and bypass](manual/plugins.md) | The processing chain, changing its order by dragging, bypassing plugins without clicks, hiding disabled plugins |
 | [Graphic EQ](manual/graphic-eq.md) | 32 sliders at 1/3-octave centres, preamp, range, flatten |
 | [Parametric EQ](manual/parametric-eq.md) | Unlimited bands of eight filter types, edited in the table, with knobs or directly on the curve |
 | [Equalizer APO and AutoEQ presets](manual/equalizer-apo.md) | Importing and exporting `ParametricEQ.txt` files |
