@@ -20,7 +20,9 @@ export global Host {
     // The pipeline shown and edited: 0 output, 1 input.
     in-out property <int> tab;
     callback select-tab(int);
+    // In processing order; rows map to plugins on the Rust side.
     in property <[PluginItem]> plugins;
+    // The selected row, or -1.
     in property <int> selected-plugin;
     in-out property <bool> enabled: true;
     // The two follow entries, then the devices.
@@ -43,6 +45,8 @@ export global Host {
     callback delete-profile();
     callback select-plugin(int);
     callback set-bypassed(int, bool);
+    // Moves the plugin in list row `from` to row `to`.
+    callback move-plugin(int, int);
     callback set-grouping(int);
     callback select-group(int);
     callback dismiss-message();
@@ -202,26 +206,63 @@ component PipelineTab inherits Rectangle {
 component PluginRow inherits Rectangle {
     in property <PluginItem> item;
     in property <bool> selected;
+    in property <bool> dragging;
     callback clicked();
     callback bypass(bool);
-    height: 40px;
+    // A press that moves a few pixels becomes a drag; `dragged` reports how
+    // far the pointer moved from where it is in the row.
+    callback drag-started();
+    callback dragged(length);
+    callback drag-ended();
+    callback drag-cancelled();
     border-radius: 6px;
-    background: selected ? Palette.selection-background.with-alpha(0.3) : touch.has-hover ? Palette.foreground.with-alpha(0.05) : transparent;
+    background: dragging ? Palette.alternate-background : selected ? Palette.selection-background.with-alpha(0.3) : touch.has-hover ? Palette.foreground.with-alpha(0.05) : transparent;
+    drop-shadow-blur: dragging ? 8px : 0px;
+    drop-shadow-color: Palette.foreground.with-alpha(0.25);
 
     touch := TouchArea {
+        property <bool> moved-away;
+        mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.default;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                self.moved-away = false;
+            } else if event.kind == PointerEventKind.up && root.dragging {
+                root.drag-ended();
+            } else if event.kind == PointerEventKind.cancel && root.dragging {
+                root.drag-cancelled();
+            }
+        }
+        moved => {
+            if !self.moved-away && abs(self.mouse-y - self.pressed-y) > 4px {
+                self.moved-away = true;
+                root.drag-started();
+            }
+            if root.dragging {
+                root.dragged(self.mouse-y - self.pressed-y);
+            }
+        }
         clicked => {
-            root.clicked();
+            if !self.moved-away {
+                root.clicked();
+            }
         }
     }
 
     HorizontalLayout {
-        padding-left: 10px;
+        padding-left: 4px;
         padding-right: 6px;
-        spacing: 8px;
+        spacing: 6px;
+
+        Text {
+            text: "⠿";
+            vertical-alignment: center;
+            color: Palette.foreground.with-alpha(touch.has-hover || root.dragging ? 0.6 : 0.25);
+        }
 
         Label {
             text: root.item.name;
             horizontal-stretch: 1;
+            vertical-alignment: center;
             opacity: root.item.bypassed ? 0.5 : 1;
         }
 
@@ -230,6 +271,70 @@ component PluginRow inherits Rectangle {
             toggled => {
                 root.bypass(!self.checked);
             }
+        }
+    }
+}
+
+// The plugin list, in processing order. Rows are placed by hand rather than
+// by a layout, so a dragged row follows the pointer while the rows it passes
+// slide aside; it drops at its new place on release.
+component PluginList inherits Rectangle {
+    in property <[PluginItem]> items;
+    in property <int> selected;
+    callback select(int);
+    callback bypass(int, bool);
+    callback move(int, int);
+
+    property <length> row-height: 40px;
+    property <length> step: self.row-height + 4px;
+    property <int> drag-from: -1;
+    property <length> drag-offset;
+    // The row the dragged one would land on.
+    property <int> drag-to: self.drag-from < 0 ? -1 : max(0, min(self.items.length - 1, self.drag-from + round(self.drag-offset / self.step)));
+
+    height: max(0px, self.items.length * self.step - 4px);
+
+    for item[index] in root.items: PluginRow {
+        width: parent.width;
+        height: root.row-height;
+        y: index == root.drag-from ? index * root.step + root.drag-offset
+            : index > root.drag-from && index <= root.drag-to ? (index - 1) * root.step
+            : index < root.drag-from && index >= root.drag-to ? (index + 1) * root.step
+            : index * root.step;
+        animate y {
+            duration: 120ms;
+            easing: ease-out;
+            enabled: index != root.drag-from;
+        }
+        z: self.dragging ? 1 : 0;
+        item: item;
+        selected: index == root.selected;
+        dragging: index == root.drag-from;
+        clicked => {
+            root.select(index);
+        }
+        bypass(bypassed) => {
+            root.bypass(index, bypassed);
+        }
+        drag-started => {
+            root.drag-from = index;
+            root.drag-offset = 0;
+        }
+        dragged(delta) => {
+            root.drag-offset += delta;
+        }
+        drag-ended => {
+            let from = root.drag-from;
+            let to = root.drag-to;
+            root.drag-from = -1;
+            root.drag-offset = 0;
+            if to != from {
+                root.move(from, to);
+            }
+        }
+        drag-cancelled => {
+            root.drag-from = -1;
+            root.drag-offset = 0;
         }
     }
 }
@@ -646,14 +751,17 @@ export component MainWindow inherits Window {
                         font-weight: 600;
                     }
 
-                    for item[index] in Host.plugins: PluginRow {
-                        item: item;
-                        selected: index == Host.selected-plugin;
-                        clicked => {
-                            Host.select-plugin(index);
+                    PluginList {
+                        items: Host.plugins;
+                        selected: Host.selected-plugin;
+                        select(row) => {
+                            Host.select-plugin(row);
                         }
-                        bypass(bypassed) => {
-                            Host.set-bypassed(index, bypassed);
+                        bypass(row, bypassed) => {
+                            Host.set-bypassed(row, bypassed);
+                        }
+                        move(from, to) => {
+                            Host.move-plugin(from, to);
                         }
                     }
 
