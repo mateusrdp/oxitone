@@ -337,6 +337,7 @@ fn state_round_trips_and_keeps_unknown_fields() {
     );
     assert_eq!(state.color_scheme, ColorScheme::System);
     assert!(!state.start_hidden);
+    assert!(!state.hide_bypassed);
     assert!(!state.tray_seen);
     state.pipeline_mut(PipelineKind::Input).enabled = true;
     state.color_scheme = ColorScheme::Dark;

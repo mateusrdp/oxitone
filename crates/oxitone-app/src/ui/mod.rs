@@ -373,6 +373,7 @@ impl App {
         host.on_select_plugin(self.handler1(App::select_plugin));
         host.on_set_bypassed(self.handler2(App::set_bypassed));
         host.on_move_plugin(self.handler2(App::move_plugin));
+        host.on_set_hide_bypassed(self.handler1(App::set_hide_bypassed));
         host.on_set_grouping(self.handler1(App::set_grouping));
         host.on_select_group(self.handler1(App::select_group));
         host.on_dismiss_message(self.handler0(|app| app.show_message("")));
@@ -429,14 +430,23 @@ impl App {
     }
 
     /// Registry indices of the plugins in the list, row by row: the current
-    /// tab's processing order. Everything else addresses plugins by
-    /// registry index.
+    /// tab's processing order, without bypassed plugins if they are hidden.
+    /// Everything else addresses plugins by registry index.
     fn rows(&self) -> Vec<usize> {
-        self.model
-            .borrow()
-            .current()
-            .profile
-            .chain_order(&self.registry)
+        let model = self.model.borrow();
+        let current = model.current();
+        let mut order = current.profile.chain_order(&self.registry);
+        if model.state.hide_bypassed {
+            // The selected plugin stays, so bypassing it doesn't pull its
+            // row away; it goes once another plugin is selected.
+            order.retain(|&index| {
+                index == current.selected_plugin
+                    || self
+                        .plugin(index)
+                        .is_some_and(|p| !current.profile.is_bypassed(p))
+            });
+        }
+        order
     }
 
     /// The registry index of the plugin in list row `row`.
@@ -549,6 +559,7 @@ impl App {
         let selected = rows.iter().position(|&i| i == current.selected_plugin);
         let host = window.global::<Host>();
         host.set_plugins(ModelRc::new(VecModel::from(items)));
+        host.set_hide_bypassed(model.state.hide_bypassed);
         host.set_selected_plugin(selected.map_or(-1, |row| row as i32));
     }
 
@@ -977,7 +988,9 @@ impl App {
             return;
         };
         self.model.borrow_mut().current_mut().selected_plugin = index;
-        self.with_window(|window| window.global::<Host>().set_selected_plugin(row));
+        // With bypassed plugins hidden, the previous selection may leave
+        // the list.
+        self.with_window(|window| self.push_plugins(window));
         self.render_curves();
         self.show_plugin(index);
     }
@@ -1031,6 +1044,12 @@ impl App {
             kind
         };
         self.commit_profile(kind);
+        self.with_window(|window| self.push_plugins(window));
+    }
+
+    fn set_hide_bypassed(&self, hide: bool) {
+        self.model.borrow_mut().state.hide_bypassed = hide;
+        self.save_state();
         self.with_window(|window| self.push_plugins(window));
     }
 

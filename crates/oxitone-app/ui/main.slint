@@ -47,6 +47,9 @@ export global Host {
     callback set-bypassed(int, bool);
     // Moves the plugin in list row `from` to row `to`.
     callback move-plugin(int, int);
+    // The list leaves out bypassed plugins, apart from the selected one.
+    in-out property <bool> hide-bypassed;
+    callback set-hide-bypassed(bool);
     callback set-grouping(int);
     callback select-group(int);
     callback dismiss-message();
@@ -746,9 +749,21 @@ export component MainWindow inherits Window {
                     spacing: 6px;
                     alignment: start;
 
-                    Label {
-                        text: "Plugins";
-                        font-weight: 600;
+                    HorizontalLayout {
+                        Label {
+                            text: "Plugins";
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+
+                        CheckBox {
+                            text: "Hide disabled";
+                            checked <=> Host.hide-bypassed;
+                            toggled => {
+                                Host.set-hide-bypassed(self.checked);
+                            }
+                        }
                     }
 
                     PluginList {
