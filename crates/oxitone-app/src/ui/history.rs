@@ -4,6 +4,8 @@
 //! kilobytes, and a snapshot restores any kind of change (plugin settings,
 //! bypass, channel grouping) without per-edit inverse operations.
 
+use std::collections::VecDeque;
+
 use oxitone_core::Profile;
 
 use super::Target;
@@ -34,7 +36,7 @@ pub struct EditKey {
 
 #[derive(Default)]
 pub struct History {
-    undo: Vec<Profile>,
+    undo: VecDeque<Profile>,
     redo: Vec<Profile>,
     /// The control adjusted by the newest step. Further adjustments of it
     /// extend that step: a drag, scroll or pinch arrives as many edits but
@@ -53,9 +55,9 @@ impl History {
     /// edit with `key`.
     pub fn push(&mut self, before: Profile, key: Option<EditKey>) {
         if self.undo.len() == LIMIT {
-            self.undo.remove(0);
+            self.undo.pop_front();
         }
-        self.undo.push(before);
+        self.undo.push_back(before);
         self.redo.clear();
         self.open = key;
     }
@@ -68,7 +70,7 @@ impl History {
 
     /// The profile to restore, given the current one, or `None`.
     pub fn undo(&mut self, current: &Profile) -> Option<Profile> {
-        let previous = self.undo.pop()?;
+        let previous = self.undo.pop_back()?;
         self.redo.push(current.clone());
         self.open = None;
         Some(previous)
@@ -76,7 +78,7 @@ impl History {
 
     pub fn redo(&mut self, current: &Profile) -> Option<Profile> {
         let next = self.redo.pop()?;
-        self.undo.push(current.clone());
+        self.undo.push_back(current.clone());
         self.open = None;
         Some(next)
     }

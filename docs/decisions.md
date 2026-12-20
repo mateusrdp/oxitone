@@ -487,3 +487,13 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Reason:** the configured default is the user's choice; the effective default only resolves it. While the configured default is OxiTone's own node, nothing the effective default says is a choice. Storing the chosen device's card makes a device chosen in the app as robust to profile changes as a followed one, and a restart still finds it.
 - **Verified:** unit tests (stand-in default for both follow modes, chosen device through a profile change and while unplugged, state round trip). Live with null sinks: a chosen device's description is stored on startup and shown while it is missing; quitting hands the default back. The loop itself depends on timing that the container's PipeWire did not reproduce; the mechanism is taken from the user's log.
 
+## D74: the manual lives in `docs/`, and Settings links to the copy at the installed version's tag
+- **Decision:** the user manual is Markdown in the repository: `docs/manual.md` lists every feature and links one page per feature in `docs/manual/`. Settings shows the version (`CARGO_PKG_VERSION`) next to Quit OxiTone, with a **Manual** link to `<repository>/blob/v<version>/docs/manual.md`, opened with Slint's `Platform.open-url`. If no browser starts, the message bar shows the address.
+- **Problem:** the app had no in-app pointer to documentation or to its own version, and the README's feature list says what exists but not how to use it.
+- **Alternatives:**
+  - Linking to `main`: always reachable, but documents the latest release, not the installed one.
+  - Shipping the manual in the packages and opening the local file: needs a renderer for Markdown or a generated HTML copy in every package format, and the AppImage's files live in a temporary mount.
+  - Publishing HTML on the Pages site: the site holds the package repositories and is rebuilt from releases only (D62); a docs build would add a toolchain to the release.
+  - The `webbrowser` or `open` crate: Slint's winit backend already opens URLs through `webbrowser`, and `Platform.open-url` exposes it.
+- **Reason:** every release, pre-releases included, is tagged `vX.Y.Z`, and packaged builds carry that version (`set-version.sh`), so the link always shows the manual that matches the installed app; GitHub renders the Markdown and its relative links. Branch builds keep the placeholder version, which links the first release's manual.
+

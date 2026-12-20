@@ -104,11 +104,6 @@ impl Saver {
         result.recv().expect("the saver thread runs every job")
     }
 
-    /// Writes everything pending and waits until it is on disk.
-    pub fn flush(&self) {
-        self.with_store(|_| ());
-    }
-
     fn send(&self, message: Message) {
         self.messages
             .as_ref()

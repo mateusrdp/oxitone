@@ -24,14 +24,6 @@ pub fn log_frequencies(low: f64, high: f64, out: &mut [f64]) {
     }
 }
 
-/// Prepares a frequency grid for repeated evaluation.
-pub fn response_points(freqs: &[f64], sample_rate: f64) -> Vec<ResponsePoint> {
-    freqs
-        .iter()
-        .map(|&f| ResponsePoint::new(f, sample_rate))
-        .collect()
-}
-
 /// Writes the cascade's dB response at `points` into `out`.
 ///
 /// Multiplies the squared magnitudes stage by stage and takes one logarithm
@@ -53,6 +45,13 @@ pub fn cascade_db_into(stages: &[Coefficients], points: &[ResponsePoint], out: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn response_points(freqs: &[f64], sample_rate: f64) -> Vec<ResponsePoint> {
+        freqs
+            .iter()
+            .map(|&f| ResponsePoint::new(f, sample_rate))
+            .collect()
+    }
 
     #[test]
     fn log_grid_endpoints() {

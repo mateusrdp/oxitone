@@ -31,11 +31,13 @@ Done:
 - The UI renders only when something it shows changes, and a curve redraw takes under 1 ms at 1920 px.
 - A tray icon: a left click shows or hides the window, and its menu turns each pipeline on or off, picks each pipeline's profile and quits. Closing the window hides it and audio keeps being processed; a hidden window renders nothing.
 - One instance per session: launching OxiTone again shows the running one's window.
-- Settings: Appearance (follow the desktop, light or dark), "Start minimised to tray", which makes every launch start with only the tray icon, and "Start at login", which adds an XDG autostart entry that starts OxiTone hidden in the tray.
+- Settings: Appearance (follow the desktop, light or dark), "Start minimised to tray", which makes every launch start with only the tray icon, and "Start at login", which adds an XDG autostart entry that starts OxiTone hidden in the tray. A caption next to "Quit OxiTone" shows the version and links to the manual.
 
 - Packages: a `.deb` and an apt repository for Debian sid, an `.rpm` and a dnf repository for Fedora, and an AppImage for other distributions, with a desktop entry, icons and AppStream metadata so the app appears in launchers and software centres.
 
 Next: the EasyEffects-style plugin set beyond the two equalizers.
+
+The [manual](docs/manual.md) explains how to use each feature.
 
 ## Installing
 
@@ -136,6 +138,7 @@ cargo test --release -p oxitone-app curve_redraw -- --ignored --nocapture
 ```
 
 Design documents:
+- [`docs/manual.md`](docs/manual.md): the user manual, one page per feature
 - [`docs/architecture.md`](docs/architecture.md): structure, threads, graph handling
 - [`docs/decisions.md`](docs/decisions.md): decisions with alternatives and reasons
 - [`docs/performance.md`](docs/performance.md): measurements

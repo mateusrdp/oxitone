@@ -346,6 +346,18 @@ impl App {
         }
     }
 
+    fn handler2<A, B>(
+        self: &Rc<Self>,
+        f: impl Fn(&App, A, B) + 'static,
+    ) -> impl Fn(A, B) + 'static {
+        let weak = Rc::downgrade(self);
+        move |a, b| {
+            if let Some(app) = weak.upgrade() {
+                f(&app, a, b);
+            }
+        }
+    }
+
     fn bind(self: &Rc<Self>, window: &MainWindow) {
         let host = window.global::<Host>();
         host.on_select_tab(self.handler1(App::select_tab));
@@ -359,12 +371,7 @@ impl App {
         );
         host.on_delete_profile(self.handler0(App::delete_profile));
         host.on_select_plugin(self.handler1(App::select_plugin));
-        let weak = Rc::downgrade(self);
-        host.on_set_bypassed(move |index, bypassed| {
-            if let Some(app) = weak.upgrade() {
-                app.set_bypassed(index, bypassed);
-            }
-        });
+        host.on_set_bypassed(self.handler2(App::set_bypassed));
         host.on_set_grouping(self.handler1(App::set_grouping));
         host.on_select_group(self.handler1(App::select_group));
         host.on_dismiss_message(self.handler0(|app| app.show_message("")));
@@ -375,12 +382,7 @@ impl App {
         curves.set_min_freq(curves::MIN_FREQ as f32);
         curves.set_max_freq(curves::MAX_FREQ as f32);
         curves.set_db_range(curves::DB_RANGE as f32);
-        let weak = Rc::downgrade(self);
-        curves.on_resized(move |width, height| {
-            if let Some(app) = weak.upgrade() {
-                app.resize_curves(width, height);
-            }
-        });
+        curves.on_resized(self.handler2(App::resize_curves));
 
         for (index, view) in self.views.iter().enumerate() {
             if let Some(view) = view {
@@ -527,7 +529,7 @@ impl App {
             })
             .collect();
         let host = window.global::<Host>();
-        host.set_plugins(ModelRc::from(Rc::new(VecModel::from(items))));
+        host.set_plugins(ModelRc::new(VecModel::from(items)));
         host.set_selected_plugin(current.selected_plugin as i32);
     }
 
@@ -562,9 +564,7 @@ impl App {
             if curves.rate() != current.rate {
                 curves.set_rate(&self.registry, current.rate);
             }
-            for (index, plugin) in self.registry.iter().enumerate() {
-                curves.update(index, current.shown(plugin).as_ref());
-            }
+            self.update_curves(&mut curves, current);
         }
         self.render_curves();
         let selected = self.model.borrow().current().selected_plugin;
@@ -605,14 +605,18 @@ impl App {
             width.round().max(0.0) as u32,
             height.round().max(0.0) as u32,
         );
-        if self.curves.borrow_mut().set_size(width, height, scale) {
-            let model = self.model.borrow();
-            let mut curves = self.curves.borrow_mut();
-            for (index, plugin) in self.registry.iter().enumerate() {
-                curves.update(index, model.current().shown(plugin).as_ref());
-            }
-            drop((model, curves));
+        let mut curves = self.curves.borrow_mut();
+        if curves.set_size(width, height, scale) {
+            self.update_curves(&mut curves, self.model.borrow().current());
+            drop(curves);
             self.render_curves();
+        }
+    }
+
+    /// Re-evaluates every plugin's curve for `pipeline`'s edited group.
+    fn update_curves(&self, curves: &mut CurveSet, pipeline: &PipelineModel) {
+        for (index, plugin) in self.registry.iter().enumerate() {
+            curves.update(index, pipeline.shown(plugin).as_ref());
         }
     }
 
@@ -700,8 +704,6 @@ impl App {
         }
     }
 
-    /// Applies a pipeline's profile to its running chain and schedules
-    /// saving it.
     /// Applies pipeline `kind`'s changed profile to the engine and the
     /// saver, and shows whether it can be undone.
     fn commit_profile(&self, kind: PipelineKind) {
@@ -1153,7 +1155,7 @@ fn resolve<'m>(model: &'m Model, target: Option<&Target>) -> Option<(&'m Pipelin
 }
 
 fn string_model(items: Vec<SharedString>) -> ModelRc<SharedString> {
-    ModelRc::from(Rc::new(VecModel::from(items)))
+    ModelRc::new(VecModel::from(items))
 }
 
 fn group_label(key: &str) -> &str {
