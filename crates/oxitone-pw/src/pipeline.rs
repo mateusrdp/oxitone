@@ -505,19 +505,20 @@ impl Pipeline {
         self.report_devices(graph);
         self.record_choice(defaults);
         update_choices(&mut self.history, graph, kind);
-        let target = self.select_target(graph, defaults);
-        if let Some(target) = target {
-            self.report_target(target, graph.device_layout(target.id, kind));
+        let target = self
+            .select_target(graph, defaults)
+            .map(|node| (node, graph.device_layout(node.id, kind)));
+        if let Some((node, layout)) = &target {
+            self.report_target(node, layout);
         }
         if !self.enabled {
             self.retire_all(graph, defaults, metadata);
             return;
         }
-        let Some(target) = target else {
+        let Some((target, layout)) = target else {
             self.drop_links();
             return;
         };
-        let layout = graph.device_layout(target.id, kind);
         if layout.is_empty() {
             // Ports not announced yet; the next registry batch retriggers.
             return;
@@ -698,20 +699,21 @@ impl Pipeline {
 
     /// Tells the application about the target once its ports are known,
     /// and again whenever the target or its layout changes.
-    fn report_target(&mut self, node: &NodeInfo, layout: ChannelLayout) {
-        if layout.is_empty() {
+    fn report_target(&mut self, node: &NodeInfo, layout: &ChannelLayout) {
+        let reported = self
+            .reported_target
+            .as_ref()
+            .is_some_and(|(name, l)| *name == node.name && l == layout);
+        if layout.is_empty() || reported {
             return;
         }
-        let current = (node.name.clone(), layout);
-        if self.reported_target.as_ref() != Some(&current) {
-            (self.events)(Event::Device {
-                kind: self.spec.kind,
-                name: node.name.clone(),
-                description: node.description.clone(),
-                layout: current.1.clone(),
-            });
-            self.reported_target = Some(current);
-        }
+        (self.events)(Event::Device {
+            kind: self.spec.kind,
+            name: node.name.clone(),
+            description: node.description.clone(),
+            layout: layout.clone(),
+        });
+        self.reported_target = Some((node.name.clone(), layout.clone()));
     }
 
     /// While the pipeline is off: hands the system default to the target, so

@@ -23,7 +23,7 @@ export global Host {
     in property <[PluginItem]> plugins;
     in property <int> selected-plugin;
     in-out property <bool> enabled: true;
-    // Index 0 is "Follow system default".
+    // The two follow entries, then the devices.
     in property <[string]> devices: ["Follow active device", "Follow system default"];
     in-out property <int> device-index;
     in property <string> device-status;

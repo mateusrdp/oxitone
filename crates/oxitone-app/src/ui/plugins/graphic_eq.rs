@@ -1,7 +1,5 @@
 //! Graphic EQ view: 32 sliders at the ISO centres, the preamp and the range.
 
-use std::rc::Rc;
-
 use oxitone_core::BiquadPlugin;
 use oxitone_core::PluginSettings;
 use oxitone_core::plugins::GraphicEq;
@@ -36,7 +34,7 @@ impl PluginUi for GraphicEqView {
     fn bind(&self, window: &MainWindow, editor: Editor) {
         let ui = window.global::<GraphicEqUi>();
         let labels: Vec<SharedString> = NOMINAL_CENTRES.iter().map(|&f| label(f)).collect();
-        ui.set_labels(ModelRc::from(Rc::new(VecModel::from(labels))));
+        ui.set_labels(ModelRc::new(VecModel::from(labels)));
         ui.on_set_gain({
             let editor = editor.clone();
             move |band, gain| {
@@ -78,7 +76,7 @@ impl PluginUi for GraphicEqView {
         };
         let ui = window.global::<GraphicEqUi>();
         let gains: Vec<f32> = s.gains_db.iter().map(|&g| g as f32).collect();
-        ui.set_gains(ModelRc::from(Rc::new(VecModel::from(gains))));
+        ui.set_gains(ModelRc::new(VecModel::from(gains)));
         ui.set_preamp(s.preamp_db as f32);
         ui.set_range(s.range_db.round() as i32);
     }
