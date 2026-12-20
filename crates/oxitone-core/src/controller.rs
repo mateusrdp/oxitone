@@ -24,9 +24,13 @@ pub struct ChainController {
 
 /// The chain most recently built.
 struct Active {
+    sample_rate: f64,
+    max_frames: usize,
     layout: ChannelLayout,
     groups: ChannelGroups,
-    /// Per registered plugin, in chain order.
+    /// Registry indices in the chain's order.
+    order: Vec<usize>,
+    /// Per plugin, in chain order.
     plugins: Vec<ActivePlugin>,
 }
 
@@ -67,10 +71,13 @@ impl ChainController {
         layout: &ChannelLayout,
     ) -> Box<Chain> {
         let groups = ChannelGroups::new(self.profile.grouping(), layout);
-        let mut processors: Vec<Box<dyn Processor>> = Vec::new();
-        let mut plugins = Vec::new();
-        for (plugin, default) in self.registry.iter().zip(&self.defaults) {
-            let settings = effective(&self.profile, plugin, default.as_ref(), &groups, layout);
+        let order = self.profile.chain_order(&self.registry);
+        let mut processors: Vec<Box<dyn Processor>> = Vec::with_capacity(order.len() + 1);
+        let mut plugins = Vec::with_capacity(order.len());
+        for &index in &order {
+            let plugin = self.plugin(index);
+            let default = self.defaults[index].as_ref();
+            let settings = effective(&self.profile, plugin, default, &groups, layout);
             let (processor, control) = plugin.instantiate(
                 sample_rate,
                 layout,
@@ -84,8 +91,11 @@ impl ChainController {
         }
         processors.push(Box::new(GainProcessor::new(self.output_gain.clone())));
         self.active = Some(Active {
+            sample_rate,
+            max_frames,
             layout: layout.clone(),
             groups,
+            order,
             plugins,
         });
         Box::new(Chain::new(
@@ -98,23 +108,32 @@ impl ChainController {
 
     /// Replaces the profile and hands new state to every plugin whose
     /// effective settings changed; the audio thread crossfades to it.
-    pub fn set_profile(&mut self, profile: Profile) {
+    ///
+    /// If the plugin order changed, returns a new chain in that order, to be
+    /// sent to the audio thread, where it crossfades from the running one.
+    #[must_use = "a reordered chain must be sent to the audio thread"]
+    pub fn set_profile(&mut self, profile: Profile) -> Option<Box<Chain>> {
         self.profile = profile;
-        let Some(active) = self.active.as_mut() else {
-            return;
-        };
+        let active = self.active.as_ref()?;
+        if self.profile.chain_order(&self.registry) != active.order {
+            let (sample_rate, max_frames, layout) =
+                (active.sample_rate, active.max_frames, active.layout.clone());
+            let chain = self.build(sample_rate, max_frames, &layout);
+            return Some(Box::new((*chain).with_fade_in(max_frames)));
+        }
+        let active = self.active.as_mut()?;
         let groups = ChannelGroups::new(self.profile.grouping(), &active.layout);
         let regrouped = groups != active.groups;
-        for ((plugin, default), slot) in self
-            .registry
-            .iter()
-            .zip(&self.defaults)
-            .zip(&mut active.plugins)
-        {
+        for (&index, slot) in active.order.iter().zip(&mut active.plugins) {
+            let plugin = self
+                .registry
+                .iter()
+                .nth(index)
+                .expect("order holds registry indices");
             let settings = effective(
                 &self.profile,
                 plugin,
-                default.as_ref(),
+                self.defaults[index].as_ref(),
                 &groups,
                 &active.layout,
             );
@@ -126,6 +145,14 @@ impl ChainController {
             slot.applied = settings.map(|s| s.iter().map(|g| g.clone_box()).collect());
         }
         active.groups = groups;
+        None
+    }
+
+    fn plugin(&self, index: usize) -> &dyn Plugin {
+        self.registry
+            .iter()
+            .nth(index)
+            .expect("order holds registry indices")
     }
 }
 

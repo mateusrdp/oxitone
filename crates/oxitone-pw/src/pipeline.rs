@@ -467,9 +467,13 @@ impl Pipeline {
     }
 
     /// Applies a profile to the running chain (and to chains built later).
-    /// New coefficients reach the audio thread lock-free and crossfade in.
+    /// New coefficients reach the audio thread lock-free and crossfade in;
+    /// a new plugin order arrives as a new chain that crossfades in.
     pub fn set_profile(&mut self, profile: Profile) {
-        self.controller.set_profile(profile);
+        let reordered = self.controller.set_profile(profile);
+        if let (Some(chain), Some(slot)) = (reordered, self.chain.as_mut()) {
+            slot.chain_sender.send(chain);
+        }
     }
 
     /// Changes the device selection. Takes effect at the next

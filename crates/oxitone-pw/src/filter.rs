@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use libspa_sys as spa_sys;
-use oxitone_core::{Chain, ChannelLayout, StateReceiver, StateSender, handover};
+use oxitone_core::{Chain, ChannelLayout, SliceTable, StateReceiver, StateSender, handover};
 use oxitone_dsp::denormals::enable_flush_to_zero;
 use pipewire::core::CoreRc;
 use pipewire::properties::properties;
@@ -264,7 +264,15 @@ impl RtData {
     /// it was given.
     unsafe fn process(&mut self, position: *const spa_sys::spa_io_position) {
         enable_flush_to_zero();
-        self.updates.swap_latest(&mut self.chain);
+        // Take a new chain only when the replaced one can be retired, since
+        // a chain that declines to crossfade hands it straight back.
+        if self.updates.can_retire() {
+            if let Some(next) = self.updates.try_recv() {
+                let previous = std::mem::replace(&mut self.chain, next);
+                let declined = self.chain.adopt(previous);
+                self.updates.retire_with(|| declined);
+            }
+        }
         // SAFETY: PipeWire passes a valid position (or null) for this cycle.
         let Some(position) = (unsafe { position.as_ref() }) else {
             return;
@@ -304,38 +312,9 @@ impl RtData {
             self.chain.process(&mut buffers);
         }
         self.slices.put_back(buffers);
+        let chain = &mut self.chain;
+        self.updates.retire_with(|| chain.take_finished());
     }
-}
-
-/// Reusable storage for the per-cycle table of channel slices, so the
-/// process callback never allocates.
-struct SliceTable {
-    storage: Vec<&'static mut [f32]>,
-}
-
-impl SliceTable {
-    fn with_capacity(channels: usize) -> Self {
-        SliceTable {
-            storage: Vec::with_capacity(channels),
-        }
-    }
-
-    fn take<'a>(&mut self) -> Vec<&'a mut [f32]> {
-        recycle(std::mem::take(&mut self.storage))
-    }
-
-    fn put_back(&mut self, table: Vec<&mut [f32]>) {
-        self.storage = recycle(table);
-    }
-}
-
-/// Reuses an emptied vector's allocation for a different slice lifetime.
-fn recycle<'b>(mut v: Vec<&mut [f32]>) -> Vec<&'b mut [f32]> {
-    v.clear();
-    let mut v = std::mem::ManuallyDrop::new(v);
-    // SAFETY: the vector is empty and both element types differ only in
-    // lifetime, so size, alignment and allocation are identical.
-    unsafe { Vec::from_raw_parts(v.as_mut_ptr().cast(), 0, v.capacity()) }
 }
 
 unsafe extern "C" fn on_state_changed(

@@ -7,6 +7,7 @@ use oxitone_dsp::{Bank, BankData};
 
 use crate::handover::{StateReceiver, StateSender, handover};
 use crate::layout::ChannelLayout;
+use crate::slices::SliceTable;
 
 /// Real-time half of a plugin.
 ///
@@ -23,12 +24,41 @@ pub trait Processor: Send {
     fn process(&mut self, buffers: &mut [&mut [f32]]);
 }
 
+/// How long a chain in a new plugin order runs on the live input, unheard,
+/// before it fades in. It starts with empty filter state, and fading in
+/// straight away dips the level while low, narrow filters build up (about
+/// 3 dB with a 10 ms fade on a bass boost); warmed up, it matches the
+/// running chain.
+pub const REORDER_WARMUP_SECONDS: f64 = 0.1;
+/// Duration of the crossfade that follows the warm-up.
+pub const REORDER_FADE_SECONDS: f64 = 0.01;
+
 /// An ordered list of processors for one pipeline, prepared for one sample
-/// rate and layout. Replaced as a whole when either changes.
+/// rate and layout. Replaced as a whole when either changes, or when the
+/// plugin order changes; then it crossfades from the chain it replaces.
 pub struct Chain {
     sample_rate: f64,
     layout: ChannelLayout,
     processors: Vec<Box<dyn Processor>>,
+    fade_in: Option<Box<FadeIn>>,
+}
+
+/// The switch from the replaced chain, which keeps running on a copy of the
+/// input, and is what is heard, until this chain has warmed up and faded in.
+struct FadeIn {
+    previous: Option<Box<Chain>>,
+    /// The previous chain's buffers, one per channel, `max_frames` long.
+    scratch: Vec<Vec<f32>>,
+    slices: SliceTable,
+    warmup: usize,
+    fade: usize,
+    pos: usize,
+}
+
+impl FadeIn {
+    fn done(&self) -> bool {
+        self.pos >= self.warmup + self.fade
+    }
 }
 
 impl Chain {
@@ -45,7 +75,25 @@ impl Chain {
             sample_rate,
             layout,
             processors,
+            fade_in: None,
         }
+    }
+
+    /// Makes the chain take over from the chain it replaces gradually: it
+    /// warms up for [`REORDER_WARMUP_SECONDS`], then crossfades in over
+    /// [`REORDER_FADE_SECONDS`]. Allocates the buffers this needs, so call it
+    /// on the control side.
+    pub fn with_fade_in(mut self, max_frames: usize) -> Self {
+        let channels = self.layout.channels();
+        self.fade_in = Some(Box::new(FadeIn {
+            previous: None,
+            scratch: vec![vec![0.0; max_frames]; channels],
+            slices: SliceTable::with_capacity(channels),
+            warmup: (self.sample_rate * REORDER_WARMUP_SECONDS) as usize,
+            fade: ((self.sample_rate * REORDER_FADE_SECONDS) as usize).max(1),
+            pos: 0,
+        }));
+        self
     }
 
     pub fn sample_rate(&self) -> f64 {
@@ -56,10 +104,72 @@ impl Chain {
         &self.layout
     }
 
-    pub fn process(&mut self, buffers: &mut [&mut [f32]]) {
-        for p in &mut self.processors {
-            p.process(buffers);
+    /// Takes over the chain this one replaces, to crossfade from it. Hands
+    /// it back if there is nothing to fade from: no fade was requested, or
+    /// the formats differ (a rate or layout change starts afresh).
+    pub fn adopt(&mut self, previous: Box<Chain>) -> Option<Box<Chain>> {
+        let compatible = previous.sample_rate == self.sample_rate
+            && previous.layout.channels() == self.layout.channels();
+        match self.fade_in.as_deref_mut() {
+            Some(fade) if compatible && fade.previous.is_none() && fade.pos == 0 => {
+                fade.previous = Some(previous);
+                None
+            }
+            _ => Some(previous),
         }
+    }
+
+    /// The replaced chain once this one has faded in, to be retired.
+    pub fn take_finished(&mut self) -> Option<Box<Chain>> {
+        let fade = self.fade_in.as_deref_mut()?;
+        if !fade.done() {
+            return None;
+        }
+        fade.previous.take()
+    }
+
+    pub fn process(&mut self, buffers: &mut [&mut [f32]]) {
+        let frames = buffers.first().map_or(0, |b| b.len());
+        let fading = self.fade_in.as_deref_mut().filter(|f| {
+            f.previous.is_some()
+                && !f.done()
+                && f.scratch.first().is_some_and(|s| s.len() >= frames)
+        });
+        let Some(fade) = fading else {
+            if let Some(fade) = self.fade_in.as_deref_mut() {
+                // Nothing to fade from (or a block longer than prepared for):
+                // the switch is immediate.
+                fade.pos = fade.warmup + fade.fade;
+            }
+            run(&mut self.processors, buffers);
+            return;
+        };
+        let mut old = fade.slices.take();
+        for (scratch, buffer) in fade.scratch.iter_mut().zip(buffers.iter()) {
+            scratch[..frames].copy_from_slice(buffer);
+            old.push(&mut scratch[..frames]);
+        }
+        if let Some(previous) = fade.previous.as_mut() {
+            previous.process(&mut old);
+        }
+        run(&mut self.processors, buffers);
+        let step = 1.0 / fade.fade as f32;
+        for (new, old) in buffers.iter_mut().zip(old.iter()) {
+            for (n, (sample, &previous)) in new.iter_mut().zip(old.iter()).enumerate() {
+                // Linear (equal-gain) fade, as in the bank: both chains
+                // produce strongly correlated signals.
+                let t = ((fade.pos + n).saturating_sub(fade.warmup) as f32 * step).min(1.0);
+                *sample = previous + (*sample - previous) * t;
+            }
+        }
+        fade.slices.put_back(old);
+        fade.pos += frames;
+    }
+}
+
+fn run(processors: &mut [Box<dyn Processor>], buffers: &mut [&mut [f32]]) {
+    for p in processors {
+        p.process(buffers);
     }
 }
 

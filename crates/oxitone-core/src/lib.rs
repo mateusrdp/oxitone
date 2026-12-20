@@ -13,6 +13,7 @@ pub mod presets;
 pub mod processor;
 pub mod profile;
 pub mod saver;
+pub mod slices;
 pub mod store;
 
 pub use controller::ChainController;
@@ -26,6 +27,7 @@ pub use plugin::{
 pub use processor::{BankProcessor, Chain, Processor};
 pub use profile::{PROFILE_VERSION, PluginSection, Profile, ProfileError};
 pub use saver::{Debounce, Saver};
+pub use slices::SliceTable;
 pub use store::{
     AppState, ChosenDevice, ColorScheme, DeviceSelection, Follow, PipelineKind, PipelineState,
     ProfileStore, StoreError, WindowState,
