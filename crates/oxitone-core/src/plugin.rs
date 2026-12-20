@@ -23,6 +23,7 @@ use serde_json::Value;
 
 use crate::handover::StateSender;
 use crate::layout::ChannelLayout;
+use crate::meters::MeterWriter;
 use crate::processor::{BankProcessor, Processor};
 use crate::store::PipelineKind;
 
@@ -129,11 +130,14 @@ pub trait Plugin: Send + Sync {
 
     /// Creates the real-time processor for a chain at `sample_rate` over
     /// `layout`, starting from `initial`, and the control that updates it.
+    /// A processor with something to show keeps `meters` and publishes to
+    /// it once per quantum.
     fn instantiate(
         &self,
         sample_rate: f64,
         layout: &ChannelLayout,
         initial: ChannelSettings<'_>,
+        meters: MeterWriter,
     ) -> (Box<dyn Processor>, Box<dyn PluginControl>);
 
     /// The plugin's analytic frequency response at `sample_rate`, for
@@ -250,6 +254,7 @@ impl<P: BiquadPlugin> Plugin for Biquad<P> {
         sample_rate: f64,
         layout: &ChannelLayout,
         initial: ChannelSettings<'_>,
+        _meters: MeterWriter,
     ) -> (Box<dyn Processor>, Box<dyn PluginControl>) {
         let designer = P::designer(sample_rate);
         let channels = layout.channels();
@@ -374,7 +379,7 @@ impl Registry {
         let index = self
             .index_of(id)
             .unwrap_or_else(|| panic!("plugin {id} is not registered"));
-        let order = &mut self.defaults[kind.slot()];
+        let order = &mut self.defaults[kind.index()];
         assert!(!order.contains(&index), "plugin {id} placed twice");
         order.push(index);
     }
@@ -405,7 +410,7 @@ impl Registry {
     /// Catalogue indices of the plugins pipeline `kind` runs, in their
     /// default order.
     pub fn default_order(&self, kind: PipelineKind) -> &[usize] {
-        &self.defaults[kind.slot()]
+        &self.defaults[kind.index()]
     }
 
     /// Whether pipeline `kind` runs the plugin with catalogue index `index`.

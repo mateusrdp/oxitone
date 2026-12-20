@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::groups::ChannelGroups;
 use crate::layout::ChannelLayout;
+use crate::meters::Meters;
 use crate::plugin::{ChannelSettings, Plugin, PluginControl, PluginSettings, Registry};
 use crate::processor::{Chain, GainProcessor, Processor};
 use crate::profile::Profile;
@@ -16,6 +17,8 @@ pub struct ChainController {
     registry: Arc<Registry>,
     /// The pipeline whose plugin set and default order the chain follows.
     kind: PipelineKind,
+    /// Where the chain's processors publish what the UI shows.
+    meters: Arc<Meters>,
     /// Each registered plugin's defaults, used by groups without settings.
     defaults: Vec<Box<dyn PluginSettings>>,
     profile: Profile,
@@ -44,11 +47,17 @@ struct ActivePlugin {
 }
 
 impl ChainController {
-    pub fn new(registry: Arc<Registry>, kind: PipelineKind, profile: Profile) -> Self {
+    pub fn new(
+        registry: Arc<Registry>,
+        kind: PipelineKind,
+        meters: Arc<Meters>,
+        profile: Profile,
+    ) -> Self {
         let defaults = registry.iter().map(|p| p.default_settings()).collect();
         ChainController {
             registry,
             kind,
+            meters,
             defaults,
             profile,
             active: None,
@@ -96,6 +105,7 @@ impl ChainController {
                 sample_rate,
                 layout,
                 channel_settings(settings.as_deref(), &groups),
+                self.meters.writer(index),
             );
             processors.push(processor);
             plugins.push(ActivePlugin {

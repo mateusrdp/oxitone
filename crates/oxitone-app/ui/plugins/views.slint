@@ -5,6 +5,7 @@
 
 import { View as GraphicEq } from "graphic_eq.slint";
 import { View as ParametricEq } from "parametric_eq.slint";
+import { View as LatencyProbe } from "latency_probe.slint";
 import { Palette } from "std-widgets.slint";
 
 export component PluginView inherits Rectangle {
@@ -13,6 +14,7 @@ export component PluginView inherits Rectangle {
 
     if plugin-id == "graphic_eq": GraphicEq { }
     if plugin-id == "parametric_eq": ParametricEq { }
+    if plugin-id == "latency_probe": LatencyProbe { }
     if !has-view: Text {
         text: "This plugin has no settings to show.";
         color: Palette.foreground;

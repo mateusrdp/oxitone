@@ -30,7 +30,7 @@ use pipewire::spa::param::ParamType;
 use pipewire::spa::pod::Pod;
 
 use crate::engine::{Device, Event, Scheduler};
-use crate::filter::{DspFilter, FilterConfig};
+use crate::filter::{DspFilter, FilterConfig, FilterState};
 use crate::graph::{CardDevice, Graph, NodeInfo, OWN_NODE_PREFIX, PortDirection, match_ports};
 use crate::volume::{MIN_GAIN, props_pod};
 
@@ -869,12 +869,17 @@ impl Pipeline {
             .controller
             .build(f64::from(INITIAL_RATE), MAX_FRAMES, layout);
         let scheduler = self.scheduler.clone();
+        let (events, kind) = (self.events.clone(), self.spec.kind);
         let config = FilterConfig {
             node_name: self.spec.filter_name,
             description: self.spec.filter_description,
         };
         match DspFilter::new(&self.core, &config, layout.clone(), chain, move |state| {
             log::debug!("filter state: {state:?}");
+            events(Event::Streaming {
+                kind,
+                streaming: state == FilterState::Streaming,
+            });
             scheduler.request();
         }) {
             Ok((filter, chain_sender)) => {

@@ -5,6 +5,7 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 use std::time::Instant;
 
+use oxitone_core::Meters;
 use oxitone_core::controller::ChainController;
 use oxitone_core::groups::ALL;
 use oxitone_core::plugins::{GraphicEq, ParametricEq};
@@ -124,8 +125,12 @@ fn boost_profile(registry: &Registry) -> Profile {
 fn switching_profiles_while_running_is_click_free() {
     let registry = Arc::new(Registry::builtin());
     let layout = ChannelLayout::parse("FL,FR");
-    let mut controller =
-        ChainController::new(registry.clone(), PipelineKind::Output, Profile::flat());
+    let mut controller = ChainController::new(
+        registry.clone(),
+        PipelineKind::Output,
+        Meters::new(8),
+        Profile::flat(),
+    );
     let mut runner = Runner::new(controller.build(FS, 1024, &layout), 100.0, 0.1);
 
     let before = runner.run(40);
@@ -167,6 +172,7 @@ fn reordering_while_running_is_click_free() {
     let mut controller = ChainController::new(
         registry.clone(),
         PipelineKind::Output,
+        Meters::new(8),
         boost_profile(&registry),
     );
     let mut runner = Runner::new(controller.build(FS, 1024, &layout), 100.0, 0.1);
@@ -227,6 +233,7 @@ fn new_chains_start_in_the_profile_state() {
     let mut controller = ChainController::new(
         registry.clone(),
         PipelineKind::Output,
+        Meters::new(8),
         boost_profile(&registry),
     );
     let mut runner = Runner::new(controller.build(FS, 1024, &layout), 100.0, 0.1);
@@ -240,7 +247,12 @@ fn new_chains_start_in_the_profile_state() {
 fn output_gain_applies_to_running_and_later_chains() {
     let registry = Arc::new(Registry::builtin());
     let layout = ChannelLayout::parse("FL,FR");
-    let mut controller = ChainController::new(registry, PipelineKind::Output, Profile::flat());
+    let mut controller = ChainController::new(
+        registry,
+        PipelineKind::Output,
+        Meters::new(8),
+        Profile::flat(),
+    );
     controller.set_output_gain(0.5);
     let mut runner = Runner::new(controller.build(FS, 1024, &layout), 1000.0, 0.1);
     // A chain built after the change starts at it, without a fade-in.
@@ -277,7 +289,8 @@ fn split_groups_process_channels_independently() {
         .set_bypassed(&registry, ParametricEq::INFO.id, false)
         .unwrap();
 
-    let mut controller = ChainController::new(registry, PipelineKind::Output, profile);
+    let mut controller =
+        ChainController::new(registry, PipelineKind::Output, Meters::new(8), profile);
     let mut runner = Runner::new(controller.build(FS, 1024, &layout), 1000.0, 0.5);
     let out = runner.run(40);
     let level = |c: usize| peak(&out[c][BLOCK * 20..]) / 0.5;
@@ -324,8 +337,12 @@ fn profile_apply_timing() {
                 b.set_group_settings(&registry, GraphicEq::INFO.id, key, Box::new(g))
                     .unwrap();
             }
-            let mut controller =
-                ChainController::new(registry.clone(), PipelineKind::Output, a.clone());
+            let mut controller = ChainController::new(
+                registry.clone(),
+                PipelineKind::Output,
+                Meters::new(8),
+                a.clone(),
+            );
             let build = Instant::now();
             let _chain = controller.build(FS, 1024, &layout);
             let build = build.elapsed();

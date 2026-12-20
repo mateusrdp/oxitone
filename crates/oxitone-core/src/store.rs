@@ -42,7 +42,7 @@ impl PipelineKind {
     pub const ALL: [PipelineKind; 2] = [PipelineKind::Output, PipelineKind::Input];
 
     /// Position in [`PipelineKind::ALL`], to index per-pipeline tables.
-    pub(crate) fn slot(self) -> usize {
+    pub fn index(self) -> usize {
         match self {
             PipelineKind::Output => 0,
             PipelineKind::Input => 1,

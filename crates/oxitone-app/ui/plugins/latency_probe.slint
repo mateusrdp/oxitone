@@ -1,0 +1,50 @@
+import { SpinBox, Palette } from "std-widgets.slint";
+import { MeterStrip } from "../meter.slint";
+import { TransferView } from "../transfer.slint";
+
+export global LatencyProbeUi {
+    in-out property <int> frames;
+    callback set-frames(int);
+}
+
+export component View inherits VerticalLayout {
+    spacing: 8px;
+    alignment: start;
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+
+        Text {
+            text: "Delay (frames)";
+            vertical-alignment: center;
+            color: Palette.foreground;
+        }
+
+        SpinBox {
+            minimum: 0;
+            maximum: 16384;
+            value <=> LatencyProbeUi.frames;
+            edited(v) => {
+                LatencyProbeUi.set-frames(v);
+            }
+        }
+    }
+
+    MeterStrip {
+        slot: 0;
+        label: "Input peak";
+    }
+
+    MeterStrip {
+        slot: 1;
+        label: "Reduction";
+        span: 24;
+        reduction: true;
+    }
+
+    TransferView {
+        level-slot: 0;
+        reduction-slot: 1;
+    }
+}

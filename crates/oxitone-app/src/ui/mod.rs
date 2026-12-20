@@ -9,6 +9,9 @@ mod curves;
 mod history;
 mod plugins;
 mod shell;
+// Host support for dynamics plugins; the first user is the test probe.
+#[cfg_attr(not(feature = "test-plugins"), allow(dead_code))]
+mod transfer;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -17,7 +20,7 @@ use std::sync::Arc;
 use oxitone_core::groups::ALL;
 use oxitone_core::{
     AppState, ChannelGroups, ChannelLayout, ChosenDevice, DeviceSelection, Follow, Grouping,
-    PipelineKind, Plugin, PluginSettings, Profile, Registry, Saver,
+    Meters, PipelineKind, Plugin, PluginSettings, Profile, Registry, Saver,
 };
 use oxitone_pw::{Device, EngineHandle, Event};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -55,6 +58,8 @@ pub struct Context {
     pub output: PipelineStart,
     pub input: PipelineStart,
     pub engine: EngineHandle,
+    /// Meter values of each pipeline, by `PipelineKind::index`.
+    pub meters: [Arc<Meters>; 2],
     /// Start with the window hidden: `--hidden` or the setting.
     pub start_hidden: bool,
     /// Whether a tray host is on the bus at start.
@@ -157,6 +162,8 @@ struct PipelineModel {
     selected_plugin: usize,
     /// The pipeline's sample rate, for its curves.
     rate: f64,
+    /// Audio is flowing; meters animate only then.
+    streaming: bool,
     history: History,
 }
 
@@ -176,6 +183,7 @@ impl PipelineModel {
             device_status: String::new(),
             selected_plugin,
             rate: DEFAULT_RATE,
+            streaming: false,
             history: History::default(),
         };
         model.regroup();
@@ -277,6 +285,7 @@ pub struct App {
     /// a view.
     views: Vec<Option<Box<dyn PluginUi>>>,
     curves: RefCell<CurveSet>,
+    meters: [Arc<Meters>; 2],
     tray: Tray,
     autostart: Autostart,
 }
@@ -312,6 +321,7 @@ impl App {
         let app = Rc::new(App {
             window: window.as_weak(),
             curves: RefCell::new(CurveSet::new(&context.registry, DEFAULT_RATE)),
+            meters: context.meters,
             registry: context.registry,
             saver: context.saver,
             engine: RefCell::new(Some(context.engine)),
@@ -365,6 +375,10 @@ impl App {
     }
 
     fn bind(self: &Rc<Self>, window: &MainWindow) {
+        let app = Rc::downgrade(self);
+        window
+            .global::<Live>()
+            .on_read(move |slot, _tick| app.upgrade().map_or(0.0, |app| app.read_meter(slot)));
         let host = window.global::<Host>();
         host.on_select_tab(self.handler1(App::select_tab));
         host.on_set_enabled(self.handler1(|app, enabled| app.set_enabled(app.tab(), enabled)));
@@ -421,6 +435,17 @@ impl App {
     }
 
     /// Runs `f` with the window if it shows pipeline `kind`.
+    /// Value `slot` of the selected plugin in the shown pipeline. Called
+    /// once per frame per meter on the Slint thread: a borrow and one
+    /// relaxed atomic load.
+    fn read_meter(&self, slot: i32) -> f32 {
+        let Ok(model) = self.model.try_borrow() else {
+            return 0.0;
+        };
+        let current = model.current();
+        self.meters[model.tab.index()].read(current.selected_plugin, slot as usize)
+    }
+
     fn with_tab(&self, kind: PipelineKind, f: impl FnOnce(&MainWindow)) {
         if self.tab() == kind {
             self.with_window(f);
@@ -483,6 +508,9 @@ impl App {
         let host = window.global::<Host>();
         host.set_enabled(model.state.pipeline(model.tab).enabled);
         host.set_device_status(model.current().device_status.as_str().into());
+        window
+            .global::<Live>()
+            .set_streaming(model.current().streaming);
     }
 
     fn push_history(&self, window: &MainWindow) {
@@ -694,6 +722,10 @@ impl App {
                         self.refresh_plugin_state();
                     }
                 });
+            }
+            Event::Streaming { kind, streaming } => {
+                self.model.borrow_mut().pipeline_mut(kind).streaming = streaming;
+                self.with_tab(kind, |window| self.push_pipeline(window));
             }
             Event::Devices { kind, devices } => {
                 self.model.borrow_mut().pipeline_mut(kind).devices = devices;

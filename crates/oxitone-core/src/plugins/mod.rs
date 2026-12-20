@@ -4,7 +4,7 @@
 
 mod graphic_eq;
 #[cfg(any(test, feature = "test-plugins"))]
-mod latency_probe;
+pub mod latency_probe;
 mod parametric_eq;
 
 pub use graphic_eq::GraphicEq;

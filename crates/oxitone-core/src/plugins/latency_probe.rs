@@ -1,14 +1,22 @@
-//! A plugin that only delays, for testing latency reporting. It is not part
-//! of the built-in set: [`register_test_plugins`](super::register_test_plugins)
-//! adds it to a registry.
+//! A plugin that only delays, for testing latency reporting and the meters.
+//! It is not part of the built-in set:
+//! [`register_test_plugins`](super::register_test_plugins) adds it to a
+//! registry.
+//!
+//! It publishes two meter values per quantum, as a dynamics plugin will:
+//! slot 0 is the input peak in dB, slot 1 the gain reduction in dB that
+//! [`DEMO_CURVE`] would apply at that level (nothing is applied).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use oxitone_dsp::dynamics::fastmath::power_to_db;
+use oxitone_dsp::dynamics::{Curve, CurveKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::layout::ChannelLayout;
+use crate::meters::MeterWriter;
 use crate::plugin::{
     ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings, SettingsError,
 };
@@ -16,6 +24,20 @@ use crate::processor::Processor;
 
 /// Longest delay the probe allocates for, in frames.
 pub const MAX_DELAY: usize = 16_384;
+
+/// Meter slot of the input peak, in dB.
+pub const METER_LEVEL: usize = 0;
+/// Meter slot of the gain reduction, in dB.
+pub const METER_REDUCTION: usize = 1;
+
+/// The curve the gain-reduction meter and the transfer-curve view show.
+pub const DEMO_CURVE: Curve = Curve {
+    kind: CurveKind::Compress,
+    threshold_db: -30.0,
+    ratio: 4.0,
+    knee_db: 6.0,
+    range_db: 60.0,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LatencyProbeSettings {
@@ -70,10 +92,12 @@ impl Plugin for LatencyProbe {
         _sample_rate: f64,
         layout: &ChannelLayout,
         initial: ChannelSettings<'_>,
+        meters: MeterWriter,
     ) -> (Box<dyn Processor>, Box<dyn PluginControl>) {
         let initial = requested(initial);
         let frames = Arc::new(AtomicUsize::new(initial));
         let processor = Delay {
+            meters,
             target: frames.clone(),
             // A new chain starts at its settings, so it reports them at once.
             len: initial,
@@ -112,6 +136,7 @@ impl PluginControl for Control {
 
 /// A delay line per channel, as long as the delay it currently adds.
 struct Delay {
+    meters: MeterWriter,
     target: Arc<AtomicUsize>,
     len: usize,
     pos: usize,
@@ -122,6 +147,13 @@ impl Processor for Delay {
     fn prepare(&mut self, _sample_rate: f64, _max_frames: usize, _layout: &ChannelLayout) {}
 
     fn process(&mut self, buffers: &mut [&mut [f32]]) {
+        let peak = buffers
+            .iter()
+            .flat_map(|b| b.iter())
+            .fold(0.0f32, |m, s| m.max(s.abs()));
+        let level = power_to_db(peak * peak);
+        self.meters.set(METER_LEVEL, level);
+        self.meters.set(METER_REDUCTION, DEMO_CURVE.gain_db(level));
         let target = self.target.load(Ordering::Relaxed);
         if target != self.len {
             // A new length starts from silence.
@@ -167,6 +199,7 @@ mod tests {
                 groups: &groups,
                 channel_group: &[0, 0],
             },
+            MeterWriter::detached(),
         );
         let mut data = vec![(0..12).map(|i| i as f32 + 1.0).collect::<Vec<_>>(); 2];
         let mut slices: Vec<&mut [f32]> = data.iter_mut().map(|d| d.as_mut_slice()).collect();

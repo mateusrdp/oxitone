@@ -7,7 +7,7 @@ use std::sync::Arc;
 use oxitone_core::controller::ChainController;
 use oxitone_core::groups::ALL;
 use oxitone_core::plugins::{LatencyProbe, LatencyProbeSettings, register_test_plugins};
-use oxitone_core::{ChannelLayout, PipelineKind, Profile, Registry};
+use oxitone_core::{ChannelLayout, Meters, PipelineKind, Profile, Registry};
 
 const BLOCK: usize = 256;
 
@@ -56,7 +56,12 @@ fn the_chain_reports_what_an_impulse_experiences() {
     let layout = ChannelLayout::parse("FL,FR");
     for frames in [0, 1, 100, 300, 1000] {
         let profile = probe_profile(&registry, frames);
-        let mut controller = ChainController::new(registry.clone(), PipelineKind::Output, profile);
+        let mut controller = ChainController::new(
+            registry.clone(),
+            PipelineKind::Output,
+            Meters::new(8),
+            profile,
+        );
         let mut chain = controller.build(48_000.0, 1024, &layout);
         assert_eq!(chain.latency(), frames);
         assert_eq!(controller.latency(), frames);
@@ -72,6 +77,7 @@ fn changes_are_known_to_the_control_side_before_the_audio_thread_takes_them() {
     let mut controller = ChainController::new(
         registry.clone(),
         PipelineKind::Output,
+        Meters::new(8),
         probe_profile(&registry, 64),
     );
     let mut chain = controller.build(48_000.0, 1024, &layout);
@@ -103,6 +109,7 @@ fn a_reordered_chain_reports_its_own_latency_while_it_fades_in() {
     let mut controller = ChainController::new(
         registry.clone(),
         PipelineKind::Output,
+        Meters::new(8),
         probe_profile(&registry, 300),
     );
     let first = controller.build(48_000.0, 1024, &layout);
