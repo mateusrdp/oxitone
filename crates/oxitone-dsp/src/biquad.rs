@@ -181,16 +181,11 @@ impl Coefficients {
         }
     }
 
-    /// Squared magnitude at `freq`.
+    /// Squared magnitude at a precomputed evaluation point.
     ///
     /// Uses the cookbook's `sin²(w/2)` form instead of evaluating `e^{jw}`
     /// directly: it keeps full precision for low frequencies, where
     /// `1 - cos(w)` would cancel catastrophically.
-    pub fn magnitude_squared(&self, freq: f64, sample_rate: f64) -> f64 {
-        self.magnitude_squared_at(ResponsePoint::new(freq, sample_rate))
-    }
-
-    /// Squared magnitude at a precomputed evaluation point.
     pub fn magnitude_squared_at(&self, point: ResponsePoint) -> f64 {
         let phi = point.0;
         let poly = |c0: f64, c1: f64, c2: f64| {

@@ -305,10 +305,6 @@ impl ProfileStore {
         ProfileStore { root: root.into() }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     pub fn profile_dir(&self, kind: PipelineKind) -> PathBuf {
         self.root.join("profiles").join(kind.dir_name())
     }
