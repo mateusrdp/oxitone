@@ -10,8 +10,14 @@
 //!
 //! The band stops at about 250 Hz and the polynomial has degree 3, so the
 //! harmonics stay below 750 Hz and nothing needs oversampling. The one
-//! other source of high frequencies is the bound on `u`: a corner whose
-//! harmonics fall as 1/n², far below −90 dBFS by the time they could alias.
+//! other source of high frequencies is the bound on `u`, which a polynomial
+//! needs (its output grows with the cube of its input). Up to [`KNEE`] the
+//! bound does nothing, and the design above holds exactly. Beyond it `u`
+//! eases towards 1 along a curve with no corner in its slope, so that it
+//! adds no aliasing. A driven band that reaches 1 and beyond is a flattened
+//! wave all the same, with the steep edges that implies: that is high
+//! frequency content the music itself asked for, and it grows with the
+//! drive and with the band's frequency (D84).
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
@@ -24,7 +30,14 @@ pub const MAX_SCOPE_HZ: f64 = 250.0;
 pub const MIN_FLOOR_HZ: f64 = 10.0;
 pub const MAX_FLOOR_HZ: f64 = 100.0;
 pub const MIN_DRIVE_DB: f64 = -12.0;
-pub const MAX_DRIVE_DB: f64 = 24.0;
+pub const MAX_DRIVE_DB: f64 = 12.0;
+
+/// Level of the driven band up to which the polynomial is exact.
+pub const KNEE: f32 = 0.5;
+/// Width of the easing region above the knee, in input level, and its
+/// curvature: `u = a − c·(a − KNEE)²` there, which reaches 1 with zero slope.
+const EASING_WIDTH: f32 = 2.0 * (1.0 - KNEE);
+const EASING_CURVATURE: f32 = 1.0 / (4.0 * (1.0 - KNEE));
 
 /// What the user sets; one value per channel group.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -161,10 +174,19 @@ pub fn shape(band: &mut [f32], from: &Shaper, to: &Shaper) {
     }
 }
 
+/// The driven band held to ±1: unchanged up to [`KNEE`], then bending to
+/// level off at 1 with no step in its slope.
+#[inline(always)]
+fn limit(v: f32) -> f32 {
+    let a = v.abs();
+    let eased = (a - KNEE).clamp(0.0, EASING_WIDTH);
+    (a - EASING_CURVATURE * eased * eased).min(1.0).copysign(v)
+}
+
 #[multiversion(targets("x86_64+avx2+fma", "x86_64+avx", "x86_64+sse4.1", "aarch64+neon"))]
 fn shape_steady(band: &mut [f32], drive: f32, even: f32, odd: f32) {
     for x in band.iter_mut() {
-        let u = (*x * drive).clamp(-1.0, 1.0);
+        let u = limit(*x * drive);
         *x = u * u * (even + odd * u);
     }
 }
@@ -174,7 +196,7 @@ fn shape_ramped(band: &mut [f32], from: &Shaper, to: &Shaper) {
     for (n, x) in band.iter_mut().enumerate() {
         let t = (n + 1) as f32 * step;
         let lerp = |a: f32, b: f32| a + (b - a) * t;
-        let u = (*x * lerp(from.drive, to.drive)).clamp(-1.0, 1.0);
+        let u = limit(*x * lerp(from.drive, to.drive));
         *x = u * u * (lerp(from.even, to.even) + lerp(from.odd, to.odd) * u);
     }
 }
@@ -294,7 +316,8 @@ mod tests {
     fn a_sine_gets_the_designed_harmonics() {
         // For u = A·sin(wt): u² gives A²/2 at 2w (and DC), u³ gives 3A³/4 at
         // w and A³/4 at 3w.
-        for (harmonics, drive_db, amplitude) in [(0.0, 0.0, 0.8), (0.3, 6.0, 0.2), (1.0, 12.0, 0.1)]
+        for (harmonics, drive_db, amplitude) in
+            [(0.0, 0.0, 0.5), (0.3, 6.0, 0.2), (1.0, 12.0, 0.12)]
         {
             let s = shaper(harmonics, drive_db);
             let u = db_to_linear(drive_db) * amplitude;
@@ -319,8 +342,29 @@ mod tests {
     }
 
     #[test]
-    fn the_polynomial_is_bounded_by_its_input_limit() {
-        let s = shaper(0.5, 24.0);
+    fn the_limit_is_exact_to_the_knee_and_has_no_corner_in_its_slope() {
+        for v in [-0.5f32, -0.1, 0.0, 0.3, 0.5] {
+            assert_eq!(limit(v), v, "unchanged up to the knee");
+        }
+        let at = |v: f32| limit(v);
+        let step = 1e-3f32;
+        let slope = |v: f32| (at(v + step) - at(v)) / step;
+        // Slope 1 into the knee, 0 where it levels off, and nowhere a jump.
+        assert!((slope(KNEE - 0.01) - 1.0).abs() < 0.01);
+        assert!(slope(2.0 - KNEE + 0.05).abs() < 1e-6);
+        let mut previous = slope(0.0);
+        for n in 1..400 {
+            let current = slope(n as f32 * 0.005);
+            assert!(current <= previous + 1e-3 && (current - previous).abs() < 0.02);
+            previous = current;
+        }
+        assert_eq!(limit(7.0), 1.0);
+        assert_eq!(limit(-7.0), -1.0);
+    }
+
+    #[test]
+    fn the_shaped_band_stays_within_bounds() {
+        let s = shaper(0.5, MAX_DRIVE_DB);
         let mut x = sine(40.0, 1.0, 4800);
         shape(&mut x, &s, &s);
         assert!(x.iter().all(|v| v.abs() <= 1.0 + 1e-6));
