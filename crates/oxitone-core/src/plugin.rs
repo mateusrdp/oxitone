@@ -24,6 +24,7 @@ use serde_json::Value;
 use crate::handover::StateSender;
 use crate::layout::ChannelLayout;
 use crate::processor::{BankProcessor, Processor};
+use crate::store::PipelineKind;
 
 /// Identity of a plugin. `id` is persisted and must never change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,11 +321,17 @@ fn bank_data<P: BiquadPlugin>(
     BankData::new(&per_channel)
 }
 
-/// The available plugins, in their default chain order; a profile can
-/// rearrange them.
+/// Every available plugin, and which of them each pipeline runs, in what
+/// default order (a profile can rearrange them).
+///
+/// Plugins are addressed by their catalogue index, their position in
+/// registration order, which is the same in both pipelines. A pipeline
+/// uses the plugins [`Registry::place`] gave it.
 #[derive(Default)]
 pub struct Registry {
     plugins: Vec<Box<dyn Plugin>>,
+    /// Catalogue indices per pipeline, in default chain order.
+    defaults: [Vec<usize>; 2],
 }
 
 impl Registry {
@@ -339,7 +346,8 @@ impl Registry {
         registry
     }
 
-    /// Appends a plugin to the end of the default chain order.
+    /// Adds a plugin to the catalogue. It runs in no pipeline until it is
+    /// placed.
     ///
     /// # Panics
     /// If a plugin with the same id is already registered.
@@ -347,6 +355,20 @@ impl Registry {
         let id = plugin.info().id;
         assert!(self.get(id).is_none(), "plugin id {id} registered twice");
         self.plugins.push(Box::new(plugin));
+    }
+
+    /// Appends a registered plugin to the end of pipeline `kind`'s default
+    /// chain order.
+    ///
+    /// # Panics
+    /// If the plugin is not registered or is already in that pipeline.
+    pub fn place(&mut self, kind: PipelineKind, id: &str) {
+        let index = self
+            .index_of(id)
+            .unwrap_or_else(|| panic!("plugin {id} is not registered"));
+        let order = &mut self.defaults[kind.slot()];
+        assert!(!order.contains(&index), "plugin {id} placed twice");
+        order.push(index);
     }
 
     pub fn get(&self, id: &str) -> Option<&dyn Plugin> {
@@ -358,6 +380,7 @@ impl Registry {
         self.iter().position(|p| p.info().id == id)
     }
 
+    /// Number of registered plugins, whichever pipeline runs them.
     pub fn len(&self) -> usize {
         self.plugins.len()
     }
@@ -369,6 +392,17 @@ impl Registry {
     /// Plugins in registration order.
     pub fn iter(&self) -> impl Iterator<Item = &dyn Plugin> {
         self.plugins.iter().map(|p| p.as_ref())
+    }
+
+    /// Catalogue indices of the plugins pipeline `kind` runs, in their
+    /// default order.
+    pub fn default_order(&self, kind: PipelineKind) -> &[usize] {
+        &self.defaults[kind.slot()]
+    }
+
+    /// Whether pipeline `kind` runs the plugin with catalogue index `index`.
+    pub fn runs_in(&self, kind: PipelineKind, index: usize) -> bool {
+        self.default_order(kind).contains(&index)
     }
 }
 
@@ -382,7 +416,24 @@ mod tests {
     fn builtin_chain_order_and_ids() {
         let registry = Registry::builtin();
         let ids: Vec<_> = registry.iter().map(|p| p.info().id).collect();
-        assert_eq!(ids, [GraphicEq::INFO.id, ParametricEq::INFO.id]);
+        assert_eq!(ids[..2], [GraphicEq::INFO.id, ParametricEq::INFO.id]);
+        for kind in PipelineKind::ALL {
+            assert_eq!(&registry.default_order(kind)[..2], [0, 1]);
+        }
+    }
+
+    #[test]
+    fn pipelines_have_their_own_sets_and_orders() {
+        let mut registry = Registry::new();
+        registry.register(Biquad::<GraphicEq>::new());
+        registry.register(Biquad::<ParametricEq>::new());
+        registry.place(PipelineKind::Output, "graphic_eq");
+        registry.place(PipelineKind::Input, "parametric_eq");
+        registry.place(PipelineKind::Input, "graphic_eq");
+        assert_eq!(registry.default_order(PipelineKind::Output), [0]);
+        assert_eq!(registry.default_order(PipelineKind::Input), [1, 0]);
+        assert!(!registry.runs_in(PipelineKind::Output, 1));
+        assert!(registry.runs_in(PipelineKind::Input, 1));
     }
 
     #[test]

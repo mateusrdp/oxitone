@@ -10,9 +10,12 @@ use crate::layout::ChannelLayout;
 use crate::plugin::{ChannelSettings, Plugin, PluginControl, PluginSettings, Registry};
 use crate::processor::{Chain, GainProcessor, Processor};
 use crate::profile::Profile;
+use crate::store::PipelineKind;
 
 pub struct ChainController {
     registry: Arc<Registry>,
+    /// The pipeline whose plugin set and default order the chain follows.
+    kind: PipelineKind,
     /// Each registered plugin's defaults, used by groups without settings.
     defaults: Vec<Box<dyn PluginSettings>>,
     profile: Profile,
@@ -41,10 +44,11 @@ struct ActivePlugin {
 }
 
 impl ChainController {
-    pub fn new(registry: Arc<Registry>, profile: Profile) -> Self {
+    pub fn new(registry: Arc<Registry>, kind: PipelineKind, profile: Profile) -> Self {
         let defaults = registry.iter().map(|p| p.default_settings()).collect();
         ChainController {
             registry,
+            kind,
             defaults,
             profile,
             active: None,
@@ -71,7 +75,7 @@ impl ChainController {
         layout: &ChannelLayout,
     ) -> Box<Chain> {
         let groups = ChannelGroups::new(self.profile.grouping(), layout);
-        let order = self.profile.chain_order(&self.registry);
+        let order = self.profile.chain_order(&self.registry, self.kind);
         let mut processors: Vec<Box<dyn Processor>> = Vec::with_capacity(order.len() + 1);
         let mut plugins = Vec::with_capacity(order.len());
         for &index in &order {
@@ -115,7 +119,7 @@ impl ChainController {
     pub fn set_profile(&mut self, profile: Profile) -> Option<Box<Chain>> {
         self.profile = profile;
         let active = self.active.as_ref()?;
-        if self.profile.chain_order(&self.registry) != active.order {
+        if self.profile.chain_order(&self.registry, self.kind) != active.order {
             let (sample_rate, max_frames, layout) =
                 (active.sample_rate, active.max_frames, active.layout.clone());
             let chain = self.build(sample_rate, max_frames, &layout);

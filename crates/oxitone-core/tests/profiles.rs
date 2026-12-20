@@ -465,7 +465,7 @@ impl BiquadPlugin for Extra {
 
 fn ids(registry: &Registry, profile: &Profile) -> Vec<&'static str> {
     profile
-        .chain_order(registry)
+        .chain_order(registry, PipelineKind::Output)
         .into_iter()
         .map(|i| registry.iter().nth(i).unwrap().info().id)
         .collect()
@@ -478,7 +478,7 @@ fn plugins_run_in_registry_order_until_moved() {
     assert_eq!(ids(&registry, &profile), [GRAPHIC, PARAMETRIC]);
     assert!(profile.to_json().unwrap().get("order").is_none());
 
-    profile.move_plugin(&registry, 1, 0);
+    profile.move_plugin(&registry, PipelineKind::Output, 1, 0);
     assert_eq!(ids(&registry, &profile), [PARAMETRIC, GRAPHIC]);
     let json = profile.to_json().unwrap();
     assert_eq!(json["order"], json!([PARAMETRIC, GRAPHIC]));
@@ -486,10 +486,10 @@ fn plugins_run_in_registry_order_until_moved() {
     assert_eq!(decoded, profile);
 
     // Moving back stores no order, so it equals a profile never moved.
-    profile.move_plugin(&registry, 0, 1);
+    profile.move_plugin(&registry, PipelineKind::Output, 0, 1);
     assert_eq!(profile, Profile::flat());
     // Out-of-range moves change nothing.
-    profile.move_plugin(&registry, 0, 5);
+    profile.move_plugin(&registry, PipelineKind::Output, 0, 5);
     assert_eq!(profile, Profile::flat());
 }
 
@@ -497,6 +497,7 @@ fn plugins_run_in_registry_order_until_moved() {
 fn unlisted_plugins_follow_their_registry_neighbour_and_unknown_ids_are_kept() {
     let mut registry = Registry::builtin();
     registry.register(oxitone_core::Biquad::<Extra>::new());
+    registry.place(PipelineKind::Output, "extra");
     let raw = json!({
         "version": 1,
         "plugins": {},
@@ -507,7 +508,7 @@ fn unlisted_plugins_follow_their_registry_neighbour_and_unknown_ids_are_kept() {
     // duplicate and the unknown id are ignored for processing.
     assert_eq!(ids(&registry, &profile), [PARAMETRIC, "extra", GRAPHIC]);
 
-    profile.move_plugin(&registry, 2, 0);
+    profile.move_plugin(&registry, PipelineKind::Output, 2, 0);
     assert_eq!(ids(&registry, &profile), [GRAPHIC, PARAMETRIC, "extra"]);
     // The registry order again, but the unknown id still needs storing.
     assert_eq!(
@@ -520,4 +521,51 @@ fn unlisted_plugins_follow_their_registry_neighbour_and_unknown_ids_are_kept() {
         Profile::from_json(&registry, bad),
         Err(ProfileError::Malformed(_))
     ));
+}
+
+#[test]
+fn each_pipeline_orders_its_own_plugins_and_profiles_keep_the_rest() {
+    let mut registry = Registry::new();
+    registry.register(oxitone_core::Biquad::<GraphicEq>::new());
+    registry.register(oxitone_core::Biquad::<ParametricEq>::new());
+    registry.register(oxitone_core::Biquad::<Extra>::new());
+    // The output has the EQs; the input has the parametric EQ and the extra
+    // plugin, in the opposite order.
+    registry.place(PipelineKind::Output, GRAPHIC);
+    registry.place(PipelineKind::Output, PARAMETRIC);
+    registry.place(PipelineKind::Input, "extra");
+    registry.place(PipelineKind::Input, PARAMETRIC);
+    let names = |profile: &Profile, kind| -> Vec<&'static str> {
+        profile
+            .chain_order(&registry, kind)
+            .into_iter()
+            .map(|i| registry.iter().nth(i).unwrap().info().id)
+            .collect()
+    };
+
+    let mut profile = Profile::flat();
+    assert_eq!(names(&profile, PipelineKind::Output), [GRAPHIC, PARAMETRIC]);
+    assert_eq!(names(&profile, PipelineKind::Input), ["extra", PARAMETRIC]);
+
+    // Moving on the input keeps the output's plugins in the stored list, so
+    // the same file still orders the output after a round trip.
+    profile.move_plugin(&registry, PipelineKind::Output, 1, 0);
+    profile.move_plugin(&registry, PipelineKind::Input, 1, 0);
+    assert_eq!(names(&profile, PipelineKind::Input), [PARAMETRIC, "extra"]);
+    assert_eq!(names(&profile, PipelineKind::Output), [PARAMETRIC, GRAPHIC]);
+    let json = profile.to_json().unwrap();
+    assert_eq!(json["order"], json!([PARAMETRIC, "extra", GRAPHIC]));
+    let decoded = Profile::from_json(&registry, json).unwrap();
+    assert_eq!(decoded, profile);
+
+    // Sections of plugins a pipeline does not run stay in the profile.
+    let extra = registry.get("extra").unwrap();
+    assert!(
+        profile
+            .set_group_settings(&registry, "extra", ALL, extra.default_settings())
+            .is_ok()
+    );
+    let json = profile.to_json().unwrap();
+    assert!(json["plugins"].get("extra").is_some());
+    assert_eq!(names(&profile, PipelineKind::Output), [PARAMETRIC, GRAPHIC]);
 }

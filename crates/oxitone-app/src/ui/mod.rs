@@ -161,7 +161,7 @@ struct PipelineModel {
 }
 
 impl PipelineModel {
-    fn new(start: PipelineStart) -> Self {
+    fn new(start: PipelineStart, selected_plugin: usize) -> Self {
         let mut model = PipelineModel {
             profiles: start.profiles,
             profile_name: start.profile_name,
@@ -174,7 +174,7 @@ impl PipelineModel {
             group: 0,
             devices: Vec::new(),
             device_status: String::new(),
-            selected_plugin: 0,
+            selected_plugin,
             rate: DEFAULT_RATE,
             history: History::default(),
         };
@@ -298,8 +298,14 @@ impl App {
         let model = Model {
             state: context.state,
             tab: PipelineKind::Output,
-            output: PipelineModel::new(context.output),
-            input: PipelineModel::new(context.input),
+            output: PipelineModel::new(
+                context.output,
+                first_plugin(&context.registry, PipelineKind::Output),
+            ),
+            input: PipelineModel::new(
+                context.input,
+                first_plugin(&context.registry, PipelineKind::Input),
+            ),
             tray_host: context.tray_host,
             tray_seen_this_run: false,
         };
@@ -435,7 +441,7 @@ impl App {
     fn rows(&self) -> Vec<usize> {
         let model = self.model.borrow();
         let current = model.current();
-        let mut order = current.profile.chain_order(&self.registry);
+        let mut order = current.profile.chain_order(&self.registry, model.tab);
         if model.state.hide_bypassed {
             // The selected plugin stays, so bypassing it doesn't pull its
             // row away; it goes once another plugin is selected.
@@ -613,10 +619,14 @@ impl App {
         let (selected, bypassed) = {
             let model = self.model.borrow();
             let current = model.current();
+            // Plugins the pipeline does not run take no part in the curve.
             let bypassed: Vec<bool> = self
                 .registry
                 .iter()
-                .map(|p| current.profile.is_bypassed(p))
+                .enumerate()
+                .map(|(i, p)| {
+                    current.profile.is_bypassed(p) || !self.registry.runs_in(model.tab, i)
+                })
                 .collect();
             (current.selected_plugin, bypassed)
         };
@@ -1030,13 +1040,13 @@ impl App {
             let mut model = self.model.borrow_mut();
             let kind = model.tab;
             let current = model.current_mut();
-            let order = current.profile.chain_order(&self.registry);
+            let order = current.profile.chain_order(&self.registry, kind);
             let position = |index| order.iter().position(|&i| i == index);
             let (Some(from), Some(to)) = (position(moved), position(target)) else {
                 return;
             };
             let before = current.profile.clone();
-            current.profile.move_plugin(&self.registry, from, to);
+            current.profile.move_plugin(&self.registry, kind, from, to);
             if current.profile == before {
                 return;
             }
@@ -1198,6 +1208,12 @@ impl App {
             }
         }
     }
+}
+
+/// Catalogue index of the first plugin of a pipeline's default order, which
+/// is selected until the user picks another.
+fn first_plugin(registry: &Registry, kind: PipelineKind) -> usize {
+    registry.default_order(kind).first().copied().unwrap_or(0)
 }
 
 /// The pipeline and group index a target names; the shown group if `None`.

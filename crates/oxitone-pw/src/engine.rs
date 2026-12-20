@@ -292,7 +292,7 @@ fn run(
             core.clone(),
             scheduler.clone(),
             events.clone(),
-            ChainController::new(plugins.clone(), config.profile),
+            ChainController::new(plugins.clone(), kind, config.profile),
             config.device,
             config.enabled,
         )
