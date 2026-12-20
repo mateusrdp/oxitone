@@ -64,6 +64,10 @@ impl PluginUi for GraphicEqView {
                 editor.refresh();
             }
         });
+        ui.on_checkpoint({
+            let editor = editor.clone();
+            move || editor.checkpoint()
+        });
         ui.on_flatten(move || {
             editor.edit::<GraphicSettings>(|s| s.gains_db = Default::default());
             editor.refresh();
