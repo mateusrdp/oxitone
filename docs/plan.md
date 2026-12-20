@@ -13,6 +13,8 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M5 | done (verified under Xvfb with a test StatusNotifierWatcher; minimising stays a normal minimise (D46), and checking on KDE and GNOME is still open) |
 | M6 | done (verified under Xvfb with null sinks and remapped test sources; a real microphone is still to be tried) |
 | M7 | done (packages verified in containers and CI; the live audio and tray test ran on Debian sid only, because Fedora and AlmaLinux images could not be pulled into the session) |
+| M8 | done (verified with unit tests and under Xvfb with a null sink; checking the drag on a real desktop and with a touchpad still open) |
+| M9–M16 | planned: foundations for non-EQ plugins, bass enhancer, noise gate, limiter, auto gain, compressor, noise reduction, mic auto gain and compressor |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -126,3 +128,21 @@ Met by (the test session is the one from M6: Xvfb, PipeWire 1.0.5 and WirePlumbe
 - **`.rpm` and dnf repository on `fedora:latest`** (in CI, because quay.io's image storage was blocked here): `dnf install ./oxitone-*.rpm` and the same checks passed; with a wrong key dnf refused the repository ("repomd.xml GPG signature verification error: Signing key not found"); with the published `.repo` file dnf imported the key, checked metadata and package, and installed. Here, `rpm --checksig` and Ubuntu's dnf 4 checked the Ed25519 signatures and refused a wrong key (D58, D59).
 - **AppImage:** built in `almalinux:9` in CI and run on `debian:sid`, `fedora:latest` and `almalinux:9` there (`--version`, which loads the binary against each system's libpipewire, fontconfig and glibc). The binary built there needs glibc 2.34 (`objdump -T`), and the build fails if that ever rises. Live, an AppImage built here started on `debian:sid` with only PipeWire, fontconfig and the display libraries installed, measured +12.00 dB on output and input, registered its tray icon, and "Start at login" wrote `Exec=/opt/OxiTone-0.1.0-x86_64.AppImage --hidden` (D60). Its update information and `.zsync` were checked with `objcopy` and the file's header.
 - **Not verified:** the live audio and tray test on Fedora and AlmaLinux 9 (no images in the session), AppImageUpdate against a real release, and the Release workflow itself, which runs only on `main`; every script it runs ran in its container in the Packages workflow (D61, D62), and `actionlint` passes.
+
+## M8: reorder plugins by dragging, and hide disabled plugins (S–M)
+- The plugin order is part of the profile (optional `"order"`); without it the registry order applies (D75).
+- Reordering a running chain is click-free and dip-free: the new chain warms up on the live input for 100 ms, then crossfades in over 10 ms (D76).
+- The plugin list is reordered by dragging rows; the other rows slide aside while one is dragged, and a move is one undo step (D77).
+- "Hide disabled" leaves bypassed plugins out of the list, apart from the selected one (D78).
+
+Acceptance criteria
+- Profiles round-trip with and without `order`, keep unknown ids, place a plugin the list does not name after its registry predecessor, and store no order once the plugins are back in registry order.
+- Reordering mid-stream keeps the largest sample step within the sine's slope and the level within 1 %; the test detects a switch without crossfade and a crossfade without warm-up.
+- No allocation on the audio thread while a reordered chain is adopted, run alongside the old one and retired.
+- Live: the order changes the running chain without a level change, survives a restart, and undo restores it; "Hide disabled" is saved and keeps the selected plugin visible.
+
+Met by:
+- `oxitone-core/tests/profiles.rs`: `plugins_run_in_registry_order_until_moved`, `unlisted_plugins_follow_their_registry_neighbour_and_unknown_ids_are_kept`, and `hide_bypassed` in the state round trip.
+- `oxitone-core/tests/chain.rs::reordering_while_running_is_click_free`: switched at the output's peak on a +24 dB boost at 100 Hz, the largest step stayed within 1.05 × the sine's slope and the lowest 10 ms peak at 0.998 of steady state. A hard switch to a fresh chain exceeded the step bound; without the warm-up the level fell to 0.70.
+- `oxitone-core/tests/no_alloc.rs`: zero allocations over ten 1024-frame cycles of a 6-channel reorder, including retirement.
+- Under Xvfb (PipeWire 1.0.5, WirePlumber 0.4.17, null sink "Speakers"): dragging Parametric EQ above Graphic EQ wrote `"order": ["parametric_eq", "graphic_eq"]`, the order came back after a restart, Ctrl+Z restored the previous order and Ctrl+Shift+Z the new one. Three reorders during a 1 kHz tone at −23 dBFS through a +12 dB profile kept every 10 ms window at −11.00 dBFS, with the largest step (0.0368) within the sine's slope bound (0.0387). With "Hide disabled" on, a bypassed Parametric EQ left the list, a bypassed but selected Graphic EQ stayed, and the setting was saved.

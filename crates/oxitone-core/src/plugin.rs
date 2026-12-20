@@ -320,7 +320,8 @@ fn bank_data<P: BiquadPlugin>(
     BankData::new(&per_channel)
 }
 
-/// The available plugins, in chain order.
+/// The available plugins, in their default chain order; a profile can
+/// rearrange them.
 #[derive(Default)]
 pub struct Registry {
     plugins: Vec<Box<dyn Plugin>>,
@@ -338,7 +339,7 @@ impl Registry {
         registry
     }
 
-    /// Appends a plugin to the end of the chain.
+    /// Appends a plugin to the end of the default chain order.
     ///
     /// # Panics
     /// If a plugin with the same id is already registered.
@@ -352,7 +353,20 @@ impl Registry {
         self.iter().find(|p| p.info().id == id)
     }
 
-    /// Plugins in chain order.
+    /// Position of a plugin in registration order.
+    pub fn index_of(&self, id: &str) -> Option<usize> {
+        self.iter().position(|p| p.info().id == id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.plugins.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.plugins.is_empty()
+    }
+
+    /// Plugins in registration order.
     pub fn iter(&self) -> impl Iterator<Item = &dyn Plugin> {
         self.plugins.iter().map(|p| p.as_ref())
     }

@@ -372,6 +372,8 @@ impl App {
         host.on_delete_profile(self.handler0(App::delete_profile));
         host.on_select_plugin(self.handler1(App::select_plugin));
         host.on_set_bypassed(self.handler2(App::set_bypassed));
+        host.on_move_plugin(self.handler2(App::move_plugin));
+        host.on_set_hide_bypassed(self.handler1(App::set_hide_bypassed));
         host.on_set_grouping(self.handler1(App::set_grouping));
         host.on_select_group(self.handler1(App::select_group));
         host.on_dismiss_message(self.handler0(|app| app.show_message("")));
@@ -425,6 +427,32 @@ impl App {
 
     fn plugin(&self, index: usize) -> Option<&dyn Plugin> {
         self.registry.iter().nth(index)
+    }
+
+    /// Registry indices of the plugins in the list, row by row: the current
+    /// tab's processing order, without bypassed plugins if they are hidden.
+    /// Everything else addresses plugins by registry index.
+    fn rows(&self) -> Vec<usize> {
+        let model = self.model.borrow();
+        let current = model.current();
+        let mut order = current.profile.chain_order(&self.registry);
+        if model.state.hide_bypassed {
+            // The selected plugin stays, so bypassing it doesn't pull its
+            // row away; it goes once another plugin is selected.
+            order.retain(|&index| {
+                index == current.selected_plugin
+                    || self
+                        .plugin(index)
+                        .is_some_and(|p| !current.profile.is_bypassed(p))
+            });
+        }
+        order
+    }
+
+    /// The registry index of the plugin in list row `row`.
+    fn row_plugin(&self, row: i32) -> Option<usize> {
+        let row = usize::try_from(row).ok()?;
+        self.rows().get(row).copied()
     }
 
     // ---- pushing state to the view --------------------------------------
@@ -515,12 +543,12 @@ impl App {
     }
 
     fn push_plugins(&self, window: &MainWindow) {
+        let rows = self.rows();
         let model = self.model.borrow();
         let current = model.current();
-        let items: Vec<PluginItem> = self
-            .registry
+        let items: Vec<PluginItem> = rows
             .iter()
-            .zip(&self.views)
+            .filter_map(|&index| Some((self.plugin(index)?, self.views.get(index)?)))
             .map(|(plugin, view)| PluginItem {
                 id: plugin.info().id.into(),
                 name: plugin.info().name.into(),
@@ -528,9 +556,11 @@ impl App {
                 has_view: view.is_some(),
             })
             .collect();
+        let selected = rows.iter().position(|&i| i == current.selected_plugin);
         let host = window.global::<Host>();
         host.set_plugins(ModelRc::new(VecModel::from(items)));
-        host.set_selected_plugin(current.selected_plugin as i32);
+        host.set_hide_bypassed(model.state.hide_bypassed);
+        host.set_selected_plugin(selected.map_or(-1, |row| row as i32));
     }
 
     fn push_groups(&self, window: &MainWindow) {
@@ -953,21 +983,20 @@ impl App {
         }
     }
 
-    fn select_plugin(&self, index: i32) {
-        let Ok(index) = usize::try_from(index) else {
+    fn select_plugin(&self, row: i32) {
+        let Some(index) = self.row_plugin(row) else {
             return;
         };
-        if index >= self.views.len() {
-            return;
-        }
         self.model.borrow_mut().current_mut().selected_plugin = index;
-        self.with_window(|window| window.global::<Host>().set_selected_plugin(index as i32));
+        // With bypassed plugins hidden, the previous selection may leave
+        // the list.
+        self.with_window(|window| self.push_plugins(window));
         self.render_curves();
         self.show_plugin(index);
     }
 
-    fn set_bypassed(&self, index: i32, bypassed: bool) {
-        let Some(plugin) = usize::try_from(index).ok().and_then(|i| self.plugin(i)) else {
+    fn set_bypassed(&self, row: i32, bypassed: bool) {
+        let Some(plugin) = self.row_plugin(row).and_then(|i| self.plugin(i)) else {
             return;
         };
         let kind = self.tab();
@@ -989,6 +1018,39 @@ impl App {
         self.commit_profile(kind);
         self.with_window(|window| self.push_plugins(window));
         self.render_curves();
+    }
+
+    /// Moves the plugin in list row `from` to the place of the one in row
+    /// `to`. The running chain crossfades to the new order.
+    fn move_plugin(&self, from: i32, to: i32) {
+        let (Some(moved), Some(target)) = (self.row_plugin(from), self.row_plugin(to)) else {
+            return;
+        };
+        let kind = {
+            let mut model = self.model.borrow_mut();
+            let kind = model.tab;
+            let current = model.current_mut();
+            let order = current.profile.chain_order(&self.registry);
+            let position = |index| order.iter().position(|&i| i == index);
+            let (Some(from), Some(to)) = (position(moved), position(target)) else {
+                return;
+            };
+            let before = current.profile.clone();
+            current.profile.move_plugin(&self.registry, from, to);
+            if current.profile == before {
+                return;
+            }
+            current.history.push(before, None);
+            kind
+        };
+        self.commit_profile(kind);
+        self.with_window(|window| self.push_plugins(window));
+    }
+
+    fn set_hide_bypassed(&self, hide: bool) {
+        self.model.borrow_mut().state.hide_bypassed = hide;
+        self.save_state();
+        self.with_window(|window| self.push_plugins(window));
     }
 
     fn set_grouping(&self, index: i32) {

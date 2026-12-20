@@ -218,6 +218,9 @@ pub struct AppState {
     /// A system tray appeared during the last run.
     #[serde(default)]
     pub tray_seen: bool,
+    /// The plugin list leaves out bypassed plugins (except the selected one).
+    #[serde(default)]
+    pub hide_bypassed: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -260,6 +263,7 @@ impl Default for AppState {
             color_scheme: ColorScheme::default(),
             start_hidden: false,
             tray_seen: false,
+            hide_bypassed: false,
             extra: Map::new(),
         }
     }
