@@ -30,7 +30,7 @@ pub fn log2(x: f32) -> f32 {
     let t = mantissa - 1.0;
     let poly = t
         * (1.442_549_5
-            + t * (-0.719_925_05 + t * (0.486_999_0 + t * (-0.397_016_54 + t * 0.253_829_78))));
+            + t * (-0.719_925_05 + t * (0.486_999 + t * (-0.397_016_54 + t * 0.253_829_78))));
     exponent as f32 + poly
 }
 
@@ -43,8 +43,8 @@ pub fn exp2(x: f32) -> f32 {
     let shifted = x + MAGIC;
     let integer = shifted.to_bits().wrapping_sub(MAGIC.to_bits()) as i32;
     let t = x - (shifted - MAGIC); // in [−0.5, 0.5]
-    let poly = 1.000_000_15
-        + t * (0.693_121_07 + t * (0.240_218_66 + t * (0.055_921_75 + t * 0.009_685_68)));
+    let poly = 1.000_000_1
+        + t * (0.693_121_1 + t * (0.240_218_66 + t * (0.055_921_75 + t * 0.009_685_68)));
     f32::from_bits(((integer + 127) << 23) as u32) * poly
 }
 

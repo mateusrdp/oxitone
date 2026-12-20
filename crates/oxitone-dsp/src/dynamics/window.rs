@@ -158,7 +158,7 @@ mod tests {
             };
             // Shrinking forgets at once; growing cannot recover what was
             // dropped, so the window is only full once it has refilled.
-            if i < 200 || i >= 240 {
+            if !(200..240).contains(&i) {
                 assert_eq!(max.push(v), naive(&seen, window), "at {i}");
             } else {
                 max.push(v);
