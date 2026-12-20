@@ -99,7 +99,11 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let root = config_dir.join("oxitone");
-    let registry = Arc::new(Registry::builtin());
+    #[cfg_attr(not(feature = "test-plugins"), allow(unused_mut))]
+    let mut registry = Registry::builtin();
+    #[cfg(feature = "test-plugins")]
+    oxitone_core::plugins::register_test_plugins(&mut registry);
+    let registry = Arc::new(registry);
     let store = ProfileStore::new(root);
     for kind in PipelineKind::ALL {
         match store.seed_builtin(kind, &registry) {

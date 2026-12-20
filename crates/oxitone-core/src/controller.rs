@@ -62,6 +62,16 @@ impl ChainController {
         self.output_gain.store(linear.to_bits(), Ordering::Relaxed);
     }
 
+    /// Frames of delay the chain adds once the audio thread has taken
+    /// everything handed over so far; zero before a chain is built. The
+    /// pipeline compares it with what the filter announces after each
+    /// build and profile change, so it is read only on events.
+    pub fn latency(&self) -> usize {
+        self.active
+            .as_ref()
+            .map_or(0, |a| a.plugins.iter().map(|p| p.control.latency()).sum())
+    }
+
     pub fn profile(&self) -> &Profile {
         &self.profile
     }

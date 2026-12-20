@@ -15,8 +15,14 @@ serde_json.workspace = true
 thiserror.workspace = true
 log.workspace = true
 
+[features]
+# Plugins that exist only to test the host (see `plugins::register_test_plugins`).
+test-plugins = []
+
 [dev-dependencies]
 tempfile = "3"
+# Integration tests use the test plugins.
+oxitone-core = { path = ".", features = ["test-plugins"] }
 
 [lints]
 workspace = true

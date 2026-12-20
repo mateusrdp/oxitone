@@ -158,6 +158,14 @@ pub trait PluginControl: Send {
     /// Computes new processor state and hands it to the audio thread, where
     /// it replaces the current state with a click-free transition.
     fn apply(&mut self, settings: ChannelSettings<'_>);
+
+    /// Frames of delay the processor reports once it has taken the settings
+    /// last given to `apply` (or the initial ones). The control side reads
+    /// this to tell the graph about a change in latency without waiting for
+    /// the audio thread.
+    fn latency(&self) -> usize {
+        0
+    }
 }
 
 /// A plugin implemented as a biquad cascade per channel.

@@ -3,9 +3,13 @@
 //! that runs it, at its default position.
 
 mod graphic_eq;
+#[cfg(any(test, feature = "test-plugins"))]
+mod latency_probe;
 mod parametric_eq;
 
 pub use graphic_eq::GraphicEq;
+#[cfg(any(test, feature = "test-plugins"))]
+pub use latency_probe::{LatencyProbe, LatencyProbeSettings};
 pub use parametric_eq::ParametricEq;
 
 use crate::plugin::{Biquad, BiquadPlugin, Registry};
@@ -20,5 +24,15 @@ pub fn register_builtin(registry: &mut Registry) {
     for kind in PipelineKind::ALL {
         registry.place(kind, GraphicEq::INFO.id);
         registry.place(kind, ParametricEq::INFO.id);
+    }
+}
+
+/// Registers the plugins that exist only to test the host (a delay that
+/// reports its latency) and places them last in both pipelines.
+#[cfg(any(test, feature = "test-plugins"))]
+pub fn register_test_plugins(registry: &mut Registry) {
+    registry.register(LatencyProbe);
+    for kind in PipelineKind::ALL {
+        registry.place(kind, LatencyProbe::INFO.id);
     }
 }
