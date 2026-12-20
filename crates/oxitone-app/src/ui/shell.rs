@@ -12,6 +12,15 @@ use oxitone_core::{ColorScheme, PipelineKind, WindowState};
 
 use super::{App, Host, MainWindow, string_model};
 
+/// The manual of this version: the docs at its release tag. Branch builds
+/// carry a placeholder version, which links the first release's manual.
+const MANUAL_URL: &str = concat!(
+    env!("CARGO_PKG_REPOSITORY"),
+    "/blob/v",
+    env!("CARGO_PKG_VERSION"),
+    "/docs/manual.md"
+);
+
 /// In the order of the settings' Appearance choices.
 const COLOR_SCHEMES: [ColorScheme; 3] =
     [ColorScheme::System, ColorScheme::Light, ColorScheme::Dark];
@@ -38,6 +47,13 @@ impl App {
             }
         });
         host.on_quit(quit);
+        host.set_version(env!("CARGO_PKG_VERSION").into());
+        host.set_manual_url(MANUAL_URL.into());
+        host.on_manual_unavailable(self.handler0(|app| {
+            app.show_message(&format!(
+                "Cannot open a browser. The manual is at {MANUAL_URL}"
+            ));
+        }));
 
         let tray = &self.tray;
         tray.on_toggle_window(self.handler0(App::toggle_window));

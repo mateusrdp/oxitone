@@ -63,6 +63,11 @@ export global Host {
     callback set-autostart(bool);
     callback settings-opened();
     callback quit();
+    // Shown under the settings, with a link to the manual for this version.
+    in property <string> version;
+    in property <string> manual-url;
+    // No browser could be started for the manual.
+    callback manual-unavailable();
 }
 
 // The tray icon and its menu. It is a component of its own and shares no
@@ -167,6 +172,11 @@ component Label inherits Text {
     vertical-alignment: center;
 }
 
+component Caption inherits Label {
+    font-size: 11px;
+    opacity: 0.75;
+}
+
 component PipelineTab inherits Rectangle {
     in property <string> title;
     in property <bool> active;
@@ -234,6 +244,12 @@ export component MainWindow inherits Window {
     background: Palette.background;
 
     property <NameAction> name-action: NameAction.none;
+
+    function open-manual() {
+        if !Platform.open-url(Host.manual-url) {
+            Host.manual-unavailable();
+        }
+    }
     property <bool> confirm-delete;
 
     // Forces the scheme of the std widgets and every Palette colour;
@@ -325,7 +341,37 @@ export component MainWindow inherits Window {
                 }
 
                 HorizontalLayout {
-                    alignment: end;
+                    spacing: 6px;
+
+                    Caption {
+                        text: "OxiTone " + Host.version;
+                    }
+
+                    Caption {
+                        text: "·";
+                    }
+
+                    Caption {
+                        text: "Manual";
+                        opacity: 1;
+                        color: manual.has-hover ? Palette.accent-background.darker(20%) : Palette.accent-background;
+                        accessible-role: button;
+                        accessible-label: "Open the manual";
+                        accessible-action-default => {
+                            root.open-manual();
+                        }
+
+                        manual := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.open-manual();
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
 
                     Button {
                         text: "Quit OxiTone";
