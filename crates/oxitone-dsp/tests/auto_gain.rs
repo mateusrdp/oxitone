@@ -266,6 +266,11 @@ fn a_replacement_carries_on_and_bypass_returns_to_unity() {
     let mut output = input.clone();
     run(&mut off, &mut output);
     assert_eq!(output, input);
+
+    // Switched on again, it measures from the start.
+    let mut again = stereo(params(-18.0));
+    again.inherit(&mut off);
+    assert_eq!(again.levels().loudness_lufs, f32::NEG_INFINITY);
 }
 
 #[test]

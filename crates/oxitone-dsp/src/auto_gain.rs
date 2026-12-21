@@ -263,7 +263,9 @@ impl AutoGain {
 
     /// Takes over from `old`: a group measuring the same channels keeps its
     /// analyser; any other starts with the gain and window of the old group
-    /// its first channel was in. Swaps only, so safe on the audio thread.
+    /// its first channel was in. A group that was off hands over its gain
+    /// only, since its window is out of date. Swaps only, so safe on the
+    /// audio thread.
     pub fn inherit(&mut self, old: &mut AutoGain) {
         for group in &mut self.groups {
             if let Some(same) = old.groups.iter_mut().find(|o| o.measured == group.measured) {
@@ -272,17 +274,26 @@ impl AutoGain {
                     group.block_left = same.block_left;
                     group.audible = same.audible;
                 }
-                group.window = same.window;
+                if same.params.enabled {
+                    group.window = same.window;
+                }
                 group.gain_db = same.gain_db;
             } else if let Some(from) = old
                 .groups
                 .iter()
                 .find(|o| o.members.contains(&group.members[0]))
             {
-                group.window = from.window;
+                if from.params.enabled {
+                    group.window = from.window;
+                }
                 group.gain_db = from.gain_db;
             }
         }
+    }
+
+    /// Whether any group is switched on.
+    pub fn is_enabled(&self) -> bool {
+        self.groups.iter().any(|g| g.params.enabled)
     }
 
     /// Whether every group is off and at 0 dB, so there is nothing to do.
