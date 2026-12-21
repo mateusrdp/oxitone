@@ -717,3 +717,33 @@ Each entry records the decision, the alternatives considered and the reason.
   - Apply the volume after the chain instead of in the sink: the limiter would see the level before the volume, and D64 and D92 would change.
 - **Reason:** the volume keeps working, and the change stays inside auto gain and two pass-through methods.
 - **Consequence:** the measurement runs 100 ms behind. A compressor (M14) with thresholds relative to the material needs the same value.
+
+## D105: the compressor sits between auto gain and the limiter
+- **Decision:** the default output order is …, Auto gain, Compressor, Limiter.
+- **Alternatives:** before auto gain (its thresholds would meet whatever level the source has, and auto gain would measure and partly undo its work); after the limiter (make-up gain could exceed the ceiling).
+- **Reason:** the thresholds meet material at a known loudness, and the limiter catches what make-up gain raises.
+
+## D106: compressor changes hand new dynamics stages the old state
+- **Decision:** each `apply` builds new `Dynamics` stages; the audio thread lets them `inherit` detector, sidechain and gain state and returns the old ones. A stage takes the list of its group's channels, so it can be regrouped without copying audio. On bypass, reduction and make-up leave at 5 ms, and a settled stage with a unity curve does no work.
+- **Alternatives:** warm up and crossfade, as the limiter does (needed there because the lookahead moves the audio; here only the gain changes, and two compressors crossfading would pump); reset (a level jump).
+- **Reason:** the gain moves from where it is to the new value through the same smoothing as programme changes.
+- **Consequence:** a chain rebuilt for a new sample rate starts from no reduction; a reorder is covered by the D76 warm-up.
+
+## D107: the compressor takes the volume out of the detected level
+- **Decision:** the detector's level is referenced to OxiTone Output's volume (`Dynamics::set_reference_db`), using the value D104 already passes to the chain, held above −60 dB. Meters and the curve's dot show that level.
+- **Alternatives:** moving every threshold with the volume (the same result, with the view and the meters needing the volume too).
+- **Reason:** *Threshold* means a level of the material at every volume.
+
+## D108: auto make-up comes from the curve, and arrives no faster than the reduction
+- **Decision:** auto make-up is what the static curve takes at −18 dBFS. The make-up gain is smoothed over the attack time, plus the RMS window with the RMS detector, and at least 5 ms.
+- **Alternatives:** make-up from the measured average reduction (it moves with the programme, which undoes the compression); the full static reduction at 0 dBFS (much louder, and over full scale with the limiter off).
+- **Reason:** a fixed gain that keeps a typical level where it was, and switching on does not raise a loud signal before the reduction is there.
+
+## D109: Amount is a curve preset over plain settings
+- **Decision:** *Light* (−20 dB, 2:1, 8 dB knee), *Medium* (−26, 3:1, 8) and *Strong* (−32, 5:1, 10) set threshold, ratio and knee; the view derives the lit button from those values and shows *Custom* otherwise. Attack 10 ms, release 200 ms, sidechain 80 Hz, RMS and auto make-up are the defaults. The meters and dot show the first channel group, as auto gain's do (D102).
+- **Alternatives:** storing the amount beside the values (two sources of truth that Advanced edits pull apart).
+
+## D110: the Movie and Voice output built-ins run the compressor
+- **Decision:** both switch it on at *Medium*; the other built-ins leave it bypassed.
+- **Alternatives:** every built-in (it narrows the dynamics of music unasked).
+- **Consequence:** built-ins are written once (D63), so this reaches new installs only.

@@ -132,6 +132,19 @@ Measured for D98 with a counting allocator (neither allocates), 1024-frame quant
 
 A query runs once per 100 ms block.
 
+## Compressor
+
+`cargo test --release -p oxitone-core --test compressor_timing -- --nocapture`. The plugin's processor at *Medium*, one group, quantum of 1024 frames at 48 kHz (budget 21 333 µs), best of 3000, development container (±15 % between runs):
+
+| State | 2 ch | 8 ch |
+|---|---:|---:|
+| Compressing | 18.37 µs (0.086 %) | 32.59 µs (0.153 %) |
+| Under the threshold | 16.88 µs (0.079 %) | 31.38 µs (0.147 %) |
+| Peak detector, compressing | 16.51 µs (0.077 %) | 30.90 µs (0.145 %) |
+| Bypassed and settled | 0.04 µs | 0.05 µs |
+
+The cost does not depend on whether the level is over the threshold. Separate groups each add a gain computer. The compressor allocates nothing on the audio thread (`tests/compressor_no_alloc.rs`). Live, the release app with the compressor page visible and streaming rendered 312 frames in 5 s, and none with the audio stopped, on another page, minimised or hidden.
+
 ## Meters
 
 The audio thread's cost is one relaxed `AtomicU32` store per published value per quantum (D81). Checked on the release build in Xvfb (llvmpipe, no GPU), a stereo tone through the test probe:

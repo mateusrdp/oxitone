@@ -19,7 +19,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M11 | done: noise gate (PR into develop, stacked on PR #35) |
 | M12 | done: limiter (PR into develop, stacked on PR #36) |
 | M13 | done: auto gain (PR into develop, stacked on PR #37) |
-| M14 | in progress: compressor |
+| M14 | done: compressor (PR into develop, stacked on PR #38) |
 | M15–M16 | planned: noise reduction, mic auto gain and compressor |
 
 ## M1: workspace and DSP core (M)
@@ -333,3 +333,10 @@ Acceptance criteria
 - Live: a tone through OxiTone Output measures the level the curve predicts, at more than one volume.
 - The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped.
 - All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best of N, 2 and 8 channels) are recorded in `docs/performance.md`.
+
+Met by (M14; the test session of M13, with the compressor alone on the Flat output profile and a 1 kHz tone at −9 dBFS peak into OxiTone Output)
+
+- `oxitone-dsp/tests/compressor.rs`: the static curve for both detectors and knees, attack and release, the reference level, switching on, a group within a larger channel table, the bit-identical rest state and a non-finite sample.
+- `oxitone-core/tests/compressor.rs`, `compressor_no_alloc.rs` and `profiles.rs`: make-up, changes, regrouping and bypass without clicks, volume, LFE and groups, allocation, the pipeline's plugin set and order, and the built-ins.
+- Live: at *Medium* the sink monitor read −13.01, −31.08 and −54.95 dBFS peak at 100, 50 and 20 % volume (predicted −13.00, −31.07, −54.95) and −9.00 bypassed. Toggling bypass and *Amount* during a capture kept the sample step within the tone's slope, with a highest peak of −8.83 dBFS. `pw-dump` showed no added latency.
+- Render counter over 5 s: 312 frames with the view visible and streaming, 0 with the audio stopped, on another page, minimised or hidden.
