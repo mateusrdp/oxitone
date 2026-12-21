@@ -78,6 +78,19 @@ The detector and the gain apply scale with channels, the gain computer and balli
 
 The compensation (D85) runs once per distinct setting on every edit, on the control side: 3.3 ms best of 5. It does not run on the audio thread. The processor allocates nothing (`tests/bass_no_alloc.rs`). Live, the release app with the bass page visible and streaming rendered 309 frames in 5 s, and none in the other states (the table in the next section).
 
+## Noise gate
+
+`cargo test --release -p oxitone-dsp --test gate_timing -- --nocapture`. Quantum of 1024 frames at 48 kHz (budget 21 333 µs), best of 3000, development container (±15 % between runs):
+
+| State | 2 ch | 8 ch |
+|---|---:|---:|
+| Open | 14.03 µs (0.066 %) | 30.98 µs (0.145 %) |
+| Closed | 14.56 µs (0.068 %) | 31.81 µs (0.149 %) |
+| Moving (opening and closing) | 14.05 µs (0.066 %) | 31.03 µs (0.145 %) |
+| Bypassed (asleep) | 0.02 µs | 0.03 µs |
+
+The cost is the detector, the sidechain filter and the per-sample state machine; the gain apply is skipped for a block that stays at unity. The gate allocates nothing (`tests/gate_no_alloc.rs`, `tests/noise_gate_no_alloc.rs`). Live, the release app with the gate page visible and streaming rendered 311 frames in 5 s, and none with no audio, on another page, minimised or after the audio stopped.
+
 ## Meters
 
 The audio thread's cost is one relaxed `AtomicU32` store per published value per quantum (D81). Checked on the release build in Xvfb (llvmpipe, no GPU), a stereo tone through the test probe:

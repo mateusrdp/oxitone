@@ -601,3 +601,37 @@ Each entry records the decision, the alternatives considered and the reason.
   - Keeping the filter state while asleep: it would hold stale samples that burst out on waking.
   - Placing it in both pipelines: bass enhancement is made for speakers, and a microphone input has no use for it.
 - **Verified:** `tests/bass_enhancer.rs` (bit-exact bypass and amount 0, no clicks on switching on and off or when moving any control, channel groups kept apart), `tests/bass_no_alloc.rs` (zero allocations over every change, including waking), `tests/profiles.rs` (output only; input profiles keep the section).
+
+## D87: the gate is a state machine in the dynamics core, not a `Curve` with `Ballistics`
+- **Decision:** `dynamics::Gate` keeps an open/closed decision, a hold counter and a smoothed gain. It reuses the core's `linked_magnitude`, `HighPass`, `Ballistics` (`AttackOn::RisingGain`), fast math and gain apply, and none of `Curve`.
+- **Alternatives:**
+  - `Curve` in expand mode with a very high ratio and `Ballistics`: the earlier dynamics test did this. `Curve` has no memory, so there is no hysteresis and no hold; a signal near the threshold chatters at its own rate.
+  - Adding hysteresis and hold inside `Dynamics`: every compressor and limiter would carry state they never use.
+- **Reason:** hysteresis and hold are decisions that depend on the past. The state machine is a few lines, and everything with a cost (detector, filter, logarithm, gain apply) is shared.
+- **Verified:** `tests/gate.rs`: `without_hold_or_hysteresis_the_same_clip_chatters` shows the negative control, `a_clip_of_words_over_room_noise_changes_state_once_per_word` the gate.
+
+## D88: the detector is the instantaneous peak of the filtered linked signal, and hold is re-armed by every sample over the close level
+- **Decision:** the level is the largest magnitude over the group's detecting channels after the sidechain high-pass. Thresholds are peak dBFS, so a sine of amplitude *A* reads 20·log10 *A*. A sample at or above the open level opens the gate; while open, a sample at or above the close level re-arms *Hold*, and the gate closes *Hold* after the last one. Hold has a floor of 5 ms. There is no envelope window and no lookahead, so latency is 0. Attack and release are time constants (63.2 %), as in D82.
+- **Alternatives:**
+  - An RMS or smoothed envelope: the threshold would depend on a window length, the close would lag, and the meter would no longer match the threshold marker.
+  - Lookahead, so the first syllable is not attenuated: it adds latency to the input, which a call or monitoring path feels. Attack sets how much of a word is attenuated instead.
+- **Reason:** with a peak detector the thresholds have the meaning the user sees on the meter, and hold alone bridges the dips inside a word.
+- **Verified:** `hold_is_the_time_from_the_last_sample_over_the_close_level_to_the_fall` (50, 100, 500 ms, within 5 %), `attack_and_release_time_constants_are_within_five_percent` (44.1, 48, 96 kHz). Live: hold 100.0 ms, release 150.1 ms, attack 30.3 ms (nominal 100, 150, 30).
+
+## D89: the gate smooths the distance to its target, not the gain
+- **Finding:** a one-pole recursion on the absolute gain in f32 stalls short of the target. The step shrinks below the resolution of a number near −40: it stopped at −39.995 dB with a 50 ms release and about 0.2 dB short with 2 s.
+- **Decision:** the gate smooths `distance = gain − target` towards 0 and snaps below 1e-4 dB. The gain is target + distance. A change of target moves the distance by the difference, so the gain stays continuous.
+- **Alternatives:** f64 state (twice the memory traffic of the state, and the stall only moves); a larger snap on the gain (an audible step at long releases).
+- **Open:** the shared `Ballistics` used by `Dynamics` has the same stall (about 0.05 dB at a 1 s release). It matters for the limiter and compressor; M12 and M14 should apply the same change.
+- **Verified:** the closed gain reads −39.99 dB live; `a_closed_gate_attenuates_by_its_range_and_zero_range_passes_everything`.
+
+## D90: a gate update is a whole new set of gates, and the audio side inherits state from the old ones
+- **Decision:** each `apply` builds a new `Vec<Gate>` (one per channel group) and sends it through the handover. The audio thread calls `Gate::inherit(&old)` and swaps, and returns the old gates to the control side with `retire_with`. `inherit` copies, from the old gate that contains the new gate's first member, the decision state (open, hold left, idle, gain) and the sidechain filter history per detecting channel. Bypass ramps to 0 dB with the attack and then sleeps: zero cost and bit-exact output. Waking resets the sidechain and starts open with the hold armed. The gate is first in the input default order and bypassed by default.
+- **Alternatives:** separate Params and Regroup updates: with the single-slot mailbox a later update replaces an earlier one that has not been taken, so a regroup could be lost when a parameter edit follows it. One whole value cannot lose part of itself.
+- **Reason:** regrouping or editing a control never restarts the gate from the open state, so there is no click and no burst of noise.
+- **Verified:** `a_regrouped_gate_takes_the_gain_of_the_gate_it_replaces`, `a_replacement_gate_carries_on_exactly_where_the_old_one_was`, `new_settings_keep_the_state`, `tests/noise_gate.rs`, `tests/noise_gate_no_alloc.rs`.
+
+## D91: the view draws the threshold over the level meter, and uses two meter slots
+- **Decision:** `ThresholdMeter` is one Slint component: the live input level as a bar, the open threshold as a draggable marker, the hysteresis band shaded below it. A second strip shows the gain. Slot 0 is the block peak of the detector level, slot 1 the gain (D81). Hold, Release, Range, Hysteresis, Attack and the sidechain corner are under Advanced. The meters are dead while the gate is bypassed, since a sleeping gate measures nothing.
+- **Alternatives:** a plain slider above a separate meter (the user matches two scales by eye); a timer in the view for the marker (D81 forbids timers).
+- **Verified:** screenshot of the view; live render counter (see the plan, "Met by (M11)").

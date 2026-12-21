@@ -16,7 +16,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M8 | done (verified with unit tests and under Xvfb with a null sink; checking the drag on a real desktop and with a touchpad still open) |
 | M9 | done: foundations for non-EQ plugins |
 | M10 | done: bass enhancer (PR into develop) |
-| M11 | in progress: noise gate (stacked on PR #35) |
+| M11 | done: noise gate (PR into develop, stacked on PR #35) |
 | M12–M16 | planned: limiter, auto gain, compressor, noise reduction, mic auto gain and compressor |
 
 ## M1: workspace and DSP core (M)
@@ -228,3 +228,14 @@ Acceptance criteria
 - The plugin is in the input pipeline's set and not in the output's; an output profile that carries its section keeps it and writes it back unchanged. The reported latency stays 0 (`pw-dump`).
 - Meters are one relaxed store per value. The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped, and frames only while the view is visible and audio flows.
 - All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best-of-N, 2 and 8 channels, open, closed, transitioning and bypassed) are recorded in `docs/performance.md`.
+
+Met by (M11; the test session is the one from M10, with the gate on `oxitone_input` fed by a null sink "mic" through the source "TestMic")
+- Thresholds: `tests/gate.rs` (open, close, between the thresholds, both directions). Live, a 0.5 dB staircase at threshold −40 dB, hysteresis 6 dB: first open at −40.0 dB going up, first close at −46.0 dB going down.
+- Times: `tests/gate.rs` at 44.1, 48, 96 kHz and hold 50, 100, 500 ms, within 5 %. Live (hold 100, release 150, attack 30 ms, four bursts): hold 100.0 ms, release 150.1 ms, attack 30.3 ms.
+- Range: −39.99 dB closed live (default −40 dB); range 0 passes unchanged (`tests/gate.rs`).
+- Sidechain and linking: `tests/gate.rs` (`the_sidechain_keeps_rumble_from_opening_the_gate`, `the_group_opens_as_one_and_the_lfe_does_not_open_it`, `separate_gates_work_on_their_own_channels`).
+- No chatter: offline, 1 + 2 per word transitions and none within the hold time; the negative control chatters. Live, the words clip (6 words, threshold −36 dB, hysteresis 6, hold 100, release 100 ms): 12 transitions, one open and one close per word, shortest gap 0.53 s. The same clip with hysteresis 0 and hold 5 ms: 36 transitions, shortest gap 23 ms, so the clip does test chatter.
+- Bypass, bit-exactness, clicks, regrouping, allocation: `tests/gate.rs`, `tests/noise_gate.rs`, `tests/noise_gate_no_alloc.rs`.
+- Pipeline: `tests/profiles.rs`. Latency: `pw-dump` ProcessLatency `rate` 0 on `oxitone_input_chain`.
+- Render counter (release, Xvfb, llvmpipe), 5 s each: 311 frames with the gate page visible and streaming; 0 with no audio, 0 on the Output page while streaming, 0 minimised while streaming, 0 after the audio stopped; 311 again once restored.
+- Cost per quantum of 1024 frames: 14.0 µs (2 channels) and 31.0 µs (8 channels) open; 0.02 µs bypassed (`docs/performance.md`).
