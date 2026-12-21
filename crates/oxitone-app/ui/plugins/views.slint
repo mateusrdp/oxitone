@@ -27,7 +27,7 @@ export component PluginView inherits Rectangle {
     if plugin-id == "compressor": Compressor { }
     if plugin-id == "noise_reduction": NoiseReduction { }
     if plugin-id == "latency_probe": LatencyProbe { }
-    if !has-view: Text {
+    if plugin-id != "" && !has-view: Text {
         text: "This plugin has no settings to show.";
         color: Palette.foreground;
     }
