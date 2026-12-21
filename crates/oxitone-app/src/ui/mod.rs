@@ -162,7 +162,8 @@ struct PipelineModel {
     group: usize,
     devices: Vec<Device>,
     device_status: String,
-    selected_plugin: usize,
+    /// Catalogue index; `None` until a plugin is selected.
+    selected_plugin: Option<usize>,
     /// The pipeline's sample rate, for its curves.
     rate: f64,
     /// Audio is flowing; meters animate only then.
@@ -186,13 +187,18 @@ impl PipelineModel {
             group: 0,
             devices: Vec::new(),
             device_status: String::new(),
-            selected_plugin: first_plugin(registry, kind),
+            selected_plugin: None,
             rate: DEFAULT_RATE,
             streaming: false,
             history: History::default(),
         };
+        model.select_first_enabled();
         model.regroup();
         model
+    }
+
+    fn select_first_enabled(&mut self) {
+        self.selected_plugin = first_enabled_plugin(&self.registry, &self.profile, self.kind);
     }
 
     fn regroup(&mut self) {
@@ -445,7 +451,9 @@ impl App {
             return 0.0;
         };
         let current = model.current();
-        self.meters[model.tab.index()].read(current.selected_plugin, slot as usize)
+        current.selected_plugin.map_or(0.0, |selected| {
+            self.meters[model.tab.index()].read(selected, slot as usize)
+        })
     }
 
     fn with_tab(&self, kind: PipelineKind, f: impl FnOnce(&MainWindow)) {
@@ -473,7 +481,7 @@ impl App {
             // The selected plugin stays, so bypassing it doesn't pull its
             // row away; it goes once another plugin is selected.
             order.retain(|&index| {
-                index == current.selected_plugin
+                current.selected_plugin == Some(index)
                     || self
                         .plugin(index)
                         .is_some_and(|p| !current.profile.is_bypassed(p))
@@ -592,7 +600,9 @@ impl App {
                 has_view: view.is_some(),
             })
             .collect();
-        let selected = rows.iter().position(|&i| i == current.selected_plugin);
+        let selected = rows
+            .iter()
+            .position(|&i| current.selected_plugin == Some(i));
         let host = window.global::<Host>();
         host.set_plugins(ModelRc::new(VecModel::from(items)));
         host.set_hide_bypassed(model.state.hide_bypassed);
@@ -634,7 +644,9 @@ impl App {
         }
         self.render_curves();
         let selected = self.model.borrow().current().selected_plugin;
-        self.show_plugin(selected);
+        if let Some(selected) = selected {
+            self.show_plugin(selected);
+        }
     }
 
     fn show_plugin(&self, index: usize) {
@@ -806,6 +818,7 @@ impl App {
             return;
         };
         if std::mem::replace(&mut self.model.borrow_mut().tab, kind) != kind {
+            self.model.borrow_mut().current_mut().select_first_enabled();
             self.with_window(|window| self.push_all(window));
         }
     }
@@ -889,6 +902,7 @@ impl App {
             pipeline.profile = profile;
             pipeline.history.clear();
             pipeline.regroup();
+            pipeline.select_first_enabled();
         }
         let profile = self.model.borrow().pipeline(kind).profile.clone();
         self.with_engine(|engine| engine.set_profile(kind, profile));
@@ -1031,7 +1045,7 @@ impl App {
         let Some(index) = self.row_plugin(row) else {
             return;
         };
-        self.model.borrow_mut().current_mut().selected_plugin = index;
+        self.model.borrow_mut().current_mut().selected_plugin = Some(index);
         // With bypassed plugins hidden, the previous selection may leave
         // the list.
         self.with_window(|window| self.push_plugins(window));
@@ -1288,10 +1302,22 @@ impl App {
     }
 }
 
-/// Catalogue index of the first plugin of a pipeline's default order, which
-/// is selected until the user picks another.
-fn first_plugin(registry: &Registry, kind: PipelineKind) -> usize {
-    registry.default_order(kind).first().copied().unwrap_or(0)
+/// Catalogue index of the first enabled plugin in `profile`'s processing
+/// order, which is selected until the user picks another.
+fn first_enabled_plugin(
+    registry: &Registry,
+    profile: &Profile,
+    kind: PipelineKind,
+) -> Option<usize> {
+    profile
+        .chain_order(registry, kind)
+        .into_iter()
+        .find(|&index| {
+            registry
+                .iter()
+                .nth(index)
+                .is_some_and(|plugin| !profile.is_bypassed(plugin))
+        })
 }
 
 /// The pipeline and group index a target names; the shown group if `None`.
@@ -1338,4 +1364,39 @@ fn device_status(kind: PipelineKind, description: &str, layout: &ChannelLayout) 
         "{verb} {description} · {channels} {unit} ({})",
         layout.to_property()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_enabled_plugin_in_chain_order_is_selected() {
+        let registry = Registry::builtin();
+        let kind = PipelineKind::Output;
+        let order = registry.default_order(kind).to_vec();
+        let id = |index| registry.iter().nth(index).unwrap().info().id;
+        let mut profile = Profile::flat();
+        for &index in &order {
+            profile.set_bypassed(&registry, id(index), true).unwrap();
+        }
+        assert_eq!(first_enabled_plugin(&registry, &profile, kind), None);
+
+        profile
+            .set_bypassed(&registry, id(order[1]), false)
+            .unwrap();
+        profile
+            .set_bypassed(&registry, id(order[2]), false)
+            .unwrap();
+        assert_eq!(
+            first_enabled_plugin(&registry, &profile, kind),
+            Some(order[1])
+        );
+
+        profile.move_plugin(&registry, kind, 2, 0);
+        assert_eq!(
+            first_enabled_plugin(&registry, &profile, kind),
+            Some(order[2])
+        );
+    }
 }

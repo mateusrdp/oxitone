@@ -35,6 +35,8 @@ By default the graphic EQ is on and the parametric EQ is bypassed. Turn on the o
 
 Tick **Hide disabled** above the list to show only the plugins that are on. The plugin you have selected stays in the list even if you switch it off, so it doesn't disappear while you work on it; it goes once you select another plugin. Untick the box to see every plugin again. The setting applies to both tabs and is remembered.
 
+When OxiTone starts, and when you switch profiles or between Output and Input, the first plugin that is on is selected. If all are off, none is.
+
 ## Using both equalizers
 
 You can, for example, set a broad tone with the graphic EQ and fix a few narrow resonances with the parametric EQ. The grey line in the curve view is the combined response of every plugin that is on; see [Response curves](response-curves.md).
