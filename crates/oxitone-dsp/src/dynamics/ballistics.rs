@@ -48,6 +48,50 @@ impl Ballistics {
     }
 }
 
+/// A gain closer than this to its target lands on it, so a settled stage
+/// runs at exactly its target and the exponential tail never reaches the
+/// denormals.
+const SNAP_DB: f32 = 1e-4;
+
+/// A gain in dB on its way to a target under a [`Ballistics`].
+///
+/// The smoothing runs on the distance left, not on the gain (D89): in `f32`
+/// a gain smoothed directly stops short of a target away from 0 dB (about
+/// 0.05 dB at a 1 s release), because each step is under half a unit of the
+/// last place. The distance shrinks towards 0, where `f32` is fine enough.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Envelope {
+    target: f32,
+    distance: f32,
+}
+
+impl Envelope {
+    /// A gain of `gain_db` on its way to `target_db`.
+    pub fn new(target_db: f32, gain_db: f32) -> Self {
+        Envelope {
+            target: target_db,
+            distance: gain_db - target_db,
+        }
+    }
+
+    pub fn gain_db(&self) -> f32 {
+        self.target + self.distance
+    }
+
+    /// Moves one sample towards `target_db` and returns the gain. A new
+    /// target moves the distance by as much, so the gain does not step.
+    #[inline(always)]
+    pub fn step(&mut self, ballistics: &Ballistics, target_db: f32) -> f32 {
+        self.distance += self.target - target_db;
+        self.target = target_db;
+        self.distance = ballistics.step(self.distance, 0.0);
+        if self.distance.abs() < SNAP_DB {
+            self.distance = 0.0;
+        }
+        self.gain_db()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
