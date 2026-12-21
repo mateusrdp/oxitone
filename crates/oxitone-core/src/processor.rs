@@ -29,6 +29,16 @@ pub trait Processor: Send {
     fn latency(&self) -> usize {
         0
     }
+
+    /// Channels, one bit each, that this processor gated during the block
+    /// just processed: what is left on them is not programme material.
+    fn gated_channels(&self) -> u64 {
+        0
+    }
+
+    /// Takes the channels the processors ahead of this one gated in the
+    /// block about to be processed. Called before every `process`.
+    fn set_gated_channels(&mut self, _channels: u64) {}
 }
 
 /// How long a chain in a new plugin order runs on the live input, unheard,
@@ -182,8 +192,12 @@ impl Chain {
 }
 
 fn run(processors: &mut [Box<dyn Processor>], buffers: &mut [&mut [f32]]) {
+    // Passed along the chain, so only processors behind a gate hear of it.
+    let mut gated = 0;
     for p in processors {
+        p.set_gated_channels(gated);
         p.process(buffers);
+        gated |= p.gated_channels();
     }
 }
 

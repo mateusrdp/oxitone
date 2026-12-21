@@ -3,7 +3,8 @@
 //! Every 100 ms a group's BS.1770 loudness over the last 3 s of audible
 //! material sets the gain it should have; the gain moves there no faster
 //! than the chosen rate and stays where it is over silence (D99). The
-//! measurement is of the input, so there is no feedback loop. A volume applied
+//! measurement is of the input, so there is no feedback loop. Channels a gate
+//! holds closed are treated as silence, whatever their level. A volume applied
 //! ahead of the input is taken back out of the measurement, so that the gain
 //! does not undo it (D104).
 
@@ -108,6 +109,10 @@ struct Group {
     block_left: usize,
     /// Whether the last complete block was above the silence threshold.
     audible: bool,
+    /// Every measured channel is gated: the gain holds.
+    gated: bool,
+    /// The current block was gated for part of its length.
+    tainted: bool,
     gain_db: f32,
 }
 
@@ -138,6 +143,16 @@ impl Group {
             self.audible = false;
             return;
         }
+        // A block that straddles the gate would read quieter than the voice
+        // in it, so only blocks heard in full are measured. The block held
+        // from before the gate closed is clean and still counts.
+        if self.tainted {
+            self.tainted = self.gated;
+            if let Some(clean) = self.held.take() {
+                self.measure(clean);
+            }
+            return;
+        }
         // The volume is reported apart from the audio it scales, so the blocks
         // around a change cannot be matched to it: they are dropped, which
         // takes holding each block until the next one is complete.
@@ -146,9 +161,12 @@ impl Group {
             self.held = None;
             return;
         }
-        let Some(loudness) = self.held.replace(loudness - f64::from(volume_db)) else {
-            return;
-        };
+        if let Some(previous) = self.held.replace(loudness - f64::from(volume_db)) {
+            self.measure(previous);
+        }
+    }
+
+    fn measure(&mut self, loudness: f64) {
         self.audible = loudness > f64::from(SILENCE_LUFS);
         if self.audible {
             self.window
@@ -161,7 +179,7 @@ impl Group {
         if !self.params.enabled {
             return 0.0;
         }
-        let wanted = if self.audible && self.window.len >= MIN_BLOCKS {
+        let wanted = if self.audible && !self.gated && self.window.len >= MIN_BLOCKS {
             self.params.target_lufs - self.window.loudness()
         } else {
             self.gain_db
@@ -257,6 +275,8 @@ impl AutoGain {
                 volume_db: 0.0,
                 block_left: block,
                 audible: false,
+                gated: false,
+                tainted: false,
                 gain_db: 0.0,
             });
         }
@@ -296,6 +316,7 @@ impl AutoGain {
                     std::mem::swap(&mut group.meter, &mut same.meter);
                     group.block_left = same.block_left;
                     group.audible = same.audible;
+                    group.tainted = same.tainted;
                 }
                 if same.params.enabled {
                     group.window = same.window;
@@ -322,6 +343,16 @@ impl AutoGain {
     pub fn set_volume(&mut self, linear: f32) {
         // The floor keeps a volume of zero finite.
         self.volume_db = 20.0 * linear.max(1e-6).log10();
+    }
+
+    /// Sets the channels, one bit each, that a gate ahead held closed during
+    /// the audio about to be processed.
+    pub fn set_gated(&mut self, channels: u64) {
+        let gated = |c: usize| c < u64::BITS as usize && channels & (1 << c) != 0;
+        for group in &mut self.groups {
+            group.gated = group.measured.iter().all(|&c| gated(c));
+            group.tainted |= group.gated;
+        }
     }
 
     /// Whether any group is switched on.

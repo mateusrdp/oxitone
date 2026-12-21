@@ -187,6 +187,7 @@ impl Plugin for AutoGain {
             engine,
             updates,
             volume,
+            gated: 0,
             meters,
         };
         (Box::new(processor), Box::new(control))
@@ -267,6 +268,8 @@ pub struct AutoGainProcessor {
     engine: Box<Engine>,
     updates: StateReceiver<Engine>,
     volume: Arc<AtomicU32>,
+    /// Channels gated ahead of this block.
+    gated: u64,
     meters: MeterWriter,
 }
 
@@ -308,11 +311,16 @@ impl Processor for AutoGainProcessor {
         }
         self.engine
             .set_volume(f32::from_bits(self.volume.load(Ordering::Relaxed)));
+        self.engine.set_gated(self.gated);
         self.engine.process(buffers);
         if self.engine.is_enabled() {
             self.publish(self.engine.levels(), true);
         } else {
             self.publish(off, false);
         }
+    }
+
+    fn set_gated_channels(&mut self, channels: u64) {
+        self.gated = channels;
     }
 }
