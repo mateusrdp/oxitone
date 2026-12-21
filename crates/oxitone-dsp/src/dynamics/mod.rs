@@ -11,9 +11,10 @@
 //! keeps the envelope state, so a parameter change moves the curve and the
 //! time constants without a crossfade, which would pump.
 //!
-//! The noise gate is the one stage that does not fit a curve: its decision
-//! has memory. [`Gate`] replaces the gain computer with a state machine and
-//! shares the rest (D87).
+//! Two stages do not fit [`Dynamics`] and are built from the same parts.
+//! [`Gate`] replaces the gain computer with a state machine, because its
+//! decision has memory (D87). [`Limiter`] smooths the gain over the
+//! lookahead and clamps at its ceiling, so that no sample can pass it (D92).
 
 pub mod ballistics;
 pub mod curve;
@@ -21,6 +22,8 @@ pub mod delay;
 pub mod detector;
 pub mod fastmath;
 pub mod gate;
+pub mod limiter;
+mod true_peak;
 pub mod window;
 
 use multiversion::multiversion;
@@ -30,7 +33,8 @@ pub use curve::{Curve, CurveKind};
 pub use delay::LookaheadDelay;
 pub use detector::{DetectorMode, HighPass};
 pub use gate::{Gate, GateParams};
-pub use window::SlidingMax;
+pub use limiter::{Limiter, LimiterLevels, LimiterParams};
+pub use window::{MovingAverage, SlidingMax};
 
 use detector::HighPassState;
 use fastmath::{db_to_gain, power_to_db};
