@@ -27,32 +27,38 @@ fn time_per_quantum() {
     };
     // `amplitude` 0.1 stays under the ceiling; 2.0 is limited all the time.
     let cases = [
-        ("idle", 0.1, 96, params),
-        ("limiting", 2.0, 96, params),
-        ("off", 2.0, 0, params),
+        ("idle", 0.1, 96, Some(params)),
+        ("limiting", 2.0, 96, Some(params)),
+        ("off", 2.0, 0, Some(params)),
+        ("bypassed", 2.0, 0, None),
         (
             "auto",
             2.0,
             96,
-            LimiterParams {
+            Some(LimiterParams {
                 auto_release: true,
                 ..params
-            },
+            }),
         ),
         (
             "true peak",
             2.0,
             96,
-            LimiterParams {
+            Some(LimiterParams {
                 true_peak: true,
                 ..params
-            },
+            }),
         ),
     ];
     for (name, amplitude, lookahead, params) in cases {
         for channels in [2usize, 8] {
             let members: Vec<usize> = (0..channels).collect();
-            let mut limiter = Limiter::new(FS, channels, lookahead, [(members.as_slice(), params)]);
+            let mut limiter = Limiter::new(
+                FS,
+                channels,
+                lookahead,
+                params.map(|p| (members.as_slice(), p)),
+            );
             let source: Vec<Vec<f32>> = (0..channels)
                 .map(|c| {
                     (0..QUANTUM)
