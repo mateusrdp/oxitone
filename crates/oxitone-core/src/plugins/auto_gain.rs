@@ -39,17 +39,20 @@ pub const MAX_BOOST_DB: f64 = 30.0;
 #[serde(rename_all = "lowercase")]
 pub enum Target {
     Quiet,
+    /// Speech from a microphone.
+    Voice,
     #[default]
     Normal,
     Loud,
 }
 
 impl Target {
-    pub const ALL: [Target; 3] = [Target::Quiet, Target::Normal, Target::Loud];
+    pub const ALL: [Target; 4] = [Target::Quiet, Target::Voice, Target::Normal, Target::Loud];
 
     pub fn lufs(self) -> f32 {
         match self {
             Target::Quiet => -23.0,
+            Target::Voice => -20.0,
             Target::Normal => -18.0,
             Target::Loud => -14.0,
         }

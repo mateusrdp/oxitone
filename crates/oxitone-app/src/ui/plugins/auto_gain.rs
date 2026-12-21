@@ -14,6 +14,7 @@ pub struct AutoGainView;
 fn target_label(target: Target) -> SharedString {
     let name = match target {
         Target::Quiet => "Quiet",
+        Target::Voice => "Voice",
         Target::Normal => "Normal",
         Target::Loud => "Loud",
     };
