@@ -460,7 +460,9 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::{GraphicEq, NoiseGate, NoiseReduction, ParametricEq};
+    use crate::plugins::{
+        AutoGain, Compressor, GraphicEq, Limiter, NoiseGate, NoiseReduction, ParametricEq,
+    };
     use oxitone_dsp::{GraphicSettings, ParametricSettings};
 
     #[test]
@@ -473,9 +475,13 @@ mod tests {
         // the equalizers.
         let reduction = registry.index_of(NoiseReduction::INFO.id).unwrap();
         let gate = registry.index_of(NoiseGate::INFO.id).unwrap();
+        // The dynamics that follow the equalizers come last.
+        let [auto_gain, compressor, limiter] =
+            [AutoGain::INFO.id, Compressor::INFO.id, Limiter::INFO.id]
+                .map(|id| registry.index_of(id).unwrap());
         assert_eq!(
-            &registry.default_order(PipelineKind::Input)[..4],
-            [reduction, gate, 0, 1]
+            registry.default_order(PipelineKind::Input),
+            [reduction, gate, 0, 1, auto_gain, compressor, limiter]
         );
     }
 

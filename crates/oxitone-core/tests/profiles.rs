@@ -230,7 +230,7 @@ fn store_manages_profiles() {
     assert!(store.list(OUT).unwrap().is_empty());
 
     assert!(store.seed_builtin(OUT, &registry).unwrap());
-    let mut builtins: Vec<_> = builtin_names().collect();
+    let mut builtins: Vec<_> = builtin_names(OUT).collect();
     builtins.sort();
     assert_eq!(store.list(OUT).unwrap(), builtins);
     assert!(store.list(PipelineKind::Input).unwrap().is_empty());
@@ -615,15 +615,7 @@ fn the_bass_enhancer_runs_on_the_output_only_and_input_profiles_keep_its_section
             limiter
         ]
     );
-    assert_eq!(
-        ids(PipelineKind::Input),
-        [
-            NoiseReduction::INFO.id,
-            NoiseGate::INFO.id,
-            GRAPHIC,
-            PARAMETRIC
-        ]
-    );
+    assert_eq!(ids(PipelineKind::Input), INPUT_ORDER);
 
     // Off until a profile turns it on, so profiles from before sound the same.
     let plugin = registry.get(bass).unwrap();
@@ -645,15 +637,7 @@ fn the_bass_enhancer_runs_on_the_output_only_and_input_profiles_keep_its_section
     let back = Profile::from_json(&registry, json.clone()).unwrap();
     assert_eq!(back.to_json().unwrap(), json);
     assert_eq!(json["plugins"][bass]["bypass"], json!(false));
-    assert_eq!(
-        ids_in(&back, &registry, PipelineKind::Input),
-        [
-            NoiseReduction::INFO.id,
-            NoiseGate::INFO.id,
-            GRAPHIC,
-            PARAMETRIC
-        ]
-    );
+    assert_eq!(ids_in(&back, &registry, PipelineKind::Input), INPUT_ORDER);
 }
 
 #[test]
@@ -690,6 +674,17 @@ fn the_noise_gate_runs_on_the_input_first_and_output_profiles_keep_its_section()
     assert!(!ids_in(&back, &registry, PipelineKind::Output).contains(&gate));
 }
 
+/// The input pipeline's default order.
+const INPUT_ORDER: [&str; 7] = [
+    "noise_reduction",
+    "noise_gate",
+    GRAPHIC,
+    PARAMETRIC,
+    "auto_gain",
+    "compressor",
+    "limiter",
+];
+
 fn ids_in(profile: &Profile, registry: &Registry, kind: PipelineKind) -> Vec<&'static str> {
     profile
         .chain_order(registry, kind)
@@ -712,12 +707,12 @@ fn out_of_range_bass_settings_are_held_to_their_ranges_on_load() {
 }
 
 #[test]
-fn the_limiter_runs_on_the_output_last_and_input_profiles_keep_its_section() {
+fn the_limiter_runs_last_and_its_section_round_trips() {
     let registry = Registry::builtin();
     let limiter = Limiter::INFO.id;
     let index = registry.index_of(limiter).unwrap();
     assert!(registry.runs_in(PipelineKind::Output, index));
-    assert!(!registry.runs_in(PipelineKind::Input, index));
+    assert!(registry.runs_in(PipelineKind::Input, index));
 
     let mut profile = Profile::flat();
     assert_eq!(
@@ -738,16 +733,15 @@ fn the_limiter_runs_on_the_output_last_and_input_profiles_keep_its_section() {
     let back = Profile::from_json(&registry, json.clone()).unwrap();
     assert_eq!(back.to_json().unwrap(), json);
     assert_eq!(json["plugins"][limiter]["groups"][ALL]["lookahead"], "5ms");
-    assert!(!ids_in(&back, &registry, PipelineKind::Input).contains(&limiter));
 }
 
 #[test]
-fn auto_gain_runs_on_the_output_before_the_compressor_and_input_profiles_keep_its_section() {
+fn auto_gain_runs_before_the_compressor_and_its_section_round_trips() {
     let registry = Registry::builtin();
     let auto_gain = AutoGain::INFO.id;
     let index = registry.index_of(auto_gain).unwrap();
     assert!(registry.runs_in(PipelineKind::Output, index));
-    assert!(!registry.runs_in(PipelineKind::Input, index));
+    assert!(registry.runs_in(PipelineKind::Input, index));
 
     let mut profile = Profile::flat();
     let ids = ids_in(&profile, &registry, PipelineKind::Output);
@@ -773,28 +767,30 @@ fn auto_gain_runs_on_the_output_before_the_compressor_and_input_profiles_keep_it
         (&section["target"], &section["speed"]),
         (&json!("loud"), &json!("slow"))
     );
-    assert!(!ids_in(&back, &registry, PipelineKind::Input).contains(&auto_gain));
 }
 
 #[test]
-fn only_the_movie_built_in_of_the_output_runs_auto_gain() {
+fn only_movie_and_microphone_built_ins_run_auto_gain() {
     let registry = Registry::builtin();
     let plugin = registry.get(AutoGain::INFO.id).unwrap();
     for kind in PipelineKind::ALL {
         for (name, profile) in builtin_profiles(&registry, kind) {
-            let on = kind == PipelineKind::Output && name == "Movie";
+            let on = match kind {
+                PipelineKind::Output => name == "Movie",
+                PipelineKind::Input => name == "Microphone",
+            };
             assert_eq!(!profile.is_bypassed(plugin), on, "{name} on {kind:?}");
         }
     }
 }
 
 #[test]
-fn the_compressor_runs_on_the_output_only_and_input_profiles_keep_its_section() {
+fn the_compressor_section_round_trips() {
     let registry = Registry::builtin();
     let compressor = Compressor::INFO.id;
     let index = registry.index_of(compressor).unwrap();
     assert!(registry.runs_in(PipelineKind::Output, index));
-    assert!(!registry.runs_in(PipelineKind::Input, index));
+    assert!(registry.runs_in(PipelineKind::Input, index));
 
     let mut profile = Profile::flat();
     assert!(profile.is_bypassed(registry.get(compressor).unwrap()));
@@ -814,16 +810,18 @@ fn the_compressor_runs_on_the_output_only_and_input_profiles_keep_its_section() 
         json["plugins"][compressor]["groups"][ALL]["detector"],
         "peak"
     );
-    assert!(!ids_in(&back, &registry, PipelineKind::Input).contains(&compressor));
 }
 
 #[test]
-fn the_movie_and_voice_built_ins_of_the_output_run_the_compressor_at_medium() {
+fn built_ins_that_compress_do_so_at_medium() {
     let registry = Registry::builtin();
     let plugin = registry.get(Compressor::INFO.id).unwrap();
     for kind in PipelineKind::ALL {
         for (name, profile) in builtin_profiles(&registry, kind) {
-            let on = kind == PipelineKind::Output && (name == "Movie" || name == "Voice");
+            let on = match kind {
+                PipelineKind::Output => name == "Movie" || name == "Voice",
+                PipelineKind::Input => name == "Microphone",
+            };
             assert_eq!(!profile.is_bypassed(plugin), on, "{name} on {kind:?}");
             let settings = profile
                 .settings::<CompressorSettings>(Compressor::INFO.id, ALL)
@@ -858,4 +856,47 @@ fn noise_reduction_runs_on_the_input_first_and_output_profiles_keep_its_section(
         0.5
     );
     assert!(!ids_in(&back, &registry, PipelineKind::Output).contains(&id));
+}
+
+#[test]
+fn the_input_pipeline_starts_the_dynamics_from_voice_settings() {
+    let registry = Registry::builtin();
+    let defaults = |kind, id| registry.default_settings(kind, registry.get(id).unwrap());
+    let auto_gain = |kind| {
+        let settings = defaults(kind, AutoGain::INFO.id);
+        *settings
+            .as_any()
+            .downcast_ref::<AutoGainSettings>()
+            .unwrap()
+    };
+    let voice = auto_gain(PipelineKind::Input);
+    assert_eq!(
+        (voice.target.lufs(), voice.speed, voice.max_boost_db),
+        (-20.0, Speed::Fast, 24.0)
+    );
+    assert_eq!(auto_gain(PipelineKind::Output), AutoGainSettings::default());
+
+    let compressor = |kind| {
+        let settings = defaults(kind, Compressor::INFO.id);
+        *settings
+            .as_any()
+            .downcast_ref::<CompressorSettings>()
+            .unwrap()
+    };
+    let voice = compressor(PipelineKind::Input);
+    assert_eq!(
+        (Amount::of(&voice), voice.sidechain_hz),
+        (Some(Amount::Medium), 100.0)
+    );
+    assert_eq!(
+        compressor(PipelineKind::Output),
+        CompressorSettings::default()
+    );
+
+    let limiter = defaults(PipelineKind::Input, Limiter::INFO.id);
+    let limiter = limiter.as_any().downcast_ref::<LimiterSettings>().unwrap();
+    assert_eq!(
+        (limiter.ceiling_db, limiter.lookahead),
+        (-1.0, Lookahead::Ms2)
+    );
 }

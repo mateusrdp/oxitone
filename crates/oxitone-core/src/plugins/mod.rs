@@ -67,6 +67,12 @@ pub fn register_builtin(registry: &mut Registry) {
         registry.place(kind, GraphicEq::INFO.id);
         registry.place(kind, ParametricEq::INFO.id);
     }
+    // A talker is brought to one loudness, then evened out, then held under
+    // the ceiling.
+    registry.place(PipelineKind::Input, AutoGain::INFO.id);
+    registry.place(PipelineKind::Input, Compressor::INFO.id);
+    registry.place(PipelineKind::Input, Limiter::INFO.id);
+    set_voice_defaults(registry);
     // Made for speakers; a microphone has no use for it.
     registry.place(PipelineKind::Output, BassEnhancer::INFO.id);
     // After what changes the level, so that it corrects for it.
@@ -75,6 +81,30 @@ pub fn register_builtin(registry: &mut Registry) {
     registry.place(PipelineKind::Output, Compressor::INFO.id);
     // Last, so that nothing after it can raise a peak past its ceiling.
     registry.place(PipelineKind::Output, Limiter::INFO.id);
+}
+
+/// What the input pipeline starts the dynamics plugins from. The limiter's
+/// own defaults already suit a voice.
+fn set_voice_defaults(registry: &mut Registry) {
+    registry.set_default_settings(
+        PipelineKind::Input,
+        AutoGain::INFO.id,
+        AutoGainSettings {
+            target: Target::Voice,
+            // A talker far from the microphone, around -40 dBFS, needs 20 dB.
+            max_boost_db: 24.0,
+            speed: Speed::Fast,
+        },
+    );
+    registry.set_default_settings(
+        PipelineKind::Input,
+        Compressor::INFO.id,
+        CompressorSettings {
+            // Above the fundamentals' plosives and desk thumps.
+            sidechain_hz: 100.0,
+            ..CompressorSettings::default()
+        },
+    );
 }
 
 /// The channels of each group, groups in order of their first channel.

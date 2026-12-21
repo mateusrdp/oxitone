@@ -8,6 +8,8 @@
 //! On the output, every curve but Flat also runs the limiter, so its boosts
 //! cannot clip. Movie runs auto gain, so quiet dialogue comes up, and Movie
 //! and Voice run the compressor, so loud and quiet passages come closer.
+//! The input also has Microphone, which cleans up and levels a voice without
+//! touching its tone.
 
 use oxitone_dsp::graphic::{BAND_COUNT, exact_centre};
 use oxitone_dsp::loudness::loudness_change_db;
@@ -20,7 +22,8 @@ use crate::BiquadPlugin;
 use crate::groups::ALL;
 use crate::plugin::Registry;
 use crate::plugins::{
-    AutoGain, Compressor, GraphicEq, Limiter, LimiterSettings, Lookahead, ParametricEq,
+    AutoGain, Compressor, GraphicEq, Limiter, LimiterSettings, Lookahead, NoiseGate,
+    NoiseReduction, ParametricEq,
 };
 use crate::profile::Profile;
 use crate::store::PipelineKind;
@@ -73,15 +76,21 @@ const CURVES: [(&str, &[Band]); 5] = [
 /// at every common rate within a few hundredths of a dB.
 const DESIGN_RATE: f64 = 48_000.0;
 
-/// Names of the built-in profiles, in display order.
-pub fn builtin_names() -> impl Iterator<Item = &'static str> {
-    CURVES.iter().map(|(name, _)| *name)
+/// The input pipeline's own built-in.
+const MICROPHONE: &str = "Microphone";
+
+/// Names of pipeline `kind`'s built-in profiles, in display order.
+pub fn builtin_names(kind: PipelineKind) -> impl Iterator<Item = &'static str> {
+    CURVES
+        .iter()
+        .map(|(name, _)| *name)
+        .chain((kind == PipelineKind::Input).then_some(MICROPHONE))
 }
 
 /// Pipeline `kind`'s built-in profiles with their names.
 pub fn builtin_profiles(registry: &Registry, kind: PipelineKind) -> Vec<(&'static str, Profile)> {
     let designer = GraphicDesigner::new(DESIGN_RATE);
-    CURVES
+    let mut profiles: Vec<_> = CURVES
         .iter()
         .map(|(name, bands)| {
             let mut profile = Profile::flat();
@@ -106,7 +115,26 @@ pub fn builtin_profiles(registry: &Registry, kind: PipelineKind) -> Vec<(&'stati
             }
             (*name, profile)
         })
-        .collect()
+        .collect();
+    if kind == PipelineKind::Input {
+        profiles.push((MICROPHONE, microphone(registry)));
+    }
+    profiles
+}
+
+/// Every plugin that serves a voice, each at the input pipeline's defaults.
+fn microphone(registry: &Registry) -> Profile {
+    let mut profile = Profile::flat();
+    for id in [
+        NoiseReduction::INFO.id,
+        NoiseGate::INFO.id,
+        AutoGain::INFO.id,
+        Compressor::INFO.id,
+        Limiter::INFO.id,
+    ] {
+        enable(&mut profile, registry, id);
+    }
+    profile
 }
 
 /// Switches the limiter on; Game without lookahead, so with no latency.
@@ -182,7 +210,7 @@ mod tests {
         let profiles = builtin_profiles(&registry, PipelineKind::Output);
         assert_eq!(
             profiles.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
-            builtin_names().collect::<Vec<_>>()
+            builtin_names(PipelineKind::Output).collect::<Vec<_>>()
         );
         let flat = &profiles[0].1;
         assert!(flat.section(GraphicEq::INFO.id).is_none());
@@ -212,8 +240,38 @@ mod tests {
             assert_eq!(lookahead, (name == "Game").then_some(Lookahead::Off));
         }
         for (name, profile) in builtin_profiles(&registry, PipelineKind::Input) {
-            assert!(profile.is_bypassed(limiter), "{name}");
+            assert_eq!(profile.is_bypassed(limiter), name != MICROPHONE, "{name}");
         }
+    }
+
+    #[test]
+    fn microphone_runs_the_voice_chain_on_the_input_only() {
+        let registry = Registry::builtin();
+        assert!(!builtin_names(PipelineKind::Output).any(|n| n == MICROPHONE));
+        let (name, profile) = builtin_profiles(&registry, PipelineKind::Input)
+            .pop()
+            .unwrap();
+        assert_eq!(name, MICROPHONE);
+        let running: Vec<&str> = profile
+            .chain_order(&registry, PipelineKind::Input)
+            .iter()
+            .map(|&i| registry.iter().nth(i).unwrap())
+            .filter(|p| !profile.is_bypassed(*p))
+            .map(|p| p.info().id)
+            .collect();
+        // The equalizer is on, and flat.
+        assert!(profile.section(GraphicEq::INFO.id).is_none());
+        assert_eq!(
+            running,
+            [
+                "noise_reduction",
+                "noise_gate",
+                "graphic_eq",
+                "auto_gain",
+                "compressor",
+                "limiter"
+            ]
+        );
     }
 
     #[test]
