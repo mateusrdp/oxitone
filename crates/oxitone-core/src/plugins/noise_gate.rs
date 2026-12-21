@@ -17,6 +17,7 @@ use crate::meters::MeterWriter;
 use crate::plugin::{
     ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings, SettingsError,
 };
+use crate::plugins::partition;
 use crate::processor::Processor;
 
 /// Meter slot of the level the detector sees, the peak of the quantum in
@@ -180,22 +181,6 @@ impl Plugin for NoiseGate {
         };
         (Box::new(processor), Box::new(control))
     }
-}
-
-/// The channels of each group, groups in order of their first channel.
-fn partition(channel_group: &[usize]) -> Vec<Vec<usize>> {
-    let mut ids: Vec<usize> = Vec::new();
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    for (channel, id) in channel_group.iter().enumerate() {
-        match ids.iter().position(|i| i == id) {
-            Some(g) => groups[g].push(channel),
-            None => {
-                ids.push(*id);
-                groups.push(vec![channel]);
-            }
-        }
-    }
-    groups
 }
 
 struct Control {

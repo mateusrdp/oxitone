@@ -2,6 +2,7 @@
 //! registering it in [`register_builtin`] and placing it in each pipeline
 //! that runs it, at its default position.
 
+mod auto_gain;
 mod bass_enhancer;
 mod graphic_eq;
 #[cfg(any(test, feature = "test-plugins"))]
@@ -10,6 +11,10 @@ mod limiter;
 mod noise_gate;
 mod parametric_eq;
 
+pub use auto_gain::{
+    AutoGain, AutoGainProcessor, AutoGainSettings, MAX_BOOST_DB, METER_APPLIED, METER_CARRY,
+    METER_LOUDNESS, Speed, Target,
+};
 pub use bass_enhancer::{
     BassEnhancer, BassProcessor, METER_BAND, METER_HARMONICS, REFERENCE_DBFS, compensation,
 };
@@ -36,6 +41,7 @@ pub fn register_builtin(registry: &mut Registry) {
     registry.register(Biquad::<ParametricEq>::new());
     registry.register(BassEnhancer);
     registry.register(NoiseGate);
+    registry.register(AutoGain);
     registry.register(Limiter);
     // Default chain order per pipeline. The planned plugins slot in as in
     // `claude/plan-dynamics-and-voice.md`. The input chain starts with the
@@ -48,8 +54,26 @@ pub fn register_builtin(registry: &mut Registry) {
     }
     // Made for speakers; a microphone has no use for it.
     registry.place(PipelineKind::Output, BassEnhancer::INFO.id);
+    // After what changes the level, so that it corrects for it.
+    registry.place(PipelineKind::Output, AutoGain::INFO.id);
     // Last, so that nothing after it can raise a peak past its ceiling.
     registry.place(PipelineKind::Output, Limiter::INFO.id);
+}
+
+/// The channels of each group, groups in order of their first channel.
+pub(crate) fn partition(channel_group: &[usize]) -> Vec<Vec<usize>> {
+    let mut ids: Vec<usize> = Vec::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (channel, id) in channel_group.iter().enumerate() {
+        match ids.iter().position(|i| i == id) {
+            Some(g) => groups[g].push(channel),
+            None => {
+                ids.push(*id);
+                groups.push(vec![channel]);
+            }
+        }
+    }
+    groups
 }
 
 /// Registers the plugins that exist only to test the host (a delay that

@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use oxitone_core::groups::{ALL, ChannelGroups};
 use oxitone_core::plugins::{
-    BassEnhancer, GateSettings, GraphicEq, Limiter, LimiterSettings, Lookahead, NoiseGate,
-    ParametricEq,
+    AutoGain, AutoGainSettings, BassEnhancer, GateSettings, GraphicEq, Limiter, LimiterSettings,
+    Lookahead, NoiseGate, ParametricEq, Speed, Target,
 };
-use oxitone_core::presets::builtin_names;
+use oxitone_core::presets::{builtin_names, builtin_profiles};
 use oxitone_core::store::validate_name;
 use oxitone_core::{
     AppState, BiquadPlugin, ChannelLayout, ChosenDevice, ColorScheme, Debounce, DeviceSelection,
@@ -605,7 +605,7 @@ fn the_bass_enhancer_runs_on_the_output_only_and_input_profiles_keep_its_section
     let limiter = Limiter::INFO.id;
     assert_eq!(
         ids(PipelineKind::Output),
-        [GRAPHIC, PARAMETRIC, bass, limiter]
+        [GRAPHIC, PARAMETRIC, bass, AutoGain::INFO.id, limiter]
     );
     assert_eq!(
         ids(PipelineKind::Input),
@@ -721,4 +721,48 @@ fn the_limiter_runs_on_the_output_last_and_input_profiles_keep_its_section() {
     assert_eq!(back.to_json().unwrap(), json);
     assert_eq!(json["plugins"][limiter]["groups"][ALL]["lookahead"], "5ms");
     assert!(!ids_in(&back, &registry, PipelineKind::Input).contains(&limiter));
+}
+
+#[test]
+fn auto_gain_runs_on_the_output_before_the_limiter_and_input_profiles_keep_its_section() {
+    let registry = Registry::builtin();
+    let auto_gain = AutoGain::INFO.id;
+    let index = registry.index_of(auto_gain).unwrap();
+    assert!(registry.runs_in(PipelineKind::Output, index));
+    assert!(!registry.runs_in(PipelineKind::Input, index));
+
+    let mut profile = Profile::flat();
+    let ids = ids_in(&profile, &registry, PipelineKind::Output);
+    assert_eq!(ids[ids.len() - 2..], [auto_gain, Limiter::INFO.id]);
+    assert!(profile.is_bypassed(registry.get(auto_gain).unwrap()));
+    let settings = AutoGainSettings {
+        target: Target::Loud,
+        max_boost_db: 20.0,
+        speed: Speed::Slow,
+    };
+    profile
+        .set_group_settings(&registry, auto_gain, ALL, Box::new(settings))
+        .unwrap();
+    profile.set_bypassed(&registry, auto_gain, false).unwrap();
+    let json = profile.to_json().unwrap();
+    let back = Profile::from_json(&registry, json.clone()).unwrap();
+    assert_eq!(back.to_json().unwrap(), json);
+    let section = &json["plugins"][auto_gain]["groups"][ALL];
+    assert_eq!(
+        (&section["target"], &section["speed"]),
+        (&json!("loud"), &json!("slow"))
+    );
+    assert!(!ids_in(&back, &registry, PipelineKind::Input).contains(&auto_gain));
+}
+
+#[test]
+fn only_the_movie_built_in_of_the_output_runs_auto_gain() {
+    let registry = Registry::builtin();
+    let plugin = registry.get(AutoGain::INFO.id).unwrap();
+    for kind in PipelineKind::ALL {
+        for (name, profile) in builtin_profiles(&registry, kind) {
+            let on = kind == PipelineKind::Output && name == "Movie";
+            assert_eq!(!profile.is_bypassed(plugin), on, "{name} on {kind:?}");
+        }
+    }
 }

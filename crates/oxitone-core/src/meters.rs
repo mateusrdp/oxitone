@@ -69,6 +69,12 @@ impl MeterWriter {
         Meters::new(1).writer(0)
     }
 
+    /// The value last published as slot `index` for this plugin, by this
+    /// processor or one before it; 0 if none.
+    pub fn last(&self, index: usize) -> f32 {
+        self.meters.read(self.base / VALUES_PER_PLUGIN, index)
+    }
+
     /// Publishes `value` as slot `index` (below [`VALUES_PER_PLUGIN`]; a
     /// larger index is ignored). Safe on the audio thread.
     #[inline]

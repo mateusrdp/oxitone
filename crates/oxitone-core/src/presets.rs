@@ -6,7 +6,7 @@
 //! Each EQ's preamp is set so the curve is loudness-neutral (see
 //! [`oxitone_dsp::loudness`]): it changes the tonal balance, not the level.
 //! On the output, every curve but Flat also runs the limiter, so its boosts
-//! cannot clip.
+//! cannot clip, and Movie runs auto gain, so quiet dialogue comes up.
 
 use oxitone_dsp::graphic::{BAND_COUNT, exact_centre};
 use oxitone_dsp::loudness::loudness_change_db;
@@ -18,7 +18,7 @@ use oxitone_dsp::{
 use crate::BiquadPlugin;
 use crate::groups::ALL;
 use crate::plugin::Registry;
-use crate::plugins::{GraphicEq, Limiter, LimiterSettings, Lookahead, ParametricEq};
+use crate::plugins::{AutoGain, GraphicEq, Limiter, LimiterSettings, Lookahead, ParametricEq};
 use crate::profile::Profile;
 use crate::store::PipelineKind;
 
@@ -92,6 +92,11 @@ pub fn builtin_profiles(registry: &Registry, kind: PipelineKind) -> Vec<(&'stati
                     .expect("the graphic EQ is a built-in plugin");
                 if kind == PipelineKind::Output {
                     enable_limiter(&mut profile, registry, name);
+                    if *name == "Movie" {
+                        profile
+                            .set_bypassed(registry, AutoGain::INFO.id, false)
+                            .expect("auto gain is a built-in plugin");
+                    }
                 }
             }
             (*name, profile)
