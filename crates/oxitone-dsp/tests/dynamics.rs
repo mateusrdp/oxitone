@@ -413,3 +413,26 @@ fn the_sidechain_high_pass_ignores_low_frequencies() {
     // 30 Hz is 2.3 octaves under 150 Hz: about 28 dB less in the detector.
     assert!(filtered > open + 8.0, "{filtered} vs {open}");
 }
+
+/// The f32 stall of D89: smoothing the gain itself stops short of a target
+/// away from 0 dB, by about 0.05 dB at a release of 1 s.
+#[test]
+fn a_long_release_reaches_its_target() {
+    let limiter = Curve {
+        kind: CurveKind::Compress,
+        threshold_db: -40.0,
+        ratio: f32::INFINITY,
+        knee_db: 0.0,
+        range_db: 120.0,
+    };
+    let params = DynamicsParams {
+        curve: limiter,
+        release_s: 1.0,
+        ..DynamicsParams::UNITY
+    };
+    let mut d = group(&[true], params);
+    run(&mut d, &mut [vec![1.0; 4800]]);
+    // The level falls by 20 dB, so the gain releases from −40 to −20 dB.
+    run(&mut d, &mut [vec![0.1; 30 * FS as usize]]);
+    assert!((d.gain_db() + 20.0).abs() < 1e-3, "{}", d.gain_db());
+}

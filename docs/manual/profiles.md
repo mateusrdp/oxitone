@@ -18,7 +18,7 @@ On the first start OxiTone creates these profiles for each pipeline:
 | Game | Upper mids, where footsteps and positional cues are |
 | Voice | Rumble removed, presence lifted, sibilance tamed |
 
-Each built-in profile has the same curve in the graphic and the parametric EQ. The graphic EQ is on and the parametric EQ is bypassed, so you can switch between them to compare, or start editing from either. The curves are level-matched: they change the tonal balance without making audio louder or quieter overall.
+Each built-in profile has the same curve in the graphic and the parametric EQ. The graphic EQ is on and the parametric EQ is bypassed, so you can switch between them to compare, or start editing from either. On the Output tab, all but Flat also have the [limiter](limiter.md) on. The curves are level-matched: they change the tonal balance without making audio louder or quieter overall.
 
 After the first start the built-in profiles are ordinary profiles: you can edit, rename or delete them, and a deleted one does not come back.
 

@@ -17,7 +17,8 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M9 | done: foundations for non-EQ plugins |
 | M10 | done: bass enhancer (PR into develop) |
 | M11 | done: noise gate (PR into develop, stacked on PR #35) |
-| M12–M16 | planned: limiter, auto gain, compressor, noise reduction, mic auto gain and compressor |
+| M12 | done: limiter (PR into develop, stacked on PR #36) |
+| M13–M16 | planned: auto gain, compressor, noise reduction, mic auto gain and compressor |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -239,3 +240,37 @@ Met by (M11; the test session is the one from M10, with the gate on `oxitone_inp
 - Pipeline: `tests/profiles.rs`. Latency: `pw-dump` ProcessLatency `rate` 0 on `oxitone_input_chain`.
 - Render counter (release, Xvfb, llvmpipe), 5 s each: 311 frames with the gate page visible and streaming; 0 with no audio, 0 on the Output page while streaming, 0 minimised while streaming, 0 after the audio stopped; 311 again once restored.
 - Cost per quantum of 1024 frames: 14.0 µs (2 channels) and 31.0 µs (8 channels) open; 0.02 µs bypassed (`docs/performance.md`).
+
+## M12: limiter (M), output pipeline
+A brickwall limiter at the end of the output chain, so boosts from the EQs, the bass enhancer and (later) auto gain cannot clip.
+
+- **Signal path** per channel group: the detector takes the largest magnitude over the group's channels and computes the gain reduction that keeps it under *Ceiling* (default −1 dB). A sliding-window maximum of that reduction over the lookahead, a release, and a moving average over the same window give a gain that reaches its value by the time the peak leaves the delay line, without stepping. An LFE is limited by a gain of its own, so that it never turns the other channels down and is still held under the ceiling.
+- **Lookahead:** Off, 2 ms (default) or 5 ms, one value for the whole plugin. It is latency, and the chain reports it. Off has zero latency: a fast attack, with a clamp at the ceiling as the last resort.
+- **Release:** exponential, or *Auto*, which recovers quickly from a single peak and slowly when peaks are dense.
+- **True peak:** optional, off by default. A 4× polyphase interpolator adds the values between samples to the detector. It needs a lookahead, and does not change the latency.
+- **Changes:** a settings change, a new grouping or bypass must not click, also when the latency changes with it.
+- **Meters:** input peak, gain reduction, output peak.
+- **UI:** *Ceiling* as the main control and the three meters; under *Advanced*: Lookahead, Release, Auto release, True peak.
+- **Pipeline:** output only (input in M16), last in the default order. Bypassed by default; the Music, Movie, Voice and Game built-ins switch it on (Game with lookahead Off), for new installs only. Bypassed, it does no work and adds no latency.
+- **Also:** the f32 stall of the shared gain ballistics (D89) is fixed in the dynamics core.
+
+Acceptance criteria
+- Ceiling: with lookahead on, random signals, full-scale square bursts and impulses never exceed the ceiling, at 44.1, 48, 96 and 192 kHz, and the computed gain alone does so (the clamp only absorbs rounding). With lookahead Off the output never exceeds it either.
+- True peak: with it on, the true peak of the output, measured by an independent meter (the `ebur128` crate), stays under the ceiling within 0.1 dB for band-limited material. Worst-case full-scale signals are measured and recorded.
+- Transparency: THD on a sine just below the ceiling is unchanged (the output is bit-identical to the delayed input).
+- Release: the time constant is within 5 % of the setting; auto release recovers faster from one peak than from a dense run.
+- Latency: reported equals measured (an impulse offline; `pw-dump` and `jack_iodelay` live), and follows lookahead and bypass changes.
+- Changing any control, regrouping and toggling bypass keeps the largest sample step within the sine's slope; no allocation on the audio thread over such a run (counting allocator).
+- The plugin is in the output pipeline's set only; an input profile that carries its section keeps it.
+- Live: a +12 dB EQ boost into the limiter keeps the peak measured at the sink at or under the ceiling.
+- Meters are one relaxed store per value. The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped.
+- The gain ballistics reach their target at long releases (a test that fails on the previous code).
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best of N, 2 and 8 channels) are recorded in `docs/performance.md`.
+
+Met by (M12; the test session of M11, with the profiles of a +12 dB bell at 1 kHz into the limiter)
+- Ceiling, transparency, release, true peak, changes and allocation: `crates/oxitone-dsp/tests/limiter.rs`, `the_gain_alone_keeps_every_sample_under_the_ceiling`, `crates/oxitone-core/tests/limiter.rs` and `limiter_no_alloc.rs`.
+- Live ceiling, at the monitor of the sink with its volume at 100 % (D92, Limits): +13.6 dBFS peak with the limiter bypassed; −1.00 dBFS or lower with lookahead Off, 2 ms, 5 ms and true peak, on a sine and on full-scale squares, noise and clicks.
+- Latency: `ProcessLatency` 0, 96 and 240 frames for Off, 2 ms and 5 ms, and 0 when bypassed; `jack_iodelay` round trips of 1024, 1120 and 1264 frames against 1024 bypassed.
+- Changes: switching lookahead while streaming kept the largest sample step at the sine's slope; bypass stayed within the slope of the unlimited signal.
+- Render counter and costs: `docs/performance.md`.
+- Ballistics stall: `a_long_release_reaches_its_target`.

@@ -457,7 +457,7 @@ impl ProfileStore {
             return Ok(false);
         }
         fs::create_dir_all(&dir).map_err(io_error(&dir))?;
-        for (name, profile) in builtin_profiles(registry) {
+        for (name, profile) in builtin_profiles(registry, kind) {
             self.save(kind, name, &profile)?;
         }
         Ok(true)

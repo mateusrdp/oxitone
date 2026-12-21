@@ -1,5 +1,6 @@
-import { CheckBox, Slider, Palette } from "std-widgets.slint";
+import { CheckBox } from "std-widgets.slint";
 import { MeterStrip } from "../meter.slint";
+import { ParamRow } from "../param_row.slint";
 
 export global BassEnhancerUi {
     // Bound two-way: a drag would otherwise replace a one-way binding, and
@@ -101,47 +102,6 @@ component BandView inherits Rectangle {
     }
 }
 
-component ParamRow inherits HorizontalLayout {
-    in property <string> label;
-    in property <string> value-text;
-    in property <float> minimum;
-    in property <float> maximum;
-    in property <float> step: 1;
-    in-out property <float> value;
-    callback changed(float);
-
-    spacing: 8px;
-
-    Text {
-        width: 90px;
-        text: root.label;
-        vertical-alignment: center;
-        color: Palette.foreground;
-    }
-
-    Slider {
-        horizontal-stretch: 1;
-        minimum: root.minimum;
-        maximum: root.maximum;
-        step: root.step;
-        value <=> root.value;
-        changed(v) => {
-            root.changed(v);
-        }
-        released => {
-            BassEnhancerUi.checkpoint();
-        }
-    }
-
-    Text {
-        width: 110px;
-        text: root.value-text;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-        color: Palette.foreground;
-    }
-}
-
 export component View inherits VerticalLayout {
     spacing: 10px;
     alignment: start;
@@ -153,6 +113,11 @@ export component View inherits VerticalLayout {
 
     // The one control most people need.
     ParamRow {
+        label-width: 90px;
+        value-width: 110px;
+        released => {
+            BassEnhancerUi.checkpoint();
+        }
         label: "Amount";
         minimum: 0;
         maximum: 1;
@@ -183,6 +148,11 @@ export component View inherits VerticalLayout {
         spacing: 6px;
 
         ParamRow {
+            label-width: 90px;
+            value-width: 110px;
+            released => {
+                BassEnhancerUi.checkpoint();
+            }
             label: "Scope";
             minimum: BassEnhancerUi.min-scope;
             maximum: BassEnhancerUi.max-scope;
@@ -194,6 +164,11 @@ export component View inherits VerticalLayout {
         }
 
         ParamRow {
+            label-width: 90px;
+            value-width: 110px;
+            released => {
+                BassEnhancerUi.checkpoint();
+            }
             label: "Floor";
             minimum: BassEnhancerUi.min-floor;
             // The floor stays an octave under the scope.
@@ -206,6 +181,11 @@ export component View inherits VerticalLayout {
         }
 
         ParamRow {
+            label-width: 90px;
+            value-width: 110px;
+            released => {
+                BassEnhancerUi.checkpoint();
+            }
             label: "Harmonics";
             minimum: 0;
             maximum: 1;
@@ -218,6 +198,11 @@ export component View inherits VerticalLayout {
         }
 
         ParamRow {
+            label-width: 90px;
+            value-width: 110px;
+            released => {
+                BassEnhancerUi.checkpoint();
+            }
             label: "Drive";
             minimum: BassEnhancerUi.min-drive;
             maximum: BassEnhancerUi.max-drive;

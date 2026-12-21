@@ -307,7 +307,7 @@ fn split_groups_process_channels_independently() {
 #[ignore = "measurement"]
 fn profile_apply_timing() {
     let registry = Arc::new(Registry::builtin());
-    let presets = builtin_profiles(&registry);
+    let presets = builtin_profiles(&registry, PipelineKind::Output);
     let music = presets
         .iter()
         .find(|(n, _)| *n == "Music")

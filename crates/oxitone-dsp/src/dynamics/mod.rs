@@ -11,9 +11,10 @@
 //! keeps the envelope state, so a parameter change moves the curve and the
 //! time constants without a crossfade, which would pump.
 //!
-//! The noise gate is the one stage that does not fit a curve: its decision
-//! has memory. [`Gate`] replaces the gain computer with a state machine and
-//! shares the rest (D87).
+//! Two stages do not fit [`Dynamics`] and are built from the same parts.
+//! [`Gate`] replaces the gain computer with a state machine, because its
+//! decision has memory (D87). [`Limiter`] smooths the gain over the
+//! lookahead and clamps at its ceiling, so that no sample can pass it (D92).
 
 pub mod ballistics;
 pub mod curve;
@@ -21,16 +22,19 @@ pub mod delay;
 pub mod detector;
 pub mod fastmath;
 pub mod gate;
+pub mod limiter;
+mod true_peak;
 pub mod window;
 
 use multiversion::multiversion;
 
-pub use ballistics::{AttackOn, Ballistics};
+pub use ballistics::{AttackOn, Ballistics, Envelope};
 pub use curve::{Curve, CurveKind};
 pub use delay::LookaheadDelay;
 pub use detector::{DetectorMode, HighPass};
 pub use gate::{Gate, GateParams};
-pub use window::SlidingMax;
+pub use limiter::{Limiter, LimiterLevels, LimiterParams};
+pub use window::{MovingAverage, SlidingMax};
 
 use detector::HighPassState;
 use fastmath::{db_to_gain, power_to_db};
@@ -85,13 +89,13 @@ pub struct Dynamics {
     highpass_state: Box<[HighPassState]>,
     ballistics: Ballistics,
     rms_smoothing: f32,
-    makeup_smoothing: f32,
+    makeup_ballistics: Ballistics,
     peaks: SlidingMax,
     delay: LookaheadDelay,
     // Envelope state, kept across parameter changes.
     mean_square: f32,
-    gain_db: f32,
-    makeup_db: f32,
+    reduction: Envelope,
+    makeup: Envelope,
     // Last block's end values, for meters.
     level_db: f32,
     // Per-block scratch.
@@ -125,12 +129,17 @@ impl Dynamics {
             highpass_state: vec![HighPassState::default(); channels].into_boxed_slice(),
             ballistics: Ballistics::new(0.0, 0.0, sample_rate, AttackOn::FallingGain),
             rms_smoothing: 1.0,
-            makeup_smoothing: 1.0 - ballistics::coefficient(MAKEUP_SMOOTHING_SECONDS, sample_rate),
+            makeup_ballistics: Ballistics::new(
+                MAKEUP_SMOOTHING_SECONDS,
+                MAKEUP_SMOOTHING_SECONDS,
+                sample_rate,
+                AttackOn::FallingGain,
+            ),
             peaks: SlidingMax::new(max_lookahead + 1),
             delay: LookaheadDelay::new(channels, max_lookahead),
             mean_square: 0.0,
-            gain_db: 0.0,
-            makeup_db: params.makeup_db,
+            reduction: Envelope::default(),
+            makeup: Envelope::new(params.makeup_db, params.makeup_db),
             level_db: fastmath::power_to_db(0.0),
             power: [0.0; BLOCK],
             gain: [0.0; BLOCK],
@@ -173,7 +182,7 @@ impl Dynamics {
     /// The gain change applied at the end of the last block, in dB
     /// (zero or negative, make-up gain not included).
     pub fn gain_db(&self) -> f32 {
-        self.gain_db
+        self.reduction.gain_db()
     }
 
     /// The detector's level at the end of the last block, in dB.
@@ -225,8 +234,8 @@ impl Dynamics {
     fn compute_gains(&mut self, n: usize) {
         let lookahead = self.params.lookahead > 0;
         let (curve, makeup) = (self.params.curve, self.params.makeup_db);
-        let mut gain_db = self.gain_db;
-        let mut makeup_db = self.makeup_db;
+        let mut reduction = self.reduction;
+        let mut makeup_gain = self.makeup;
         let mut level_db = self.level_db;
         for (power, out) in self.power[..n].iter().zip(&mut self.gain[..n]) {
             // With lookahead the gain follows the loudest of the window, so
@@ -237,15 +246,11 @@ impl Dynamics {
                 *power
             };
             level_db = power_to_db(power);
-            gain_db = self.ballistics.step(gain_db, curve.gain_db(level_db));
-            makeup_db += self.makeup_smoothing * (makeup - makeup_db);
-            if (makeup - makeup_db).abs() < 1e-4 {
-                makeup_db = makeup;
-            }
-            *out = gain_db + makeup_db;
+            let gain_db = reduction.step(&self.ballistics, curve.gain_db(level_db));
+            *out = gain_db + makeup_gain.step(&self.makeup_ballistics, makeup);
         }
-        self.gain_db = gain_db;
-        self.makeup_db = makeup_db;
+        self.reduction = reduction;
+        self.makeup = makeup_gain;
         self.level_db = level_db;
         to_linear(&mut self.gain[..n]);
     }

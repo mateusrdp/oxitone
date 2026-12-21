@@ -5,6 +5,8 @@
 //! so either EQ gives the same sound; only the graphic one runs by default.
 //! Each EQ's preamp is set so the curve is loudness-neutral (see
 //! [`oxitone_dsp::loudness`]): it changes the tonal balance, not the level.
+//! On the output, every curve but Flat also runs the limiter, so its boosts
+//! cannot clip.
 
 use oxitone_dsp::graphic::{BAND_COUNT, exact_centre};
 use oxitone_dsp::loudness::loudness_change_db;
@@ -16,8 +18,9 @@ use oxitone_dsp::{
 use crate::BiquadPlugin;
 use crate::groups::ALL;
 use crate::plugin::Registry;
-use crate::plugins::{GraphicEq, ParametricEq};
+use crate::plugins::{GraphicEq, Limiter, LimiterSettings, Lookahead, ParametricEq};
 use crate::profile::Profile;
+use crate::store::PipelineKind;
 
 use FilterKind::{Bell, HighShelf, LowShelf};
 
@@ -72,8 +75,8 @@ pub fn builtin_names() -> impl Iterator<Item = &'static str> {
     CURVES.iter().map(|(name, _)| *name)
 }
 
-/// The built-in profiles with their names.
-pub fn builtin_profiles(registry: &Registry) -> Vec<(&'static str, Profile)> {
+/// Pipeline `kind`'s built-in profiles with their names.
+pub fn builtin_profiles(registry: &Registry, kind: PipelineKind) -> Vec<(&'static str, Profile)> {
     let designer = GraphicDesigner::new(DESIGN_RATE);
     CURVES
         .iter()
@@ -87,10 +90,29 @@ pub fn builtin_profiles(registry: &Registry) -> Vec<(&'static str, Profile)> {
                 profile
                     .set_group_settings(registry, GraphicEq::INFO.id, ALL, Box::new(graphic))
                     .expect("the graphic EQ is a built-in plugin");
+                if kind == PipelineKind::Output {
+                    enable_limiter(&mut profile, registry, name);
+                }
             }
             (*name, profile)
         })
         .collect()
+}
+
+/// Switches the limiter on; Game without lookahead, so with no latency.
+fn enable_limiter(profile: &mut Profile, registry: &Registry, name: &str) {
+    if name == "Game" {
+        let settings = LimiterSettings {
+            lookahead: Lookahead::Off,
+            ..LimiterSettings::default()
+        };
+        profile
+            .set_group_settings(registry, Limiter::INFO.id, ALL, Box::new(settings))
+            .expect("the limiter is a built-in plugin");
+    }
+    profile
+        .set_bypassed(registry, Limiter::INFO.id, false)
+        .expect("the limiter is a built-in plugin");
 }
 
 /// Level-matched settings of both EQs for one curve.
@@ -143,7 +165,7 @@ mod tests {
     #[test]
     fn builtins_are_listed_in_order() {
         let registry = Registry::builtin();
-        let profiles = builtin_profiles(&registry);
+        let profiles = builtin_profiles(&registry, PipelineKind::Output);
         assert_eq!(
             profiles.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
             builtin_names().collect::<Vec<_>>()
@@ -158,9 +180,25 @@ mod tests {
         let registry = Registry::builtin();
         let graphic = registry.get(GraphicEq::INFO.id).unwrap();
         let parametric = registry.get(ParametricEq::INFO.id).unwrap();
-        for (name, profile) in builtin_profiles(&registry) {
+        for (name, profile) in builtin_profiles(&registry, PipelineKind::Output) {
             assert!(!profile.is_bypassed(graphic), "{name}");
             assert!(profile.is_bypassed(parametric), "{name}");
+        }
+    }
+
+    #[test]
+    fn output_built_ins_run_the_limiter_and_game_without_latency() {
+        let registry = Registry::builtin();
+        let limiter = registry.get(Limiter::INFO.id).unwrap();
+        for (name, profile) in builtin_profiles(&registry, PipelineKind::Output) {
+            assert_eq!(profile.is_bypassed(limiter), name == "Flat", "{name}");
+            let lookahead = profile
+                .settings::<LimiterSettings>(Limiter::INFO.id, ALL)
+                .map(|s| s.lookahead);
+            assert_eq!(lookahead, (name == "Game").then_some(Lookahead::Off));
+        }
+        for (name, profile) in builtin_profiles(&registry, PipelineKind::Input) {
+            assert!(profile.is_bypassed(limiter), "{name}");
         }
     }
 
@@ -168,7 +206,10 @@ mod tests {
     fn both_eqs_have_the_same_curve_and_no_level_change() {
         let registry = Registry::builtin();
         let designer = GraphicDesigner::new(DESIGN_RATE);
-        for (name, profile) in builtin_profiles(&registry).into_iter().skip(1) {
+        for (name, profile) in builtin_profiles(&registry, PipelineKind::Output)
+            .into_iter()
+            .skip(1)
+        {
             let p = profile
                 .settings::<ParametricSettings>(ParametricEq::INFO.id, ALL)
                 .unwrap();

@@ -7,6 +7,7 @@ import { View as GraphicEq } from "graphic_eq.slint";
 import { View as ParametricEq } from "parametric_eq.slint";
 import { View as BassEnhancer } from "bass_enhancer.slint";
 import { View as NoiseGate } from "noise_gate.slint";
+import { View as Limiter } from "limiter.slint";
 import { View as LatencyProbe } from "latency_probe.slint";
 import { Palette } from "std-widgets.slint";
 
@@ -18,6 +19,7 @@ export component PluginView inherits Rectangle {
     if plugin-id == "parametric_eq": ParametricEq { }
     if plugin-id == "bass_enhancer": BassEnhancer { }
     if plugin-id == "noise_gate": NoiseGate { }
+    if plugin-id == "limiter": Limiter { }
     if plugin-id == "latency_probe": LatencyProbe { }
     if !has-view: Text {
         text: "This plugin has no settings to show.";

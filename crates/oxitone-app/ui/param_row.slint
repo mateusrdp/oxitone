@@ -1,0 +1,49 @@
+import { Slider, Palette } from "std-widgets.slint";
+
+// One labelled slider with its value written out.
+export component ParamRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> step: 1;
+    in property <length> label-width: 110px;
+    in property <length> value-width: 80px;
+    in property <bool> enabled: true;
+    in-out property <float> value;
+    callback changed(float);
+    // The slider was let go: its next drag is a new undo step.
+    callback released();
+
+    spacing: 8px;
+
+    Text {
+        width: root.label-width;
+        text: root.label;
+        vertical-alignment: center;
+        color: Palette.foreground;
+    }
+
+    Slider {
+        horizontal-stretch: 1;
+        enabled: root.enabled;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        step: root.step;
+        value <=> root.value;
+        changed(v) => {
+            root.changed(v);
+        }
+        released => {
+            root.released();
+        }
+    }
+
+    Text {
+        width: root.value-width;
+        text: root.value-text;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        color: Palette.foreground;
+    }
+}

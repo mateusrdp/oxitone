@@ -23,12 +23,7 @@
 
 use super::detector::{self, HighPass, HighPassState};
 use super::fastmath::{db_to_gain, power_to_db};
-use super::{AttackOn, BLOCK, Ballistics, multiply, to_linear};
-
-/// A gain closer than this to where it is going lands on it, so a settled
-/// gate runs at exactly unity or exactly its range, and the exponential
-/// tail never reaches the denormals.
-const SNAP_DB: f32 = 1e-4;
+use super::{AttackOn, BLOCK, Ballistics, Envelope, multiply, to_linear};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GateParams {
@@ -83,14 +78,8 @@ pub struct Gate {
     // State kept across parameter changes.
     open: bool,
     hold_left: u32,
-    /// Where the gain is going: 0 dB open, minus the range closed.
-    target_db: f32,
-    /// How far the gain is from `target_db`. The smoothing runs on this,
-    /// not on the gain itself: in `f32` a gain near −40 dB stops moving
-    /// about 0.005 dB short of it at a 50 ms release (and 0.2 dB at 2 s),
-    /// because each step is under half a unit of the last place. Measured
-    /// from the target the step shrinks with the distance and reaches it.
-    distance_db: f32,
+    /// The gain, on its way to 0 dB (open) or minus the range (closed).
+    envelope: Envelope,
     /// Nothing ran since the gate went idle, so the sidechain holds stale
     /// samples.
     idle: bool,
@@ -125,8 +114,7 @@ impl Gate {
             ballistics: Ballistics::new(0.0, 0.0, sample_rate, AttackOn::RisingGain),
             open: true,
             hold_left: 0,
-            target_db: 0.0,
-            distance_db: 0.0,
+            envelope: Envelope::default(),
             idle: true,
             peak: 0.0,
             magnitude: [0.0; BLOCK],
@@ -183,14 +171,13 @@ impl Gate {
             self.open = old.open;
             self.hold_left = old.hold_left.min(self.hold_frames);
             self.idle = old.idle;
-            self.target_db = self.target_for(self.open);
-            self.distance_db = old.gain_db() - self.target_db;
+            self.envelope = Envelope::new(self.target_for(self.open), old.gain_db());
         }
     }
 
     /// Gain applied at the end of the last call, in dB (zero or below).
     pub fn gain_db(&self) -> f32 {
-        self.target_db + self.distance_db
+        self.envelope.gain_db()
     }
 
     fn target_for(&self, open: bool) -> f32 {
@@ -256,7 +243,7 @@ impl Gate {
         }
         let closed_db = self.target_for(false);
         let mut unity = true;
-        let (mut target, mut distance) = (self.target_db, self.distance_db);
+        let mut envelope = self.envelope;
         for (i, out) in self.gain[..n].iter_mut().enumerate() {
             if enabled {
                 let level = self.magnitude[i];
@@ -276,22 +263,11 @@ impl Gate {
                 self.hold_left = self.hold_frames;
             }
             let goal = if self.open { 0.0 } else { closed_db };
-            // A new goal moves the distance by the same amount the goal
-            // moved, so the gain itself does not step.
-            distance += target - goal;
-            target = goal;
-            // The ballistics see the distance as a gain and 0 as the goal:
-            // the direction, and so attack or release, comes out the same.
-            distance = self.ballistics.step(distance, 0.0);
-            if distance.abs() < SNAP_DB {
-                distance = 0.0;
-            }
-            let gain_db = target + distance;
+            let gain_db = envelope.step(&self.ballistics, goal);
             unity &= gain_db == 0.0;
             *out = gain_db;
         }
-        self.target_db = target;
-        self.distance_db = distance;
+        self.envelope = envelope;
         if unity {
             return;
         }

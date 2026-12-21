@@ -1,5 +1,6 @@
-//! Sliding-window maximum with a monotonic deque in a fixed buffer: O(1)
-//! amortised per sample, no allocation after construction.
+//! Sliding windows over the last values pushed, in fixed buffers: the
+//! maximum (a monotonic deque) and the mean of a gain in dB. Both are O(1)
+//! amortised per sample and allocate nothing after construction.
 
 /// The largest of the last `window` values pushed.
 ///
@@ -88,6 +89,56 @@ impl SlidingMax {
     pub fn clear(&mut self) {
         self.head = 0;
         self.len = 0;
+    }
+}
+
+/// Fixed-point steps per dB of [`MovingAverage`].
+const STEPS_PER_DB: f32 = (1 << 20) as f32;
+
+/// The mean of the last `window` gains in dB (zero or below).
+///
+/// The running sum is kept in integers: a float sum that adds and subtracts
+/// for hours drifts, and would not return to exactly 0 dB. Values round
+/// towards more reduction.
+pub struct MovingAverage {
+    values: Box<[i32]>,
+    next: usize,
+    sum: i64,
+    scale: f32,
+}
+
+impl MovingAverage {
+    /// A window of `window` values, all starting at 0 dB.
+    ///
+    /// # Panics
+    /// If `window` is zero.
+    pub fn new(window: usize) -> Self {
+        assert!(window > 0, "a window holds at least one value");
+        MovingAverage {
+            values: vec![0; window].into_boxed_slice(),
+            next: 0,
+            sum: 0,
+            scale: 1.0 / (window as f32 * STEPS_PER_DB),
+        }
+    }
+
+    /// Whether every gain in the window is 0 dB.
+    pub fn is_zero(&self) -> bool {
+        // No value is positive, so a zero sum has only zeros.
+        self.sum == 0
+    }
+
+    /// Adds a gain and returns the mean of the window, this one included.
+    #[inline]
+    pub fn push(&mut self, gain_db: f32) -> f32 {
+        let value = (gain_db * STEPS_PER_DB).floor() as i32;
+        self.sum += i64::from(value) - i64::from(self.values[self.next]);
+        self.values[self.next] = value;
+        self.next += 1;
+        if self.next == self.values.len() {
+            self.next = 0;
+        }
+        self.sum as f32 * self.scale
     }
 }
 
@@ -184,5 +235,20 @@ mod tests {
         let max = SlidingMax::new(16);
         assert_eq!(max.values.len(), 16);
         assert_eq!(max.stamps.len(), 16);
+    }
+
+    #[test]
+    fn the_mean_follows_the_window_and_returns_to_exactly_zero() {
+        let mut mean = MovingAverage::new(4);
+        let out: Vec<f32> = [-4.0, -4.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            .into_iter()
+            .map(|v| mean.push(v))
+            .collect();
+        assert_eq!(out, [-1.0, -2.0, -2.0, -2.0, -1.0, 0.0, 0.0]);
+        for i in 0..1_000_000 {
+            mean.push(-((i % 97) as f32) * 0.123);
+        }
+        let last = (0..4).map(|_| mean.push(0.0)).last();
+        assert_eq!(last, Some(0.0));
     }
 }

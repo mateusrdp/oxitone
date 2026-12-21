@@ -1240,6 +1240,50 @@ impl App {
             }
         }
     }
+
+    /// Applies an edit to plugin `index` in every channel group of the shown
+    /// pipeline, as one undo step: for a setting the whole plugin shares.
+    fn edit_plugin_in_every_group(&self, index: usize, f: &mut dyn FnMut(&mut dyn PluginSettings)) {
+        let Some(plugin) = self.plugin(index) else {
+            return;
+        };
+        let (kind, settings) = {
+            let mut model = self.model.borrow_mut();
+            let kind = model.tab;
+            let pipeline = model.current_mut();
+            // All read before any is written: groups can fall back to one
+            // another.
+            let mut edits = Vec::new();
+            for (group, key) in pipeline.groups.keys.iter().enumerate() {
+                let mut settings = pipeline.effective(plugin, group);
+                let previous = settings.clone();
+                f(settings.as_mut());
+                if settings != previous {
+                    edits.push((key.clone(), settings));
+                }
+            }
+            if edits.is_empty() {
+                return;
+            }
+            pipeline.history.push(pipeline.profile.clone(), None);
+            for (key, settings) in edits {
+                let result = pipeline.profile.set_group_settings(
+                    &self.registry,
+                    plugin.info().id,
+                    &key,
+                    settings,
+                );
+                if let Err(e) = result {
+                    log::error!("cannot edit {}: {e}", plugin.info().id);
+                }
+            }
+            (kind, pipeline.shown(plugin))
+        };
+        self.commit_profile(kind);
+        if let Some(Some(view)) = self.views.get(index) {
+            self.with_window(|window| view.edited(window, settings.as_ref()));
+        }
+    }
 }
 
 /// Catalogue index of the first plugin of a pipeline's default order, which
