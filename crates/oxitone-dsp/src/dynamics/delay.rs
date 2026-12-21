@@ -61,27 +61,46 @@ impl LookaheadDelay {
         if self.delay == 0 || frames == 0 {
             return;
         }
+        for (c, buffer) in buffers.iter_mut().take(self.channels).enumerate() {
+            self.delay_channel(c, &mut buffer[start..start + frames]);
+        }
+        self.write = (self.write + frames) % self.capacity;
+    }
+
+    /// [`LookaheadDelay::process_range`] for the buffers at `members`, which
+    /// take the lines in that order.
+    pub fn process_channels(
+        &mut self,
+        buffers: &mut [&mut [f32]],
+        members: &[usize],
+        start: usize,
+        frames: usize,
+    ) {
+        if self.delay == 0 || frames == 0 {
+            return;
+        }
+        for (line, &c) in members.iter().take(self.channels).enumerate() {
+            self.delay_channel(line, &mut buffers[c][start..start + frames]);
+        }
+        self.write = (self.write + frames) % self.capacity;
+    }
+
+    /// Runs `samples` through line `line`, without moving the write position.
+    fn delay_channel(&mut self, line: usize, samples: &mut [f32]) {
         let cap = self.capacity;
-        let read = (self.write + cap - self.delay) % cap;
-        for (buffer, ring) in buffers
-            .iter_mut()
-            .zip(self.rings.chunks_exact_mut(cap))
-            .take(self.channels)
-        {
-            let (mut r, mut w) = (read, self.write);
-            for sample in buffer[start..start + frames].iter_mut() {
-                ring[w] = std::mem::replace(sample, ring[r]);
-                r += 1;
-                w += 1;
-                if r == cap {
-                    r = 0;
-                }
-                if w == cap {
-                    w = 0;
-                }
+        let ring = &mut self.rings[line * cap..(line + 1) * cap];
+        let (mut r, mut w) = ((self.write + cap - self.delay) % cap, self.write);
+        for sample in samples {
+            ring[w] = std::mem::replace(sample, ring[r]);
+            r += 1;
+            w += 1;
+            if r == cap {
+                r = 0;
+            }
+            if w == cap {
+                w = 0;
             }
         }
-        self.write = (self.write + frames) % cap;
     }
 
     /// Fills the lines with silence.

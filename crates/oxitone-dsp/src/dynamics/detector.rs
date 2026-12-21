@@ -55,6 +55,15 @@ pub struct HighPassState {
     z2: f32,
 }
 
+impl HighPassState {
+    /// Forgets the history if a non-finite sample has entered it.
+    pub fn reset_if_not_finite(&mut self) {
+        if !(self.z1.is_finite() && self.z2.is_finite()) {
+            *self = HighPassState::default();
+        }
+    }
+}
+
 /// `out[i]` = the largest `|x|` at frame `start + i` over `channels` of
 /// `buffers`, each first passed through `filter` if there is one (`state`
 /// has an entry per channel of `buffers`).
