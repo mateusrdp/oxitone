@@ -8,12 +8,12 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+ebur128 = "0.1.11"
 multiversion.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true
-ebur128 = "0.1.11"
 
 [features]
 serde = ["dep:serde"]
