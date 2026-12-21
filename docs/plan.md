@@ -18,7 +18,8 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M10 | done: bass enhancer (PR into develop) |
 | M11 | done: noise gate (PR into develop, stacked on PR #35) |
 | M12 | done: limiter (PR into develop, stacked on PR #36) |
-| M13–M16 | planned: auto gain, compressor, noise reduction, mic auto gain and compressor |
+| M13 | done: auto gain (PR into develop, stacked on PR #37) |
+| M14–M16 | planned: compressor, noise reduction, mic auto gain and compressor |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -274,3 +275,26 @@ Met by (M12; the test session of M11, with the profiles of a +12 dB bell at 1 kH
 - Changes: switching lookahead while streaming kept the largest sample step at the sine's slope; bypass stayed within the slope of the unlimited signal.
 - Render counter and costs: `docs/performance.md`.
 - Ballistics stall: `a_long_release_reaches_its_target`.
+
+## M13: auto gain (M), output pipeline
+Level normalisation: quiet and loud material end up at a similar loudness. It sits in front of the limiter, which catches the peaks its boost raises.
+
+- **Measurement:** BS.1770 loudness per channel group, short-term (3 s of 100 ms blocks) with front channels weighted 1, side channels 1.41 and the LFE left out. Blocks under the silence threshold (−60 LUFS) do not enter the window. The crate is chosen by a counting-allocator check and a benchmark of `ebur128-stream` against `ebur128` (D98).
+- **Control:** every 100 ms the gain that brings the window's loudness to the target is computed, held to *Max boost* and a fixed maximum cut of 30 dB. The gain moves towards it at most at the *Speed* rate (Slow 1, Normal 3, Fast 6 dB/s) and is frozen while the input is under the silence threshold.
+- **Groups:** one analyser and gain per channel group. A group with nothing to measure (an LFE on its own) takes the gain of the first group that has.
+- **Changes:** settings, groupings and bypass must not click and keep what was measured. A chain built anew (plugin order, sample rate) carries on from the gain in use.
+- **Meters:** input loudness (short-term) and applied gain.
+- **UI:** *Target* (Quiet −23, Normal −18, Loud −14 LUFS), *Max boost* (0–30 dB, default 12), *Speed*, and the two meters.
+- **Pipeline:** output only (input in M16), after the bass enhancer and before the limiter. Bypassed by default; the Movie built-in switches it on, for new installs only. No latency. Bypassed, it does no work and the output is bit-identical to the input.
+
+Acceptance criteria
+- Pink noise at −40, −23 and −10 LUFS comes out within ±0.5 LU of each target (boost limit permitting), no later than 3 s + |gain| / Speed + 0.5 s after it starts, measured by the `ebur128` crate's own short-term meter.
+- The gain never moves faster than the Speed rate and never exceeds Max boost or the maximum cut.
+- Silence and noise under the threshold leave the gain exactly where it was; speech-like pauses do not move a settled gain by more than 0.5 dB.
+- The LFE does not influence the measurement; side channels are weighted 1.41; separate groups are normalised separately.
+- Changing any control, regrouping and toggling bypass keeps the largest sample step within the sine's slope. A replaced chain's gain is carried over.
+- No allocation on the audio thread over a run that changes every setting, regroups and toggles bypass (counting allocator).
+- The plugin is in the output pipeline's set only, in front of the limiter; an input profile that carries its section keeps it. Latency stays 0 (`pw-dump`).
+- Live: the loudness of a `pw-record` capture of the output, measured offline with `ebur128`, matches the target within ±0.5 LU.
+- The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best of N, 2 and 8 channels) are recorded in `docs/performance.md`.
