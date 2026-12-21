@@ -14,7 +14,8 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M6 | done (verified under Xvfb with null sinks and remapped test sources; a real microphone is still to be tried) |
 | M7 | done (packages verified in containers and CI; the live audio and tray test ran on Debian sid only, because Fedora and AlmaLinux images could not be pulled into the session) |
 | M8 | done (verified with unit tests and under Xvfb with a null sink; checking the drag on a real desktop and with a touchpad still open) |
-| M9–M16 | planned: foundations for non-EQ plugins, bass enhancer, noise gate, limiter, auto gain, compressor, noise reduction, mic auto gain and compressor |
+| M9 | done: foundations for non-EQ plugins |
+| M10–M16 | planned: bass enhancer, noise gate, limiter, auto gain, compressor, noise reduction, mic auto gain and compressor |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -146,3 +147,28 @@ Met by:
 - `oxitone-core/tests/chain.rs::reordering_while_running_is_click_free`: switched at the output's peak on a +24 dB boost at 100 Hz, the largest step stayed within 1.05 × the sine's slope and the lowest 10 ms peak at 0.998 of steady state. A hard switch to a fresh chain exceeded the step bound; without the warm-up the level fell to 0.70.
 - `oxitone-core/tests/no_alloc.rs`: zero allocations over ten 1024-frame cycles of a 6-channel reorder, including retirement.
 - Under Xvfb (PipeWire 1.0.5, WirePlumber 0.4.17, null sink "Speakers"): dragging Parametric EQ above Graphic EQ wrote `"order": ["parametric_eq", "graphic_eq"]`, the order came back after a restart, Ctrl+Z restored the previous order and Ctrl+Shift+Z the new one. Three reorders during a 1 kHz tone at −23 dBFS through a +12 dB profile kept every 10 ms window at −11.00 dBFS, with the largest step (0.0368) within the sine's slope bound (0.0387). With "Hide disabled" on, a bypassed Parametric EQ left the list, a bypassed but selected Graphic EQ stayed, and the setting was saved.
+
+## M9: foundations for non-EQ plugins (M)
+What the dynamics, bass and noise plugins that follow need from the host, with no new audible plugin.
+
+- **Per-pipeline plugin sets.** Each pipeline has its own registry with its own plugins and default order (output and input may differ). Profiles keep sections and `order` entries for plugins their pipeline does not have.
+- **Latency.** `Processor::latency()` in frames. The chain sums it; the filter's ProcessLatency follows, updated with `pw_filter_update_params` on the PipeWire thread whenever the sum changes, never on the audio thread.
+- **Meters.** Processors publish a few `f32` values per quantum to atomics (one relaxed store each). The UI reads them in step with frames (`animation-tick()`) only while a page with a meter is visible, with no timer, and they rest when audio stops.
+- **Dynamics core** in `oxitone-dsp`, shared by the gate, limiter and compressor: peak/RMS detector with an optional sidechain high-pass, attack/release ballistics, soft-knee gain computer in dB, sliding-window maximum, lookahead delay line (preallocated for the largest setting at 192 kHz), linked detection over a channel group of any size with the LFE left out, SIMD gain across channels, fast log2/exp2 within 0.01 dB of `std`. Parameter changes keep the envelope state.
+- **UI host support** for plugins without a frequency response: a meter strip widget and a transfer-curve view (static curve with tiny-skia, redrawn only on edits, plus a live dot from a meter).
+
+Acceptance criteria
+- A test-only pass-through plugin with N frames of latency reports exactly N in `pw-dump`, and `jack_iodelay` shows the change. The sum covers several plugins, bypass, and a reorder crossfade (the new chain's value). The update never runs on the audio thread.
+- Each pipeline builds its chain from its own set in its own default order; a profile keeps sections and order entries for plugins the pipeline lacks, and writes them back unchanged.
+- Meters: the audio thread makes one relaxed store per value and no other call. The UI reads only while a meter is visible, on frame ticks with no timer. The render counter shows 0 frames while the window is hidden or another page is shown, and while audio is stopped.
+- Dynamics core unit tests cover the static curve (hard and soft knee), attack and release time constants, the sliding maximum, linking (group of any size, LFE left out), and no allocation (counting allocator). The fast log2/exp2 stay within 0.01 dB of `std`.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green.
+- Per-quantum costs (best-of-N) are recorded in `docs/performance.md`.
+
+Met by:
+- Per-pipeline sets (D79): `tests/profiles.rs::each_pipeline_orders_its_own_plugins_and_profiles_keep_the_rest`; each pipeline's chain and tab list use `Registry::default_order`.
+- Latency (D80): `tests/latency.rs` (sum over several plugins, bypass, reorder crossfade). Live, null sink: `pw-dump` ProcessLatency `rate` 0, 480, 1024 for the test probe at those frames, and 259 after editing 256 → 259 in the running UI; `jack_iodelay` 1024, 1504 and 2048 frames. The update runs in `Pipeline::sync_latency` on the PipeWire thread.
+- Meters (D81): one relaxed store per value. Render counter, release build, 5 s each: 310 frames visible and streaming, 0 with no audio, 0 on another page while streaming, 0 minimised, 0 after the audio stopped.
+- Dynamics core (D82): `tests/dynamics.rs` (11 tests), `tests/dynamics_no_alloc.rs`, `fastmath` unit tests (under 0.001 dB; the criterion asks for 0.01 dB).
+- Host UI: `MeterStrip`, `TransferView` and `src/ui/transfer.rs`, shown by the test-only probe view.
+- Costs in `docs/performance.md`.

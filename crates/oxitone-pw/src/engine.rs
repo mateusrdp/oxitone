@@ -19,7 +19,8 @@ use pipewire::types::ObjectType;
 use pipewire::{channel, context::ContextRc, main_loop::MainLoopRc};
 
 use oxitone_core::{
-    ChainController, ChannelLayout, ChosenDevice, DeviceSelection, PipelineKind, Profile, Registry,
+    ChainController, ChannelLayout, ChosenDevice, DeviceSelection, Meters, PipelineKind, Profile,
+    Registry,
 };
 
 use crate::Error;
@@ -71,6 +72,9 @@ pub enum Event {
     /// A pipeline's sample rate, once known and whenever it changes. The
     /// two pipelines can run in different driver groups at different rates.
     SampleRate { kind: PipelineKind, rate: u32 },
+    /// Whether a pipeline's filter is running: audio flows through it.
+    /// While it does not, its meters rest.
+    Streaming { kind: PipelineKind, streaming: bool },
     /// The PipeWire thread ended, or could not connect at all.
     Stopped,
 }
@@ -89,6 +93,9 @@ pub struct Device {
 #[derive(Debug, Clone)]
 pub struct PipelineConfig {
     pub profile: Profile,
+    /// Where the pipeline's processors publish their meters; the UI holds
+    /// the same one.
+    pub meters: Arc<Meters>,
     pub device: DeviceSelection,
     pub enabled: bool,
 }
@@ -292,7 +299,7 @@ fn run(
             core.clone(),
             scheduler.clone(),
             events.clone(),
-            ChainController::new(plugins.clone(), config.profile),
+            ChainController::new(plugins.clone(), kind, config.meters, config.profile),
             config.device,
             config.enabled,
         )

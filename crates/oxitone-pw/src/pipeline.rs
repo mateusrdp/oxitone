@@ -30,7 +30,7 @@ use pipewire::spa::param::ParamType;
 use pipewire::spa::pod::Pod;
 
 use crate::engine::{Device, Event, Scheduler};
-use crate::filter::{DspFilter, FilterConfig};
+use crate::filter::{DspFilter, FilterConfig, FilterState};
 use crate::graph::{CardDevice, Graph, NodeInfo, OWN_NODE_PREFIX, PortDirection, match_ports};
 use crate::volume::{MIN_GAIN, props_pod};
 
@@ -395,6 +395,8 @@ struct ChainSlot {
     filter: DspFilter,
     chain_sender: StateSender<Chain>,
     chain_rate: u32,
+    /// Latency in frames the filter announces; a new filter starts at 0.
+    latency: u32,
 }
 
 pub struct Pipeline {
@@ -473,6 +475,27 @@ impl Pipeline {
         let reordered = self.controller.set_profile(profile);
         if let (Some(chain), Some(slot)) = (reordered, self.chain.as_mut()) {
             slot.chain_sender.send(chain);
+        }
+        self.sync_latency();
+    }
+
+    /// Tells the graph the chain's latency if it differs from what the
+    /// filter announces. Called wherever the chain or its settings change,
+    /// on this thread, so nothing watches the audio thread for it.
+    fn sync_latency(&mut self) {
+        let frames = u32::try_from(self.controller.latency()).unwrap_or(u32::MAX);
+        let Some(slot) = self.chain.as_mut() else {
+            return;
+        };
+        if slot.latency == frames {
+            return;
+        }
+        match slot.filter.set_latency(frames) {
+            Ok(()) => {
+                log::info!("{:?} latency {frames} frames", self.spec.kind);
+                slot.latency = frames;
+            }
+            Err(e) => log::error!("cannot update the latency: {e}"),
         }
     }
 
@@ -846,12 +869,17 @@ impl Pipeline {
             .controller
             .build(f64::from(INITIAL_RATE), MAX_FRAMES, layout);
         let scheduler = self.scheduler.clone();
+        let (events, kind) = (self.events.clone(), self.spec.kind);
         let config = FilterConfig {
             node_name: self.spec.filter_name,
             description: self.spec.filter_description,
         };
         match DspFilter::new(&self.core, &config, layout.clone(), chain, move |state| {
             log::debug!("filter state: {state:?}");
+            events(Event::Streaming {
+                kind,
+                streaming: state == FilterState::Streaming,
+            });
             scheduler.request();
         }) {
             Ok((filter, chain_sender)) => {
@@ -859,7 +887,9 @@ impl Pipeline {
                     filter,
                     chain_sender,
                     chain_rate: INITIAL_RATE,
+                    latency: 0,
                 });
+                self.sync_latency();
             }
             Err(e) => log::error!("cannot create filter: {e}"),
         }
@@ -884,6 +914,8 @@ impl Pipeline {
         slot.chain_sender.send(chain);
         log::info!("{:?} chain prepared for {rate} Hz", self.spec.kind);
         slot.chain_rate = rate;
+        // Latencies given in time (a lookahead) change in frames with the rate.
+        self.sync_latency();
         (self.events)(Event::SampleRate {
             kind: self.spec.kind,
             rate,

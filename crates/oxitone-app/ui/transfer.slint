@@ -1,0 +1,50 @@
+import { Live } from "live.slint";
+
+export global TransferUi {
+    // Static curve, rendered in Rust when the plugin's curve is edited.
+    in property <image> image;
+    // Axis span in dB, the same as the renderer's.
+    in property <float> span: 60;
+}
+
+// Transfer curve with the live operating point: `level-slot` carries the
+// input level and `reduction-slot` the gain reduction at it, in dB.
+export component TransferView inherits Rectangle {
+    in property <int> level-slot;
+    in property <int> reduction-slot;
+    property <float> level: Live.streaming ? Live.read(level-slot, animation-tick()) : -TransferUi.span;
+    property <float> reduction: Live.streaming ? Live.read(reduction-slot, animation-tick()) : 0;
+    property <float> in-x: Math.clamp((level + TransferUi.span) / TransferUi.span, 0, 1);
+    property <float> out-y: Math.clamp(-(level + reduction) / TransferUi.span, 0, 1);
+
+    width: 240px;
+    height: 240px;
+    background: #16181d;
+    border-radius: 6px;
+    clip: true;
+
+    // Unity gain, for reference.
+    Path {
+        stroke: #ffffff30;
+        stroke-width: 1px;
+        MoveTo { x: 0; y: root.height / 1px; }
+        LineTo { x: root.width / 1px; y: 0; }
+        width: root.width;
+        height: root.height;
+    }
+
+    Image {
+        source: TransferUi.image;
+        width: root.width;
+        height: root.height;
+    }
+
+    if Live.streaming: Rectangle {
+        x: root.width * root.in-x - self.width / 2;
+        y: root.height * root.out-y - self.height / 2;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: #e0a030;
+    }
+}

@@ -1,0 +1,12 @@
+// Live meter values. A meter reads them in a binding that depends on
+// `animation-tick()`, so it updates once per rendered frame and only while
+// it is on screen. While nothing streams the binding does not call
+// `animation-tick()`, so nothing asks for frames and the window rests.
+
+export global Live {
+    // Audio is flowing through the shown pipeline.
+    in property <bool> streaming;
+    // Value `slot` of the selected plugin in the shown pipeline; the tick
+    // is only a dependency that makes the binding re-evaluate each frame.
+    pure callback read(int /* slot */, duration /* tick */) -> float;
+}

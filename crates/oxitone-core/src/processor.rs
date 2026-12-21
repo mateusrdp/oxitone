@@ -22,6 +22,13 @@ pub trait Processor: Send {
     /// Processes planar buffers in place: one slice per channel, all of the
     /// same length.
     fn process(&mut self, buffers: &mut [&mut [f32]]);
+
+    /// Delay the processor adds to the signal, in frames at its sample
+    /// rate, with the state it has now. Zero (the default) for processors
+    /// that add none, and for a plugin while it is bypassed.
+    fn latency(&self) -> usize {
+        0
+    }
 }
 
 /// How long a chain in a new plugin order runs on the live input, unheard,
@@ -98,6 +105,13 @@ impl Chain {
 
     pub fn sample_rate(&self) -> f64 {
         self.sample_rate
+    }
+
+    /// Frames of delay this chain adds: the sum over its processors. While
+    /// it fades in from the chain it replaces, this is its own value, the
+    /// one that holds once the fade is over.
+    pub fn latency(&self) -> usize {
+        self.processors.iter().map(|p| p.latency()).sum()
     }
 
     pub fn layout(&self) -> &ChannelLayout {
@@ -288,6 +302,39 @@ mod tests {
         data.iter_mut().for_each(|d| d.fill(1.0));
         run(&mut data);
         assert!(data.iter().flatten().all(|&s| s == 2.0));
+    }
+
+    /// Delays by a fixed number of frames, reporting it.
+    struct Delayed(usize);
+
+    impl Processor for Delayed {
+        fn prepare(&mut self, _: f64, _: usize, _: &ChannelLayout) {}
+        fn process(&mut self, _: &mut [&mut [f32]]) {}
+        fn latency(&self) -> usize {
+            self.0
+        }
+    }
+
+    #[test]
+    fn chain_latency_is_the_sum_and_the_new_chains_while_fading() {
+        let layout = ChannelLayout::parse("FL,FR");
+        let chain = |frames: &[usize]| {
+            let processors = frames
+                .iter()
+                .map(|&n| Box::new(Delayed(n)) as Box<dyn Processor>)
+                .collect();
+            Chain::new(48_000.0, 1024, layout.clone(), processors)
+        };
+        assert_eq!(chain(&[]).latency(), 0);
+        assert_eq!(chain(&[64, 0, 32]).latency(), 96);
+
+        let mut next = chain(&[10]).with_fade_in(1024);
+        assert!(next.adopt(Box::new(chain(&[500]))).is_none());
+        assert_eq!(
+            next.latency(),
+            10,
+            "the new chain's value, not the old one's"
+        );
     }
 
     #[test]

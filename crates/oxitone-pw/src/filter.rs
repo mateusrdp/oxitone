@@ -168,7 +168,7 @@ impl DspFilter {
             }
         }
 
-        let latency = process_latency_pod()?;
+        let latency = process_latency_pod(0)?;
         let mut params = [Pod::from_bytes(&latency)
             .ok_or(Error::Create("latency param"))?
             .as_raw_ptr()
@@ -200,6 +200,31 @@ impl DspFilter {
         (id != pw_sys::PW_ID_ANY).then_some(id)
     }
 
+    /// Announces a new processing latency of `frames` samples. Runs on the
+    /// PipeWire main loop, where the filter lives, and never on the audio
+    /// thread: the update goes through the server.
+    pub fn set_latency(&self, frames: u32) -> Result<(), Error> {
+        let latency = process_latency_pod(frames)?;
+        let mut params = [Pod::from_bytes(&latency)
+            .ok_or(Error::Create("latency param"))?
+            .as_raw_ptr()
+            .cast_const()];
+        // SAFETY: `raw` is live and `params` points to one valid POD for the
+        // duration of the call; a null port data means a filter param.
+        let res = unsafe {
+            pw_sys::pw_filter_update_params(
+                self.raw.as_ptr(),
+                ptr::null_mut(),
+                params.as_mut_ptr(),
+                params.len() as u32,
+            )
+        };
+        if res < 0 {
+            return Err(Error::Connect(res));
+        }
+        Ok(())
+    }
+
     /// Sample rate of the graph as last seen by the process callback, or
     /// `None` if it has not run yet.
     pub fn observed_rate(&self) -> Option<u32> {
@@ -224,8 +249,9 @@ fn zeroed_hook() -> Box<spa_sys::spa_hook> {
     Box::new(unsafe { std::mem::zeroed() })
 }
 
-/// Zero processing latency: the chain consists of IIR filters only.
-fn process_latency_pod() -> Result<Vec<u8>, Error> {
+/// The node's ProcessLatency param: `frames` samples of delay, which the
+/// graph adds up along the path (`jack_iodelay` and `pw-dump` show it).
+fn process_latency_pod(frames: u32) -> Result<Vec<u8>, Error> {
     let object = Value::Object(Object {
         type_: spa_sys::SPA_TYPE_OBJECT_ParamProcessLatency,
         id: spa_sys::SPA_PARAM_ProcessLatency,
@@ -234,7 +260,10 @@ fn process_latency_pod() -> Result<Vec<u8>, Error> {
                 spa_sys::SPA_PARAM_PROCESS_LATENCY_quantum,
                 Value::Float(0.0),
             ),
-            Property::new(spa_sys::SPA_PARAM_PROCESS_LATENCY_rate, Value::Int(0)),
+            Property::new(
+                spa_sys::SPA_PARAM_PROCESS_LATENCY_rate,
+                Value::Int(i32::try_from(frames).unwrap_or(i32::MAX)),
+            ),
             Property::new(spa_sys::SPA_PARAM_PROCESS_LATENCY_ns, Value::Long(0)),
         ],
     });

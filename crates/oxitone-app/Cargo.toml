@@ -27,6 +27,10 @@ libc = "0.2"
 # The version Slint's tray already uses, so it is built once.
 zbus = "5"
 
+[features]
+# Registers the latency probe plugin, for checking latency reporting live.
+test-plugins = ["oxitone-core/test-plugins"]
+
 [build-dependencies]
 slint-build = "1.19"
 

@@ -1,0 +1,33 @@
+import { Live } from "live.slint";
+
+// Horizontal bar for one meter slot, in dB. A level fills from the left
+// over `span` dB below zero; a gain reduction (at or below zero) fills from
+// the right edge, so it grows towards the left.
+export component MeterStrip inherits Rectangle {
+    in property <int> slot;
+    in property <string> label;
+    in property <float> span: 60;
+    in property <bool> reduction;
+    property <float> value: Live.streaming ? Live.read(slot, animation-tick()) : (reduction ? 0 : -span);
+    property <float> fraction: Math.clamp(reduction ? -value / span : (value + span) / span, 0, 1);
+
+    min-height: 18px;
+    background: #16181d;
+    border-radius: 3px;
+    clip: true;
+
+    Rectangle {
+        x: root.reduction ? root.width * (1 - root.fraction) : 0px;
+        width: root.width * root.fraction;
+        background: root.reduction ? #e0a030 : #4f9dff;
+    }
+
+    Text {
+        x: 6px;
+        text: root.label + "  " + Math.round(root.value * 10) / 10 + " dB";
+        font-size: 10px;
+        vertical-alignment: center;
+        // Fixed: the bar is dark in both themes.
+        color: #e6e8ec;
+    }
+}

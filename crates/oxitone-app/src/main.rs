@@ -15,7 +15,9 @@ use std::sync::Arc;
 
 use autostart::Autostart;
 use bus::Instance;
-use oxitone_core::{AppState, Debounce, PipelineKind, Profile, ProfileStore, Registry, Saver};
+use oxitone_core::{
+    AppState, Debounce, Meters, PipelineKind, Profile, ProfileStore, Registry, Saver,
+};
 use oxitone_pw::{EngineConfig, PipelineConfig};
 use signals::Signals;
 
@@ -99,7 +101,11 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let root = config_dir.join("oxitone");
-    let registry = Arc::new(Registry::builtin());
+    #[cfg_attr(not(feature = "test-plugins"), allow(unused_mut))]
+    let mut registry = Registry::builtin();
+    #[cfg(feature = "test-plugins")]
+    oxitone_core::plugins::register_test_plugins(&mut registry);
+    let registry = Arc::new(registry);
     let store = ProfileStore::new(root);
     for kind in PipelineKind::ALL {
         match store.seed_builtin(kind, &registry) {
@@ -143,10 +149,14 @@ fn main() -> ExitCode {
         log::error!("{e}");
         ui::post_error(format!("Saving failed: {e}"));
     });
-    let pipeline_config = |kind, start: &ui::PipelineStart| {
+    // One per pipeline, shared by the audio side that writes and the UI that
+    // reads.
+    let meters = PipelineKind::ALL.map(|_| Meters::new(registry.len()));
+    let pipeline_config = |kind: PipelineKind, start: &ui::PipelineStart| {
         let state = state.pipeline(kind);
         PipelineConfig {
             profile: start.profile.clone(),
+            meters: meters[kind.index()].clone(),
             device: state.selection(),
             enabled: state.enabled,
         }
@@ -185,6 +195,7 @@ fn main() -> ExitCode {
         output,
         input,
         engine,
+        meters,
         start_hidden,
         tray_host,
         autostart: Autostart::new(&config_dir, launcher.as_deref()),

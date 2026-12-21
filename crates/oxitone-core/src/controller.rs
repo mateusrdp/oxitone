@@ -7,12 +7,18 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::groups::ChannelGroups;
 use crate::layout::ChannelLayout;
+use crate::meters::Meters;
 use crate::plugin::{ChannelSettings, Plugin, PluginControl, PluginSettings, Registry};
 use crate::processor::{Chain, GainProcessor, Processor};
 use crate::profile::Profile;
+use crate::store::PipelineKind;
 
 pub struct ChainController {
     registry: Arc<Registry>,
+    /// The pipeline whose plugin set and default order the chain follows.
+    kind: PipelineKind,
+    /// Where the chain's processors publish what the UI shows.
+    meters: Arc<Meters>,
     /// Each registered plugin's defaults, used by groups without settings.
     defaults: Vec<Box<dyn PluginSettings>>,
     profile: Profile,
@@ -41,10 +47,17 @@ struct ActivePlugin {
 }
 
 impl ChainController {
-    pub fn new(registry: Arc<Registry>, profile: Profile) -> Self {
+    pub fn new(
+        registry: Arc<Registry>,
+        kind: PipelineKind,
+        meters: Arc<Meters>,
+        profile: Profile,
+    ) -> Self {
         let defaults = registry.iter().map(|p| p.default_settings()).collect();
         ChainController {
             registry,
+            kind,
+            meters,
             defaults,
             profile,
             active: None,
@@ -56,6 +69,16 @@ impl ChainController {
     /// over one block. Unlike a profile change it needs no rebuild.
     pub fn set_output_gain(&self, linear: f32) {
         self.output_gain.store(linear.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Frames of delay the chain adds once the audio thread has taken
+    /// everything handed over so far; zero before a chain is built. The
+    /// pipeline compares it with what the filter announces after each
+    /// build and profile change, so it is read only on events.
+    pub fn latency(&self) -> usize {
+        self.active
+            .as_ref()
+            .map_or(0, |a| a.plugins.iter().map(|p| p.control.latency()).sum())
     }
 
     pub fn profile(&self) -> &Profile {
@@ -71,7 +94,7 @@ impl ChainController {
         layout: &ChannelLayout,
     ) -> Box<Chain> {
         let groups = ChannelGroups::new(self.profile.grouping(), layout);
-        let order = self.profile.chain_order(&self.registry);
+        let order = self.profile.chain_order(&self.registry, self.kind);
         let mut processors: Vec<Box<dyn Processor>> = Vec::with_capacity(order.len() + 1);
         let mut plugins = Vec::with_capacity(order.len());
         for &index in &order {
@@ -82,6 +105,7 @@ impl ChainController {
                 sample_rate,
                 layout,
                 channel_settings(settings.as_deref(), &groups),
+                self.meters.writer(index),
             );
             processors.push(processor);
             plugins.push(ActivePlugin {
@@ -115,7 +139,7 @@ impl ChainController {
     pub fn set_profile(&mut self, profile: Profile) -> Option<Box<Chain>> {
         self.profile = profile;
         let active = self.active.as_ref()?;
-        if self.profile.chain_order(&self.registry) != active.order {
+        if self.profile.chain_order(&self.registry, self.kind) != active.order {
             let (sample_rate, max_frames, layout) =
                 (active.sample_rate, active.max_frames, active.layout.clone());
             let chain = self.build(sample_rate, max_frames, &layout);

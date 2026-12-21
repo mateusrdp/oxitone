@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 use crate::groups::{ChannelGroups, Grouping};
 use crate::layout::ChannelLayout;
 use crate::plugin::{Plugin, PluginSettings, Registry, SettingsError};
+use crate::store::PipelineKind;
 
 /// Schema version written by this build.
 pub const PROFILE_VERSION: u32 = 1;
@@ -156,64 +157,72 @@ impl Profile {
         self.grouping = grouping;
     }
 
-    /// Registry indices of every registered plugin, in chain order.
+    /// Catalogue indices of the plugins pipeline `kind` runs, in chain
+    /// order.
     ///
     /// Listed plugins come in the listed order. A plugin the list does not
     /// name (one added after the profile was arranged) goes right after the
-    /// nearest plugin that precedes it in the registry, or first, so new
-    /// plugins land where the registry places them.
-    pub fn chain_order(&self, registry: &Registry) -> Vec<usize> {
-        let mut order: Vec<usize> = Vec::with_capacity(registry.len());
+    /// nearest plugin that precedes it in the pipeline's default order, or
+    /// first, so new plugins land where the registry places them. Listed ids
+    /// the pipeline does not run are ignored here and kept in the profile.
+    pub fn chain_order(&self, registry: &Registry, kind: PipelineKind) -> Vec<usize> {
+        let defaults = registry.default_order(kind);
+        let mut order: Vec<usize> = Vec::with_capacity(defaults.len());
         for index in self
             .order
             .iter()
             .flatten()
             .filter_map(|id| registry.index_of(id))
+            .filter(|&index| defaults.contains(&index))
         {
             if !order.contains(&index) {
                 order.push(index);
             }
         }
-        for index in 0..registry.len() {
+        for (rank, &index) in defaults.iter().enumerate() {
             if order.contains(&index) {
                 continue;
             }
-            let at = (0..index)
+            let at = defaults[..rank]
+                .iter()
                 .rev()
-                .find_map(|earlier| order.iter().position(|&o| o == earlier))
+                .find_map(|earlier| order.iter().position(|o| o == earlier))
                 .map_or(0, |p| p + 1);
             order.insert(at, index);
         }
         order
     }
 
-    /// Moves the plugin at position `from` of the chain order to position
-    /// `to`, shifting the plugins in between.
-    pub fn move_plugin(&mut self, registry: &Registry, from: usize, to: usize) {
-        let mut order = self.chain_order(registry);
+    /// Moves the plugin at position `from` of pipeline `kind`'s chain order
+    /// to position `to`, shifting the plugins in between.
+    pub fn move_plugin(&mut self, registry: &Registry, kind: PipelineKind, from: usize, to: usize) {
+        let mut order = self.chain_order(registry, kind);
         if from >= order.len() || to >= order.len() || from == to {
             return;
         }
         let index = order.remove(from);
         order.insert(to, index);
-        let unknown: Vec<String> = self
+        let defaults = registry.default_order(kind);
+        // Ids this pipeline does not run (unknown, or another pipeline's)
+        // stay in the list, after the ones it does.
+        let others: Vec<String> = self
             .order
             .iter()
             .flatten()
-            .filter(|id| registry.index_of(id).is_none())
+            .filter(|id| registry.index_of(id).is_none_or(|i| !defaults.contains(&i)))
             .cloned()
             .collect();
-        // The registry's own order is stored as no order, so a profile moved
-        // back compares equal to one never rearranged and keeps following
-        // the registry.
-        self.order = if unknown.is_empty() && order.iter().copied().eq(0..registry.len()) {
+        // The default order is stored as no order, so a profile moved back
+        // compares equal to one never rearranged and keeps following the
+        // registry.
+        self.order = if others.is_empty() && order == defaults {
             None
         } else {
             let known = order
                 .iter()
                 .filter_map(|&i| registry.iter().nth(i))
                 .map(|p| p.info().id.to_owned());
-            Some(known.chain(unknown).collect())
+            Some(known.chain(others).collect())
         };
     }
 

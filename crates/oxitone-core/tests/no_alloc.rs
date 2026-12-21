@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use oxitone_core::controller::ChainController;
-use oxitone_core::{ChannelLayout, Profile, Registry, handover};
+use oxitone_core::{ChannelLayout, Meters, PipelineKind, Profile, Registry, handover};
 
 struct CountingAllocator;
 
@@ -50,12 +50,17 @@ fn count<R>(f: impl FnOnce() -> R) -> (R, usize) {
 fn reordering_does_not_allocate_on_the_audio_thread() {
     let registry = Arc::new(Registry::builtin());
     let layout = ChannelLayout::parse("FL,FR,FC,LFE,RL,RR");
-    let mut controller = ChainController::new(registry.clone(), Profile::flat());
+    let mut controller = ChainController::new(
+        registry.clone(),
+        PipelineKind::Output,
+        Meters::new(8),
+        Profile::flat(),
+    );
     let (mut sender, mut receiver) = handover();
     let mut chain = controller.build(48_000.0, 1024, &layout);
 
     let mut reordered = Profile::flat();
-    reordered.move_plugin(&registry, 1, 0);
+    reordered.move_plugin(&registry, PipelineKind::Output, 1, 0);
     sender.send(controller.set_profile(reordered).expect("new order"));
 
     let mut data = vec![vec![0.25f32; 1024]; layout.channels()];

@@ -1,5 +1,6 @@
 //! Pure DSP for OxiTone: biquad design, a SIMD multichannel cascade, the
-//! graphic and parametric equalizers, and analytic response and loudness
+//! graphic and parametric equalizers, the dynamics core (detection, gain
+//! computer, ballistics, lookahead) and analytic response and loudness
 //! evaluation.
 //!
 //! Nothing here performs I/O. Only [`bank::BiquadBank::process`] runs on the
@@ -8,6 +9,7 @@
 pub mod bank;
 pub mod biquad;
 pub mod denormals;
+pub mod dynamics;
 pub mod graphic;
 mod linalg;
 pub mod loudness;

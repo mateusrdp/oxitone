@@ -41,6 +41,14 @@ pub enum PipelineKind {
 impl PipelineKind {
     pub const ALL: [PipelineKind; 2] = [PipelineKind::Output, PipelineKind::Input];
 
+    /// Position in [`PipelineKind::ALL`], to index per-pipeline tables.
+    pub fn index(self) -> usize {
+        match self {
+            PipelineKind::Output => 0,
+            PipelineKind::Input => 1,
+        }
+    }
+
     fn dir_name(self) -> &'static str {
         match self {
             PipelineKind::Output => "output",
