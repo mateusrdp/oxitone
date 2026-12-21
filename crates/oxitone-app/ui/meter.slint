@@ -1,20 +1,21 @@
 import { Live } from "live.slint";
 
-// Horizontal bar for one meter slot, in dB. A level fills from the left
-// over `span` dB below zero; a gain reduction (at or below zero) fills from
+// Horizontal bar for one meter slot, in dB unless `unit` says otherwise. A
+// level fills from the left over `span` below `top`; a gain reduction (at or below zero) fills from
 // the right edge, so it grows towards the left; a gain of either sign fills
 // from the centre, over `span` dB each way.
 export component MeterStrip inherits Rectangle {
     in property <int> slot;
     in property <string> label;
     in property <float> span: 60;
+    in property <float> top: 0;
     in property <bool> reduction;
     in property <bool> bipolar;
     in property <string> unit: "dB";
-    property <float> value: Live.streaming ? Live.read(slot, animation-tick()) : (reduction || bipolar ? 0 : -span);
+    property <float> value: Live.streaming ? Live.read(slot, animation-tick()) : (reduction || bipolar ? 0 : top - span);
     // Signed for a bipolar strip.
     property <float> fraction: bipolar ? Math.clamp(value / span, -1, 1)
-        : Math.clamp(reduction ? -value / span : (value + span) / span, 0, 1);
+        : Math.clamp(reduction ? -value / span : (value - top + span) / span, 0, 1);
 
     min-height: 18px;
     background: #16181d;
