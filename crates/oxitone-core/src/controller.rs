@@ -26,6 +26,7 @@ pub struct ChainController {
     /// Linear gain applied after the plugins, as `f32` bits. Shared with
     /// every chain built, so it also reaches chains built later.
     output_gain: Arc<AtomicU32>,
+    source_volume: f32,
 }
 
 /// The chain most recently built.
@@ -62,6 +63,7 @@ impl ChainController {
             profile,
             active: None,
             output_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            source_volume: 1.0,
         }
     }
 
@@ -69,6 +71,15 @@ impl ChainController {
     /// over one block. Unlike a profile change it needs no rebuild.
     pub fn set_output_gain(&self, linear: f32) {
         self.output_gain.store(linear.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Sets the volume applied ahead of the chain, which plugins that judge
+    /// the level take back out. It reaches the running chain and later ones.
+    pub fn set_source_volume(&mut self, linear: f32) {
+        self.source_volume = linear;
+        for slot in self.active.iter_mut().flat_map(|a| &mut a.plugins) {
+            slot.control.set_source_volume(linear);
+        }
     }
 
     /// Frames of delay the chain adds once the audio thread has taken
@@ -101,12 +112,13 @@ impl ChainController {
             let plugin = self.plugin(index);
             let default = self.defaults[index].as_ref();
             let settings = effective(&self.profile, plugin, default, &groups, layout);
-            let (processor, control) = plugin.instantiate(
+            let (processor, mut control) = plugin.instantiate(
                 sample_rate,
                 layout,
                 channel_settings(settings.as_deref(), &groups),
                 self.meters.writer(index),
             );
+            control.set_source_volume(self.source_volume);
             processors.push(processor);
             plugins.push(ActivePlugin {
                 control,

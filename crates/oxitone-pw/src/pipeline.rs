@@ -578,6 +578,13 @@ impl Pipeline {
         self.apply_links(desired);
 
         let device_gain = graph.volume(target.id);
+        // A sink's volume scales its monitor ports, which feed the chain. A
+        // source's volume is applied after it.
+        if self.spec.cancels_device_volume
+            && let Some(volume) = graph.volume(node_id)
+        {
+            self.controller.set_source_volume(volume);
+        }
         if self.spec.cancels_device_volume {
             let gain = device_gain.unwrap_or(1.0).max(MIN_GAIN);
             self.controller.set_output_gain(gain.recip());

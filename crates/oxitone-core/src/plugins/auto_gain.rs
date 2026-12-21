@@ -4,6 +4,9 @@
 //! into its parameters, weighs the layout's channels and moves the audio
 //! thread from one instance to the next, keeping what was measured (D101).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use oxitone_dsp::auto_gain::{
     AutoGain as Engine, AutoGainLevels, AutoGainParams, SILENCE_LUFS, Weight,
 };
@@ -163,12 +166,14 @@ impl Plugin for AutoGain {
         meters: MeterWriter,
     ) -> (Box<dyn Processor>, Box<dyn PluginControl>) {
         let (sender, updates) = handover();
+        let volume = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let mut control = Control {
             sample_rate,
             weights: weights(layout),
             // Until a grouping is known, one group of every channel.
             partition: vec![(0..layout.channels()).collect()],
             sender,
+            volume: volume.clone(),
         };
         let mut engine = Box::new(control.build(initial));
         // A rebuilt chain would otherwise jump back to 0 dB.
@@ -181,6 +186,7 @@ impl Plugin for AutoGain {
         let processor = AutoGainProcessor {
             engine,
             updates,
+            volume,
             meters,
         };
         (Box::new(processor), Box::new(control))
@@ -211,6 +217,7 @@ struct Control {
     /// The grouping last seen, kept for a bypass, which carries none.
     partition: Vec<Vec<usize>>,
     sender: StateSender<Engine>,
+    volume: Arc<AtomicU32>,
 }
 
 impl Control {
@@ -249,12 +256,17 @@ impl PluginControl for Control {
         let engine = self.build(settings);
         self.sender.send(Box::new(engine));
     }
+
+    fn set_source_volume(&mut self, linear: f32) {
+        self.volume.store(linear.to_bits(), Ordering::Relaxed);
+    }
 }
 
 /// The real-time side.
 pub struct AutoGainProcessor {
     engine: Box<Engine>,
     updates: StateReceiver<Engine>,
+    volume: Arc<AtomicU32>,
     meters: MeterWriter,
 }
 
@@ -294,6 +306,8 @@ impl Processor for AutoGainProcessor {
             self.publish(off, false);
             return;
         }
+        self.engine
+            .set_volume(f32::from_bits(self.volume.load(Ordering::Relaxed)));
         self.engine.process(buffers);
         if self.engine.is_enabled() {
             self.publish(self.engine.levels(), true);

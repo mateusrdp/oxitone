@@ -170,6 +170,10 @@ pub trait PluginControl: Send {
     fn latency(&self) -> usize {
         0
     }
+
+    /// The linear gain a volume control applies ahead of the chain, for
+    /// processors that judge the level of the material.
+    fn set_source_volume(&mut self, _linear: f32) {}
 }
 
 /// A plugin implemented as a biquad cascade per channel.

@@ -4,11 +4,13 @@
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
+use oxitone_core::groups::ALL;
 use oxitone_core::plugins::{
     AutoGain, AutoGainSettings, METER_APPLIED, METER_LOUDNESS, Speed, Target,
 };
 use oxitone_core::{
-    Chain, ChannelLayout, ChannelSettings, Meters, Plugin, PluginControl, PluginSettings,
+    Chain, ChainController, ChannelLayout, ChannelSettings, Meters, PipelineKind, Plugin,
+    PluginControl, PluginSettings, Profile, Registry,
 };
 
 const FS: f64 = 48_000.0;
@@ -228,4 +230,43 @@ fn a_rebuilt_chain_carries_on_from_the_gain_in_use() {
     let mut fresh = Rig::with_meters("FL,FR", groups, meters);
     fresh.tone(&[AMPLITUDE; 2], 0.1);
     assert_eq!(fresh.gain(), 0.0);
+}
+
+#[test]
+fn the_volume_ahead_of_the_chain_reaches_running_and_later_chains() {
+    let registry = Arc::new(Registry::builtin());
+    let id = AutoGain::INFO.id;
+    let index = registry.index_of(id).unwrap();
+    let mut profile = Profile::flat();
+    let settings = Box::new(settings(Target::Normal));
+    profile
+        .set_group_settings(&registry, id, ALL, settings)
+        .unwrap();
+    profile.set_bypassed(&registry, id, false).unwrap();
+    let meters = Meters::new(registry.iter().count());
+    let mut controller = ChainController::new(
+        registry.clone(),
+        PipelineKind::Output,
+        meters.clone(),
+        profile,
+    );
+    let layout = ChannelLayout::parse("FL,FR");
+    // The meter shows the level before the volume.
+    let loudness = |chain: &mut Chain, volume: f32| {
+        for block in 0..200 {
+            let mut data = vec![0.0; BLOCK];
+            for (i, s) in data.iter_mut().enumerate() {
+                let t = (block * BLOCK + i) as f32 / FS as f32;
+                *s = volume * AMPLITUDE * (TAU * 1000.0 * t).sin();
+            }
+            chain.process(&mut [&mut data.clone(), &mut data]);
+        }
+        meters.read(index, METER_LOUDNESS)
+    };
+    let expected = 20.0 * AMPLITUDE.log10();
+    controller.set_source_volume(0.1);
+    let mut first = controller.build(FS, BLOCK, &layout);
+    assert!((loudness(&mut first, 0.1) - expected).abs() < 0.1);
+    controller.set_source_volume(0.5);
+    assert!((loudness(&mut first, 0.5) - expected).abs() < 0.1);
 }
