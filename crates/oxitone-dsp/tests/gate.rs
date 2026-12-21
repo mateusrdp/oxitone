@@ -479,3 +479,16 @@ fn a_regrouped_gate_takes_the_gain_of_the_gate_it_replaces() {
     unrelated.inherit(&old);
     assert_eq!(unrelated.gain_db(), 0.0);
 }
+
+#[test]
+fn a_replacement_gate_carries_on_exactly_where_the_old_one_was() {
+    let input = clip(2, -58.0).0;
+    let (head, tail) = input.split_at(60_000);
+    let mut old = vec![Gate::new(FS, 1, &[0], &[], params())];
+    let mut reference = mono(params());
+    trace(&mut old[0], head);
+    trace(&mut reference, head);
+    let mut next = Gate::new(FS, 1, &[0], &[], params());
+    next.inherit(&old);
+    assert_eq!(trace(&mut next, tail), trace(&mut reference, tail));
+}

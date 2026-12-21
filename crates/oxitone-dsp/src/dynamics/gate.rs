@@ -165,16 +165,24 @@ impl Gate {
         &self.members
     }
 
-    /// Takes over the state of the gate that had this one's first channel,
-    /// so regrouping the channels does not step their gain.
+    /// Carries on from the gates this one replaces, so a settings change
+    /// that rebuilds the gates does not disturb the sound: the sidechain
+    /// history of every channel it detects on, and the decision state of
+    /// the gate that had its first channel (the gain does not step even if
+    /// the channels were grouped differently).
     pub fn inherit(&mut self, previous: &[Gate]) {
-        let first = self.members.first();
-        if let Some(old) = previous
-            .iter()
-            .find(|g| first.is_some_and(|c| g.members.contains(c)))
-        {
+        for &c in &self.detecting {
+            if let Some(old) = previous.iter().find(|g| g.detecting.contains(&c)) {
+                self.highpass_state[c] = old.highpass_state[c];
+            }
+        }
+        let Some(first) = self.members.first() else {
+            return;
+        };
+        if let Some(old) = previous.iter().find(|g| g.members.contains(first)) {
             self.open = old.open;
             self.hold_left = old.hold_left.min(self.hold_frames);
+            self.idle = old.idle;
             self.target_db = self.target_for(self.open);
             self.distance_db = old.gain_db() - self.target_db;
         }
