@@ -7,7 +7,7 @@ use oxitone_core::plugins::{LatencyProbe, LatencyProbeSettings};
 use slint::ComponentHandle;
 
 use super::{Editor, PluginUi};
-use crate::ui::{LatencyProbeUi, MainWindow, TransferUi, transfer};
+use crate::ui::{LatencyProbeUi, MainWindow, transfer};
 
 pub struct LatencyProbeView;
 
@@ -25,8 +25,8 @@ impl PluginUi for LatencyProbeView {
         // The curve is fixed, so it is rendered once.
         let scale = window.window().scale_factor();
         window
-            .global::<TransferUi>()
-            .set_image(transfer::render(&DEMO_CURVE, scale));
+            .global::<LatencyProbeUi>()
+            .set_curve(transfer::render(&DEMO_CURVE, 0.0, scale));
     }
 
     fn show(&self, window: &MainWindow, settings: &dyn PluginSettings) {

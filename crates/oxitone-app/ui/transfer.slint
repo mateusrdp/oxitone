@@ -1,21 +1,21 @@
 import { Live } from "live.slint";
 
 export global TransferUi {
-    // Static curve, rendered in Rust when the plugin's curve is edited.
-    in property <image> image;
     // Axis span in dB, the same as the renderer's.
     in property <float> span: 60;
 }
 
 // Transfer curve with the live operating point: `level-slot` carries the
-// input level and `reduction-slot` the gain reduction at it, in dB.
+// input level and `gain-slot` the gain applied at it, in dB.
 export component TransferView inherits Rectangle {
     in property <int> level-slot;
-    in property <int> reduction-slot;
+    in property <int> gain-slot;
+    // Static curve, rendered in Rust when it is edited.
+    in property <image> curve;
     property <float> level: Live.streaming ? Live.read(level-slot, animation-tick()) : -TransferUi.span;
-    property <float> reduction: Live.streaming ? Live.read(reduction-slot, animation-tick()) : 0;
+    property <float> gain: Live.streaming ? Live.read(gain-slot, animation-tick()) : 0;
     property <float> in-x: Math.clamp((level + TransferUi.span) / TransferUi.span, 0, 1);
-    property <float> out-y: Math.clamp(-(level + reduction) / TransferUi.span, 0, 1);
+    property <float> out-y: Math.clamp(-(level + gain) / TransferUi.span, 0, 1);
 
     width: 240px;
     height: 240px;
@@ -34,7 +34,7 @@ export component TransferView inherits Rectangle {
     }
 
     Image {
-        source: TransferUi.image;
+        source: root.curve;
         width: root.width;
         height: root.height;
     }
