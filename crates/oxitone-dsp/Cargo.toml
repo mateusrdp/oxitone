@@ -1,6 +1,6 @@
 [package]
 name = "oxitone-dsp"
-description = "Allocation-free multichannel biquad DSP for OxiTone"
+description = "Allocation-free multichannel DSP for OxiTone"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,9 @@ rust-version.workspace = true
 [dependencies]
 ebur128 = "0.1.11"
 multiversion.workspace = true
+oxitone-rnnoise-sys.workspace = true
+# The FFT resampler only, without logging.
+rubato = { version = "5.1", default-features = false, features = ["fft_resampler"] }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
