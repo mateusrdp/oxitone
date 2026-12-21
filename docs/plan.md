@@ -19,7 +19,8 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M11 | done: noise gate (PR into develop, stacked on PR #35) |
 | M12 | done: limiter (PR into develop, stacked on PR #36) |
 | M13 | done: auto gain (PR into develop, stacked on PR #37) |
-| M14–M16 | planned: compressor, noise reduction, mic auto gain and compressor |
+| M14 | in progress: compressor |
+| M15–M16 | planned: noise reduction, mic auto gain and compressor |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -307,5 +308,28 @@ Acceptance criteria
 - No allocation on the audio thread over a run that changes every setting, regroups and toggles bypass (counting allocator).
 - The plugin is in the output pipeline's set only, in front of the limiter; an input profile that carries its section keeps it. Latency stays 0 (`pw-dump`).
 - Live: the loudness of a `pw-record` capture of the output, measured offline with `ebur128`, matches the target within ±0.5 LU.
+- The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best of N, 2 and 8 channels) are recorded in `docs/performance.md`.
+
+## M14: compressor (M), output pipeline
+Evens out loud and quiet passages ("night mode"). Feed-forward, on the core's `Dynamics` stage, with no latency.
+
+- **Signal path** per channel group: the detector takes the largest magnitude over the group's channels (the LFE left out) through a high-pass in the sidechain (default 80 Hz, so bass does not pump the level), then its peak or its mean square over 10 ms (*RMS*, default). The level goes through a soft-knee curve (*Threshold*, *Ratio*, *Knee*), the gain change is smoothed with *Attack* and *Release* in dB, and the same gain reaches every channel of the group.
+- **Make-up gain:** *Auto* (default) gives back what the static curve takes at −18 dBFS; otherwise the user sets it.
+- **Volume:** thresholds are levels of the material, so OxiTone Output's volume is taken out of the detected level (D104).
+- **Changes:** settings, groupings and bypass move the gain smoothly, without a crossfade or reset, which would pump.
+- **UI:** *Amount* (Light, Medium, Strong: threshold, ratio and knee) as the main control, the transfer curve with a live dot, a gain-reduction meter and, under *Advanced*, every parameter.
+- **Pipeline:** output only (input in M16), after auto gain and before the limiter (D105). Bypassed by default. The Movie and Voice built-ins switch it on at Medium, for new installs only. No latency. Bypassed and settled, it does no work and the output is bit-identical to the input.
+
+Acceptance criteria
+- The static curve matches theory within 0.1 dB, with hard and soft knee, for both detectors.
+- Attack and release time constants are within 5 % on tone bursts of constant magnitude with the peak detector (the RMS window adds its own 10 ms).
+- A step change of the sidechain high-pass, and every other control change, regrouping and bypass toggle, keeps the largest sample step within the sine's slope. Switching on does not raise a loud signal by more than 1 dB over its settled level.
+- Auto make-up leaves a −18 dBFS signal at −18 dBFS within 0.1 dB.
+- Volume ahead of the chain at 100 %, −18 and −36 dB gives the same gain reduction and make-up within 0.1 dB.
+- The LFE does not influence detection and receives its group's gain; groups are compressed separately.
+- No allocation on the audio thread over a run that changes every setting, regroups and toggles bypass (counting allocator).
+- The plugin is in the output pipeline's set only, between auto gain and the limiter; an input profile that carries its section keeps it. Latency stays 0.
+- Live: a tone through OxiTone Output measures the level the curve predicts, at more than one volume.
 - The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped.
 - All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best of N, 2 and 8 channels) are recorded in `docs/performance.md`.
