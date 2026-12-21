@@ -169,6 +169,15 @@ Acceptance criteria
 - All existing tests pass; fmt, clippy `-D warnings` and CI are green.
 - Per-quantum costs (best-of-N) are recorded in `docs/performance.md`.
 
+Met by (M13; the test session of M12, with output profiles of auto gain into the limiter and a null sink as the device)
+- Targets and convergence: `crates/oxitone-dsp/tests/auto_gain.rs`. Live, pink noise at −40, −23 and −10 LUFS came out at −23.01, −18.01 and −14.01 LUFS for the three targets (max boost 30), measured with `ebur128` on a capture of the sink's monitor; from −40 LUFS to −18 at 3 dB/s it was on target 10 s after the start.
+- Rate and limits, silence, pauses, LFE, weights and groups: the same test file. Live, the level after 6 s of silence was the level before it (−18.01 LUFS).
+- Changes: `crates/oxitone-core/tests/auto_gain.rs` (fails with the gain ramp removed). Live, switching bypass, target, max boost and channel mode during a sine left the largest sample step at the sine's slope.
+- Volume: `a_volume_ahead_of_the_input_is_kept` and the core test of the controller. Live, with OxiTone Output at 100 %, 50 % (−18.06 dB) and back, a pink noise at −23 LUFS came out at −18.00, −36.06 and −18.00 LUFS.
+- Allocation: `auto_gain_no_alloc.rs` in `oxitone-dsp` and `oxitone-core`.
+- Placement: `crates/oxitone-core/tests/profiles.rs`. Live `ProcessLatency`: 96 frames, all of it the limiter's 2 ms lookahead; the core test checks that auto gain reports 0.
+- Render counter and costs: `docs/performance.md`.
+
 Met by:
 - Per-pipeline sets (D79): `tests/profiles.rs::each_pipeline_orders_its_own_plugins_and_profiles_keep_the_rest`; each pipeline's chain and tab list use `Registry::default_order`.
 - Latency (D80): `tests/latency.rs` (sum over several plugins, bypass, reorder crossfade). Live, null sink: `pw-dump` ProcessLatency `rate` 0, 480, 1024 for the test probe at those frames, and 259 after editing 256 → 259 in the running UI; `jack_iodelay` 1024, 1504 and 2048 frames. The update runs in `Pipeline::sync_latency` on the PipeWire thread.
@@ -282,6 +291,7 @@ Level normalisation: quiet and loud material end up at a similar loudness. It si
 - **Measurement:** BS.1770 loudness per channel group, short-term (3 s of 100 ms blocks) with front channels weighted 1, side channels 1.41 and the LFE left out. Blocks under the silence threshold (−60 LUFS) do not enter the window. The crate is chosen by a counting-allocator check and a benchmark of `ebur128-stream` against `ebur128` (D98).
 - **Control:** every 100 ms the gain that brings the window's loudness to the target is computed, held to *Max boost* and a fixed maximum cut of 30 dB. The gain moves towards it at most at the *Speed* rate (Slow 1, Normal 3, Fast 6 dB/s) and is frozen while the input is under the silence threshold.
 - **Groups:** one analyser and gain per channel group. A group with nothing to measure (an LFE on its own) takes the gain of the first group that has.
+- **Volume:** OxiTone Output's volume is applied before the chain, so the measurement takes it out again (D104).
 - **Changes:** settings, groupings and bypass must not click and keep what was measured. A chain built anew (plugin order, sample rate) carries on from the gain in use.
 - **Meters:** input loudness (short-term) and applied gain.
 - **UI:** *Target* (Quiet −23, Normal −18, Loud −14 LUFS), *Max boost* (0–30 dB, default 12), *Speed*, and the two meters.
@@ -290,6 +300,7 @@ Level normalisation: quiet and loud material end up at a similar loudness. It si
 Acceptance criteria
 - Pink noise at −40, −23 and −10 LUFS comes out within ±0.5 LU of each target (boost limit permitting), no later than 3 s + |gain| / Speed + 0.5 s after it starts, measured by the `ebur128` crate's own short-term meter.
 - The gain never moves faster than the Speed rate and never exceeds Max boost or the maximum cut.
+- Turning OxiTone Output's volume down or up changes the level by that much: the gain stays within 0.5 dB.
 - Silence and noise under the threshold leave the gain exactly where it was; speech-like pauses do not move a settled gain by more than 0.5 dB.
 - The LFE does not influence the measurement; side channels are weighted 1.41; separate groups are normalised separately.
 - Changing any control, regrouping and toggling bypass keeps the largest sample step within the sine's slope. A replaced chain's gain is carried over.

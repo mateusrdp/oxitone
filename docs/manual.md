@@ -22,6 +22,7 @@ Settings → **Manual** opens this page for the version you have installed.
 | [Profiles](manual/profiles.md) | The built-in profiles, and creating, renaming, duplicating, deleting and switching profiles |
 | [Plugins and bypass](manual/plugins.md) | The processing chain, changing its order by dragging, bypassing plugins without clicks, hiding disabled plugins |
 | [Graphic EQ](manual/graphic-eq.md) | 32 sliders at 1/3-octave centres, preamp, range, flatten |
+| [Auto gain](manual/auto-gain.md) | Bringing quiet and loud material to a similar loudness |
 | [Bass enhancer](manual/bass-enhancer.md) | Adding harmonics of the bass so small speakers suggest it |
 | [Limiter](manual/limiter.md) | Holding the output under a ceiling, so boosts cannot clip |
 | [Noise gate](manual/noise-gate.md) | Turning the microphone down between words, with the threshold set over a live level |
