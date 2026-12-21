@@ -53,7 +53,7 @@ fn reordering_does_not_allocate_on_the_audio_thread() {
     let mut controller = ChainController::new(
         registry.clone(),
         PipelineKind::Output,
-        Meters::new(8),
+        Meters::new(registry.len()),
         Profile::flat(),
     );
     let (mut sender, mut receiver) = handover();

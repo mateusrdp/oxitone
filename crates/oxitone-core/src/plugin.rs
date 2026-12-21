@@ -426,7 +426,7 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::{GraphicEq, NoiseGate, ParametricEq};
+    use crate::plugins::{GraphicEq, NoiseGate, NoiseReduction, ParametricEq};
     use oxitone_dsp::{GraphicSettings, ParametricSettings};
 
     #[test]
@@ -435,11 +435,13 @@ mod tests {
         let ids: Vec<_> = registry.iter().map(|p| p.info().id).collect();
         assert_eq!(ids[..2], [GraphicEq::INFO.id, ParametricEq::INFO.id]);
         assert_eq!(&registry.default_order(PipelineKind::Output)[..2], [0, 1]);
-        // The input starts with the gate, in front of the equalizers.
+        // The input starts with noise reduction and the gate, in front of
+        // the equalizers.
+        let reduction = registry.index_of(NoiseReduction::INFO.id).unwrap();
         let gate = registry.index_of(NoiseGate::INFO.id).unwrap();
         assert_eq!(
-            &registry.default_order(PipelineKind::Input)[..3],
-            [gate, 0, 1]
+            &registry.default_order(PipelineKind::Input)[..4],
+            [reduction, gate, 0, 1]
         );
     }
 

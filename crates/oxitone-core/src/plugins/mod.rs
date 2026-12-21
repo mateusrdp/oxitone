@@ -10,6 +10,7 @@ mod graphic_eq;
 pub mod latency_probe;
 mod limiter;
 mod noise_gate;
+mod noise_reduction;
 mod parametric_eq;
 
 pub use auto_gain::{
@@ -39,6 +40,9 @@ pub use noise_gate::{
     MIN_HOLD_MS, MIN_HYSTERESIS_DB, MIN_RANGE_DB, MIN_RELEASE_MS, MIN_SIDECHAIN_HZ,
     MIN_THRESHOLD_DB, NoiseGate,
 };
+pub use noise_reduction::{
+    METER_VOICE, NoiseReduction, NoiseReductionProcessor, NoiseReductionSettings,
+};
 pub use parametric_eq::ParametricEq;
 
 use crate::plugin::{Biquad, BiquadPlugin, Registry};
@@ -52,10 +56,12 @@ pub fn register_builtin(registry: &mut Registry) {
     registry.register(AutoGain);
     registry.register(Compressor);
     registry.register(Limiter);
+    registry.register(NoiseReduction);
     // Default chain order per pipeline. The planned plugins slot in as in
-    // `claude/plan-dynamics-and-voice.md`. The input chain starts with the
-    // gate (noise reduction will go in front of it), so that what comes
-    // after never amplifies room noise.
+    // `claude/plan-dynamics-and-voice.md`. The input chain starts with noise
+    // reduction and the gate, so that what comes after never amplifies room
+    // noise, and the gate's threshold meets the denoised level.
+    registry.place(PipelineKind::Input, NoiseReduction::INFO.id);
     registry.place(PipelineKind::Input, NoiseGate::INFO.id);
     for kind in PipelineKind::ALL {
         registry.place(kind, GraphicEq::INFO.id);

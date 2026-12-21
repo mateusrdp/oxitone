@@ -59,7 +59,7 @@ fn the_chain_reports_what_an_impulse_experiences() {
         let mut controller = ChainController::new(
             registry.clone(),
             PipelineKind::Output,
-            Meters::new(8),
+            Meters::new(registry.len()),
             profile,
         );
         let mut chain = controller.build(48_000.0, 1024, &layout);
@@ -77,7 +77,7 @@ fn changes_are_known_to_the_control_side_before_the_audio_thread_takes_them() {
     let mut controller = ChainController::new(
         registry.clone(),
         PipelineKind::Output,
-        Meters::new(8),
+        Meters::new(registry.len()),
         probe_profile(&registry, 64),
     );
     let mut chain = controller.build(48_000.0, 1024, &layout);
@@ -109,7 +109,7 @@ fn a_reordered_chain_reports_its_own_latency_while_it_fades_in() {
     let mut controller = ChainController::new(
         registry.clone(),
         PipelineKind::Output,
-        Meters::new(8),
+        Meters::new(registry.len()),
         probe_profile(&registry, 300),
     );
     let first = controller.build(48_000.0, 1024, &layout);
