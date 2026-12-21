@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use oxitone_core::groups::{ALL, ChannelGroups};
 use oxitone_core::plugins::{
-    AutoGain, AutoGainSettings, BassEnhancer, Compressor, CompressorSettings, Detector,
+    Amount, AutoGain, AutoGainSettings, BassEnhancer, Compressor, CompressorSettings, Detector,
     GateSettings, GraphicEq, Limiter, LimiterSettings, Lookahead, NoiseGate, ParametricEq, Speed,
     Target,
 };
@@ -805,4 +805,21 @@ fn the_compressor_runs_on_the_output_only_and_input_profiles_keep_its_section() 
         "peak"
     );
     assert!(!ids_in(&back, &registry, PipelineKind::Input).contains(&compressor));
+}
+
+#[test]
+fn the_movie_and_voice_built_ins_of_the_output_run_the_compressor_at_medium() {
+    let registry = Registry::builtin();
+    let plugin = registry.get(Compressor::INFO.id).unwrap();
+    for kind in PipelineKind::ALL {
+        for (name, profile) in builtin_profiles(&registry, kind) {
+            let on = kind == PipelineKind::Output && (name == "Movie" || name == "Voice");
+            assert_eq!(!profile.is_bypassed(plugin), on, "{name} on {kind:?}");
+            let settings = profile
+                .settings::<CompressorSettings>(Compressor::INFO.id, ALL)
+                .copied()
+                .unwrap_or_default();
+            assert_eq!(Amount::of(&settings), Some(Amount::Medium));
+        }
+    }
 }

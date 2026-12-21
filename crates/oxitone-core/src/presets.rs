@@ -6,7 +6,8 @@
 //! Each EQ's preamp is set so the curve is loudness-neutral (see
 //! [`oxitone_dsp::loudness`]): it changes the tonal balance, not the level.
 //! On the output, every curve but Flat also runs the limiter, so its boosts
-//! cannot clip, and Movie runs auto gain, so quiet dialogue comes up.
+//! cannot clip. Movie runs auto gain, so quiet dialogue comes up, and Movie
+//! and Voice run the compressor, so loud and quiet passages come closer.
 
 use oxitone_dsp::graphic::{BAND_COUNT, exact_centre};
 use oxitone_dsp::loudness::loudness_change_db;
@@ -18,7 +19,9 @@ use oxitone_dsp::{
 use crate::BiquadPlugin;
 use crate::groups::ALL;
 use crate::plugin::Registry;
-use crate::plugins::{AutoGain, GraphicEq, Limiter, LimiterSettings, Lookahead, ParametricEq};
+use crate::plugins::{
+    AutoGain, Compressor, GraphicEq, Limiter, LimiterSettings, Lookahead, ParametricEq,
+};
 use crate::profile::Profile;
 use crate::store::PipelineKind;
 
@@ -93,9 +96,11 @@ pub fn builtin_profiles(registry: &Registry, kind: PipelineKind) -> Vec<(&'stati
                 if kind == PipelineKind::Output {
                     enable_limiter(&mut profile, registry, name);
                     if *name == "Movie" {
-                        profile
-                            .set_bypassed(registry, AutoGain::INFO.id, false)
-                            .expect("auto gain is a built-in plugin");
+                        enable(&mut profile, registry, AutoGain::INFO.id);
+                    }
+                    // At its default settings, which are Medium.
+                    if matches!(*name, "Movie" | "Voice") {
+                        enable(&mut profile, registry, Compressor::INFO.id);
                     }
                 }
             }
@@ -115,9 +120,13 @@ fn enable_limiter(profile: &mut Profile, registry: &Registry, name: &str) {
             .set_group_settings(registry, Limiter::INFO.id, ALL, Box::new(settings))
             .expect("the limiter is a built-in plugin");
     }
+    enable(profile, registry, Limiter::INFO.id);
+}
+
+fn enable(profile: &mut Profile, registry: &Registry, id: &str) {
     profile
-        .set_bypassed(registry, Limiter::INFO.id, false)
-        .expect("the limiter is a built-in plugin");
+        .set_bypassed(registry, id, false)
+        .expect("the plugin is built in");
 }
 
 /// Level-matched settings of both EQs for one curve.
