@@ -4,7 +4,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use oxitone_core::groups::{ALL, ChannelGroups};
-use oxitone_core::plugins::{BassEnhancer, GateSettings, GraphicEq, NoiseGate, ParametricEq};
+use oxitone_core::plugins::{
+    BassEnhancer, GateSettings, GraphicEq, Limiter, LimiterSettings, Lookahead, NoiseGate,
+    ParametricEq,
+};
 use oxitone_core::presets::builtin_names;
 use oxitone_core::store::validate_name;
 use oxitone_core::{
@@ -599,7 +602,11 @@ fn the_bass_enhancer_runs_on_the_output_only_and_input_profiles_keep_its_section
             .map(|i| registry.iter().nth(i).unwrap().info().id)
             .collect()
     };
-    assert_eq!(ids(PipelineKind::Output), [GRAPHIC, PARAMETRIC, bass]);
+    let limiter = Limiter::INFO.id;
+    assert_eq!(
+        ids(PipelineKind::Output),
+        [GRAPHIC, PARAMETRIC, bass, limiter]
+    );
     assert_eq!(
         ids(PipelineKind::Input),
         [NoiseGate::INFO.id, GRAPHIC, PARAMETRIC]
@@ -684,4 +691,34 @@ fn out_of_range_bass_settings_are_held_to_their_ranges_on_load() {
     assert_eq!((s.amount, s.scope_hz, s.drive_db), (1.0, 50.0, 12.0));
     // Missing fields take their defaults.
     assert_eq!(s.harmonics, BassSettings::default().harmonics);
+}
+
+#[test]
+fn the_limiter_runs_on_the_output_last_and_input_profiles_keep_its_section() {
+    let registry = Registry::builtin();
+    let limiter = Limiter::INFO.id;
+    let index = registry.index_of(limiter).unwrap();
+    assert!(registry.runs_in(PipelineKind::Output, index));
+    assert!(!registry.runs_in(PipelineKind::Input, index));
+
+    let mut profile = Profile::flat();
+    assert_eq!(
+        ids_in(&profile, &registry, PipelineKind::Output).last(),
+        Some(&limiter)
+    );
+    assert!(profile.is_bypassed(registry.get(limiter).unwrap()));
+    let settings = LimiterSettings {
+        ceiling_db: -3.0,
+        lookahead: Lookahead::Ms5,
+        ..LimiterSettings::default()
+    };
+    profile
+        .set_group_settings(&registry, limiter, ALL, Box::new(settings))
+        .unwrap();
+    profile.set_bypassed(&registry, limiter, false).unwrap();
+    let json = profile.to_json().unwrap();
+    let back = Profile::from_json(&registry, json.clone()).unwrap();
+    assert_eq!(back.to_json().unwrap(), json);
+    assert_eq!(json["plugins"][limiter]["groups"][ALL]["lookahead"], "5ms");
+    assert!(!ids_in(&back, &registry, PipelineKind::Input).contains(&limiter));
 }

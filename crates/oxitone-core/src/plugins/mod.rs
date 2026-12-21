@@ -6,6 +6,7 @@ mod bass_enhancer;
 mod graphic_eq;
 #[cfg(any(test, feature = "test-plugins"))]
 pub mod latency_probe;
+mod limiter;
 mod noise_gate;
 mod parametric_eq;
 
@@ -15,6 +16,10 @@ pub use bass_enhancer::{
 pub use graphic_eq::GraphicEq;
 #[cfg(any(test, feature = "test-plugins"))]
 pub use latency_probe::{LatencyProbe, LatencyProbeSettings};
+pub use limiter::{
+    Limiter, LimiterProcessor, LimiterSettings, Lookahead, MAX_CEILING_DB, MAX_LIMITER_RELEASE_MS,
+    METER_INPUT, METER_OUTPUT, METER_REDUCTION, MIN_CEILING_DB, MIN_LIMITER_RELEASE_MS,
+};
 pub use noise_gate::{
     GateProcessor, GateSettings, MAX_ATTACK_MS, MAX_HOLD_MS, MAX_HYSTERESIS_DB, MAX_RANGE_DB,
     MAX_RELEASE_MS, MAX_SIDECHAIN_HZ, MAX_THRESHOLD_DB, METER_GAIN, METER_LEVEL, MIN_ATTACK_MS,
@@ -31,6 +36,7 @@ pub fn register_builtin(registry: &mut Registry) {
     registry.register(Biquad::<ParametricEq>::new());
     registry.register(BassEnhancer);
     registry.register(NoiseGate);
+    registry.register(Limiter);
     // Default chain order per pipeline. The planned plugins slot in as in
     // `claude/plan-dynamics-and-voice.md`. The input chain starts with the
     // gate (noise reduction will go in front of it), so that what comes
@@ -42,6 +48,8 @@ pub fn register_builtin(registry: &mut Registry) {
     }
     // Made for speakers; a microphone has no use for it.
     registry.place(PipelineKind::Output, BassEnhancer::INFO.id);
+    // Last, so that nothing after it can raise a peak past its ceiling.
+    registry.place(PipelineKind::Output, Limiter::INFO.id);
 }
 
 /// Registers the plugins that exist only to test the host (a delay that
