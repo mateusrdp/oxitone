@@ -34,9 +34,9 @@ pub const MAX_ATTACK_MS: f64 = 50.0;
 /// Shorter than half the period of the lowest sidechain frequency and the
 /// gate would follow the wave itself (see the engine's notes).
 pub const MIN_HOLD_MS: f64 = 5.0;
-pub const MAX_HOLD_MS: f64 = 1000.0;
+pub const MAX_HOLD_MS: f64 = 500.0;
 pub const MIN_RELEASE_MS: f64 = 5.0;
-pub const MAX_RELEASE_MS: f64 = 2000.0;
+pub const MAX_RELEASE_MS: f64 = 1000.0;
 pub const MIN_RANGE_DB: f64 = -80.0;
 pub const MAX_RANGE_DB: f64 = 0.0;
 pub const MIN_SIDECHAIN_HZ: f64 = 20.0;

@@ -1,0 +1,332 @@
+import { CheckBox, Slider, Palette } from "std-widgets.slint";
+import { MeterStrip } from "../meter.slint";
+import { Live } from "../live.slint";
+
+export global NoiseGateUi {
+    // Bound two-way: a drag would otherwise replace a one-way binding, and
+    // later pushes from Rust would not show.
+    in-out property <float> threshold;
+    in-out property <float> hysteresis;
+    in-out property <float> attack;
+    in-out property <float> hold;
+    in-out property <float> release;
+    in-out property <float> range;
+    in-out property <float> sidechain;
+    // Ranges, from the plugin's constants.
+    in property <float> min-threshold;
+    in property <float> max-threshold;
+    in property <float> min-hysteresis;
+    in property <float> max-hysteresis;
+    in property <float> min-attack;
+    in property <float> max-attack;
+    in property <float> min-hold;
+    in property <float> max-hold;
+    in property <float> min-release;
+    in property <float> max-release;
+    in property <float> min-range;
+    in property <float> max-range;
+    in property <float> min-sidechain;
+    in property <float> max-sidechain;
+    // Kept here, not in the view: the view is built again whenever another
+    // plugin was selected in between.
+    in-out property <bool> advanced;
+    callback set-threshold(float);
+    callback set-hysteresis(float);
+    callback set-attack(float);
+    callback set-hold(float);
+    callback set-release(float);
+    callback set-range(float);
+    callback set-sidechain(float);
+    // A control was released: its next drag is a new undo step.
+    callback checkpoint();
+}
+
+// The threshold slider drawn over the input level: the bar is the level the
+// gate's detector sees (one meter slot, read in step with frames like every
+// meter, D81), the marker is where the gate opens, and the shaded strip
+// under it is where it stays open (the hysteresis).
+component ThresholdMeter inherits Rectangle {
+    in property <float> threshold;
+    in property <float> hysteresis;
+    in property <float> minimum;
+    in property <float> maximum;
+    callback edited(float);
+    callback released();
+
+    property <float> span: root.maximum - root.minimum;
+    property <float> level: Live.streaming ? Live.read(0, animation-tick()) : root.minimum;
+    property <length> grip: 10px;
+
+    pure function x-of(db: float) -> length {
+        root.width * Math.clamp((db - root.minimum) / root.span, 0, 1)
+    }
+
+    pure function db-at(x: length) -> float {
+        // Half a decibel is as fine as the threshold needs to be.
+        Math.round((root.minimum + root.span * Math.clamp(x / root.width, 0, 1)) * 2) / 2
+    }
+
+    min-height: 44px;
+    background: #16181d;
+    border-radius: 6px;
+    clip: true;
+    accessible-role: slider;
+    accessible-label: "Gate threshold";
+    accessible-value: root.threshold + " dB";
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: 0.5;
+    accessible-action-increment => {
+        root.edited(Math.min(root.threshold + 0.5, root.maximum));
+    }
+    accessible-action-decrement => {
+        root.edited(Math.max(root.threshold - 0.5, root.minimum));
+    }
+
+    for db in [-70, -60, -50, -40, -30, -20, -10]: Rectangle {
+        x: x-of(db);
+        width: 1px;
+        background: #ffffff12;
+    }
+
+    // The input level.
+    Rectangle {
+        x: 0px;
+        width: x-of(root.level);
+        height: parent.height;
+        background: #4f9dff88;
+    }
+
+    // From where the gate closes up to where it opens.
+    Rectangle {
+        x: x-of(root.threshold - root.hysteresis);
+        width: x-of(root.threshold) - x-of(root.threshold - root.hysteresis);
+        height: parent.height;
+        background: #e0a03033;
+    }
+
+    // The threshold.
+    Rectangle {
+        x: x-of(root.threshold) - 1px;
+        width: 2px;
+        height: parent.height;
+        background: #e0a030;
+    }
+
+    Rectangle {
+        x: x-of(root.threshold) - root.grip / 2;
+        y: parent.height - self.height - 2px;
+        width: root.grip;
+        height: root.grip;
+        border-radius: root.grip / 2;
+        background: #e0a030;
+    }
+
+    for label in [
+        { value: -60, text: "−60" },
+        { value: -40, text: "−40" },
+        { value: -20, text: "−20" },
+    ]: Text {
+        x: x-of(label.value) + 3px;
+        y: 2px;
+        text: label.text;
+        font-size: 9px;
+        color: #7d8590;
+    }
+
+    Text {
+        x: 6px;
+        y: parent.height - self.height - 4px;
+        text: "Input  " + Math.round(root.level * 10) / 10 + " dB";
+        font-size: 10px;
+        // Fixed: the bar is dark in both themes.
+        color: #e6e8ec;
+    }
+
+    Text {
+        x: parent.width - self.width - 6px;
+        y: parent.height - self.height - 4px;
+        text: "Opens at " + root.threshold + " dB";
+        font-size: 10px;
+        color: #e6e8ec;
+    }
+
+    focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                root.edited(Math.clamp(root.threshold + (event.text == Key.RightArrow ? 1 : -1) * (event.modifiers.shift ? 5 : 0.5), root.minimum, root.maximum));
+                root.released();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: col-resize;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left {
+                if event.kind == PointerEventKind.down {
+                    focus.focus();
+                    root.edited(db-at(self.mouse-x));
+                } else if event.kind == PointerEventKind.up {
+                    root.released();
+                }
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.edited(db-at(self.mouse-x));
+            }
+        }
+    }
+}
+
+component ParamRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> step: 1;
+    in-out property <float> value;
+    callback changed(float);
+
+    spacing: 8px;
+
+    Text {
+        width: 110px;
+        text: root.label;
+        vertical-alignment: center;
+        color: Palette.foreground;
+    }
+
+    Slider {
+        horizontal-stretch: 1;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        step: root.step;
+        value <=> root.value;
+        changed(v) => {
+            root.changed(v);
+        }
+        released => {
+            NoiseGateUi.checkpoint();
+        }
+    }
+
+    Text {
+        width: 80px;
+        text: root.value-text;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        color: Palette.foreground;
+    }
+}
+
+export component View inherits VerticalLayout {
+    spacing: 10px;
+    alignment: start;
+
+    // The one control most people need, over the level it is set against.
+    ThresholdMeter {
+        threshold: NoiseGateUi.threshold;
+        hysteresis: NoiseGateUi.hysteresis;
+        minimum: NoiseGateUi.min-threshold;
+        maximum: NoiseGateUi.max-threshold;
+        edited(v) => {
+            NoiseGateUi.threshold = v;
+            NoiseGateUi.set-threshold(v);
+        }
+        released => {
+            NoiseGateUi.checkpoint();
+        }
+    }
+
+    MeterStrip {
+        slot: 1;
+        label: "Gain";
+        reduction: true;
+        span: Math.max(6, -NoiseGateUi.range);
+    }
+
+    CheckBox {
+        text: "Advanced";
+        checked <=> NoiseGateUi.advanced;
+    }
+
+    if NoiseGateUi.advanced: VerticalLayout {
+        spacing: 6px;
+
+        ParamRow {
+            label: "Hysteresis";
+            minimum: NoiseGateUi.min-hysteresis;
+            maximum: NoiseGateUi.max-hysteresis;
+            step: 0.5;
+            value <=> NoiseGateUi.hysteresis;
+            value-text: Math.round(NoiseGateUi.hysteresis * 10) / 10 + " dB";
+            changed(v) => {
+                NoiseGateUi.set-hysteresis(v);
+            }
+        }
+
+        ParamRow {
+            label: "Attack";
+            minimum: NoiseGateUi.min-attack;
+            maximum: NoiseGateUi.max-attack;
+            step: 0.1;
+            value <=> NoiseGateUi.attack;
+            value-text: Math.round(NoiseGateUi.attack * 10) / 10 + " ms";
+            changed(v) => {
+                NoiseGateUi.set-attack(v);
+            }
+        }
+
+        ParamRow {
+            label: "Hold";
+            minimum: NoiseGateUi.min-hold;
+            maximum: NoiseGateUi.max-hold;
+            step: 5;
+            value <=> NoiseGateUi.hold;
+            value-text: Math.round(NoiseGateUi.hold) + " ms";
+            changed(v) => {
+                NoiseGateUi.set-hold(v);
+            }
+        }
+
+        ParamRow {
+            label: "Release";
+            minimum: NoiseGateUi.min-release;
+            maximum: NoiseGateUi.max-release;
+            step: 5;
+            value <=> NoiseGateUi.release;
+            value-text: Math.round(NoiseGateUi.release) + " ms";
+            changed(v) => {
+                NoiseGateUi.set-release(v);
+            }
+        }
+
+        ParamRow {
+            label: "Range";
+            minimum: NoiseGateUi.min-range;
+            maximum: NoiseGateUi.max-range;
+            step: 1;
+            value <=> NoiseGateUi.range;
+            value-text: Math.round(NoiseGateUi.range) + " dB";
+            changed(v) => {
+                NoiseGateUi.set-range(v);
+            }
+        }
+
+        ParamRow {
+            label: "Sidechain high-pass";
+            minimum: NoiseGateUi.min-sidechain;
+            maximum: NoiseGateUi.max-sidechain;
+            step: 1;
+            value <=> NoiseGateUi.sidechain;
+            value-text: Math.round(NoiseGateUi.sidechain) + " Hz";
+            changed(v) => {
+                NoiseGateUi.set-sidechain(v);
+            }
+        }
+    }
+}

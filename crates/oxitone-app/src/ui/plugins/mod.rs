@@ -7,6 +7,7 @@ mod bass_enhancer;
 mod graphic_eq;
 #[cfg(feature = "test-plugins")]
 mod latency_probe;
+mod noise_gate;
 mod parametric_eq;
 
 use std::rc::Weak;
@@ -41,6 +42,7 @@ pub fn all() -> Vec<Box<dyn PluginUi>> {
     vec![
         Box::new(bass_enhancer::BassEnhancerView),
         Box::new(graphic_eq::GraphicEqView),
+        Box::new(noise_gate::NoiseGateView),
         Box::new(parametric_eq::ParametricEqView::default()),
         #[cfg(feature = "test-plugins")]
         Box::new(latency_probe::LatencyProbeView),
