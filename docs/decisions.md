@@ -672,3 +672,48 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Decision:** `builtin_profiles` takes the pipeline kind. The output built-ins Music, Movie, Game and Voice have the limiter on; Game with lookahead Off; Flat and the input built-ins do not.
 - **Alternatives:** leaving it bypassed everywhere until auto gain and the compressor exist (the built-ins' preamp already level-matches them, but Movie and Music boost the bass).
 - **Consequence:** built-ins are written once (D63), so this reaches new installs only.
+
+## D98: loudness is `ebur128` momentary blocks in our own 3 s window
+- **Decision:** auto gain uses the `ebur128` crate in `Mode::M` (moves from a dev-dependency to a dependency), reads each 100 ms block's loudness and keeps the 30 block energies of the short-term window itself.
+- **Alternatives:**
+  - `ebur128-stream`: also allocates nothing and is cheaper on 8 channels, but rejects 16, 176.4 and 384 kHz, stops at 24 channels, only reports whole windows (silent blocks cannot be left out) and returns an error on non-finite input.
+  - `ebur128` in `Mode::S`: every query sums 3 s of samples (192 µs at stereo, 3.2 ms at 8 channels and 192 kHz).
+  - Our own SIMD K-weighting: probably much cheaper on many channels, but the plan allows it only if both crates fail.
+- **Reason:** it works at every rate and layout, allocates nothing, and a block's loudness can be gated before it enters the window. Figures in `docs/performance.md`.
+
+## D99: silence is left out of the window, and the gain slews towards the target
+- **Decision:** a block at or under −60 LUFS does not enter the window, and the gain is frozen while blocks are silent. With at least 400 ms of sound in the window, the goal is target − loudness, between −30 dB and *Max boost*. The gain moves towards it at *Speed* dB per second in both directions, as a linear ramp across each segment; bypass takes it to 0 dB at 600 dB/s.
+- **Alternatives:**
+  - Silent blocks in the window: every pause pulls the loudness down, so the gain rises during it.
+  - A faster cut than boost: it follows loud onsets sooner, but pumps on speech and film, and the limiter already holds the peaks.
+  - Reusing `GainProcessor`: it ramps over one block, which gives no rate limit.
+- **Reason:** pauses leave the level alone, and the rate is the one the control names.
+- **Consequence:** after a quiet passage, a loud one stays boosted for up to |change| / *Speed* seconds; the limiter holds its peaks meanwhile.
+
+## D100: one analyser and gain per channel group
+- **Decision:** each group measures its own channels, with the sides weighted 1.41 (a rear pair too, in a layout without sides) and the LFE left out. A group with nothing to measure joins the first group that has. Disabled groups have no analyser.
+- **Alternatives:** one gain for the whole device (keeps the balance between groups under any grouping).
+- **Reason:** the plan asks for groups to be normalised separately; *Linked*, the default, keeps the balance.
+- **Consequence:** with *By role* or *Individual* grouping, a quiet surround is raised towards the same target as the front.
+
+## D101: auto gain hands over a whole engine, and carries its gain to a new chain
+- **Decision:** each `apply` builds a new `AutoGain`; the audio thread takes over the gain and, where the channels are the same, the analyser and window (`inherit`), then returns the old one. The processor also publishes a *carry* flag next to its meters, and a chain built anew resumes from the last published loudness and gain.
+- **Alternatives:** updating targets and groups in place (more message types); starting a new chain from 0 dB (a level jump on a reorder or rate change).
+- **Reason:** the level holds through every change, and nothing allocates on the audio thread.
+
+## D102: the view shows the input loudness and the gain of the first group
+- **Decision:** two meter bars: input loudness in LUFS and the applied gain, the latter drawn from the middle (`MeterStrip.bipolar`), amber for a cut. Both read the first group.
+- **Alternatives:** a pair of bars per group (more meter slots and layout for groupings that are rarely changed).
+
+## D103: the Movie output built-in switches auto gain on
+- **Decision:** auto gain is bypassed by default; the Movie output built-in enables it, at the defaults (−18 LUFS, 12 dB, 3 dB/s).
+- **Alternatives:** every built-in (music dynamics between tracks and passages would change unasked).
+- **Consequence:** built-ins are written once (D63), so this reaches new installs only.
+
+## D104: auto gain measures the level before OxiTone Output's volume
+- **Decision:** the output pipeline passes OxiTone Output's volume to the chain (`ChainController::set_source_volume`, then `PluginControl::set_source_volume`), and auto gain subtracts it from each block's loudness, the silence threshold included. The blocks around a volume change are dropped: each block counts only once the next one is complete with the same volume.
+- **Alternatives:**
+  - Measure what arrives: the gain undoes the volume (live, at 50 % the output stayed at −18 LUFS).
+  - Apply the volume after the chain instead of in the sink: the limiter would see the level before the volume, and D64 and D92 would change.
+- **Reason:** the volume keeps working, and the change stays inside auto gain and two pass-through methods.
+- **Consequence:** the measurement runs 100 ms behind. A compressor (M14) with thresholds relative to the material needs the same value.

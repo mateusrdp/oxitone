@@ -3,6 +3,7 @@
 //! the registry and this trait: adding a plugin's UI means a view, its
 //! binding module, and one line in [`all`].
 
+mod auto_gain;
 mod bass_enhancer;
 mod graphic_eq;
 #[cfg(feature = "test-plugins")]
@@ -41,6 +42,7 @@ pub trait PluginUi {
 /// Every plugin view, in any order.
 pub fn all() -> Vec<Box<dyn PluginUi>> {
     vec![
+        Box::new(auto_gain::AutoGainView),
         Box::new(bass_enhancer::BassEnhancerView),
         Box::new(graphic_eq::GraphicEqView),
         Box::new(limiter::LimiterView),

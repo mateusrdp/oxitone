@@ -106,6 +106,32 @@ The cost is the detector, the sidechain filter and the per-sample state machine;
 
 The gain computer runs once per channel group, so separate groups and an LFE each add about the 2-channel cost. The idle path took 15.90 and 23.86 µs before it skipped the gain computer. The limiter allocates nothing on the audio thread (`tests/limiter_no_alloc.rs`). During the 10 ms change-over (plus the warm-up of one lookahead) two limiters run. Live, the release app with the limiter page visible and streaming rendered 307 frames in 5 s, and none with no audio, on another page, minimised or after the audio stopped.
 
+## Auto gain
+
+`cargo test --release -p oxitone-dsp --test auto_gain_timing -- --nocapture`. Quantum of 1024 frames at 48 kHz (budget 21 333 µs), best of 3000, development container (±15 % between runs), one channel group. *Block end* is a quantum in which a 100 ms loudness block completes (about one in five).
+
+| State | 2 ch | 8 ch | 2 ch, block end | 8 ch, block end |
+|---|---:|---:|---:|---:|
+| Unity gain | 8.62 µs (0.040 %) | 33.73 µs (0.158 %) | 14.59 µs | 56.55 µs |
+| Steady gain | 8.51 µs (0.040 %) | 33.79 µs (0.158 %) | 14.28 µs | 56.66 µs |
+| Ramping | 9.30 µs (0.044 %) | 34.05 µs (0.160 %) | 15.72 µs | 56.82 µs |
+| Bypassed | 0.02 µs | 0.04 µs | 0.03 µs | 0.04 µs |
+
+Nearly all of it is the K-weighting filter of the loudness crate; separate groups split the channels between analysers. It allocates nothing on the audio thread (`tests/auto_gain_no_alloc.rs` in `oxitone-dsp` and `oxitone-core`). Live, the release app with the auto gain page visible and streaming rendered 311 frames in 5 s, and none with the audio stopped, on another page, minimised or hidden.
+
+### Loudness crates
+
+Measured for D98 with a counting allocator (neither allocates), 1024-frame quanta, best of 3000, every channel measured. *Add* feeds a quantum, *query* reads the loudness.
+
+| Rate, channels | `ebur128` S: add / query | `ebur128` M + 100 ms: add / query | `ebur128-stream`: add / query |
+|---|---:|---:|---:|
+| 48 kHz, 2 ch | 9.05 / 192 µs | 8.30 / 6.2 µs | 10.11 / 0.09 µs |
+| 48 kHz, 8 ch | 36.3 / 777 µs | 36.3 / 22.4 µs | 30.2 / 0.09 µs |
+| 192 kHz, 2 ch | 8.34 / 768 µs | 9.05 / 22.6 µs | 10.15 / 0.09 µs |
+| 192 kHz, 8 ch | 34.6 / 3180 µs | 33.1 / 90.3 µs | 30.1 / 0.09 µs |
+
+A query runs once per 100 ms block.
+
 ## Meters
 
 The audio thread's cost is one relaxed `AtomicU32` store per published value per quantum (D81). Checked on the release build in Xvfb (llvmpipe, no GPU), a stereo tone through the test probe:
