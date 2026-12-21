@@ -812,7 +812,7 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Reason:** recorded speech at −40 and −15 dBFS came out at −20.6 and −20.3 LUFS against a −20 LUFS target, and the gain did not move in pauses, so there is no shortfall for it to make up. The compressor's automatic make-up (+1.3 dB at the target) stays within the tolerance.
 - **Consequence:** not judged by ear on a real microphone.
 
-## D123: the first enabled plugin is selected at start-up
-- **Decision:** each tab starts with the first plugin that is on, in the profile's processing order, or with no selection if all are off. With no selection the settings area is empty.
-- **Alternatives:** the first plugin of the default order, whether on or off.
-- **Reason:** "Hide disabled" keeps the selected plugin listed, so a disabled initial selection would always show.
+## D123: the first enabled plugin is selected by default
+- **Decision:** at start-up, on activating a profile and on switching tabs, the first plugin that is on, in the profile's processing order, is selected, or none if all are off. With no selection the settings area is empty.
+- **Alternatives:** the first plugin of the default order, whether on or off; keeping the selection across profile and tab switches.
+- **Reason:** "Hide disabled" keeps the selected plugin listed, so a disabled plugin selected without the user picking it would always show.

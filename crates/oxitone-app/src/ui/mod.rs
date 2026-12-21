@@ -192,9 +192,13 @@ impl PipelineModel {
             streaming: false,
             history: History::default(),
         };
-        model.selected_plugin = first_enabled_plugin(registry, &model.profile, kind);
+        model.select_first_enabled();
         model.regroup();
         model
+    }
+
+    fn select_first_enabled(&mut self) {
+        self.selected_plugin = first_enabled_plugin(&self.registry, &self.profile, self.kind);
     }
 
     fn regroup(&mut self) {
@@ -814,6 +818,7 @@ impl App {
             return;
         };
         if std::mem::replace(&mut self.model.borrow_mut().tab, kind) != kind {
+            self.model.borrow_mut().current_mut().select_first_enabled();
             self.with_window(|window| self.push_all(window));
         }
     }
@@ -897,6 +902,7 @@ impl App {
             pipeline.profile = profile;
             pipeline.history.clear();
             pipeline.regroup();
+            pipeline.select_first_enabled();
         }
         let profile = self.model.borrow().pipeline(kind).profile.clone();
         self.with_engine(|engine| engine.set_profile(kind, profile));
@@ -1297,7 +1303,7 @@ impl App {
 }
 
 /// Catalogue index of the first enabled plugin in `profile`'s processing
-/// order, which is selected at start-up.
+/// order, which is selected until the user picks another.
 fn first_enabled_plugin(
     registry: &Registry,
     profile: &Profile,
