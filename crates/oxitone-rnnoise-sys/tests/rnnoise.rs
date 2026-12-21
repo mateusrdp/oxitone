@@ -2,6 +2,7 @@
 //! while doing so and runs the kernels the CPU has.
 
 use std::cell::Cell;
+use std::ffi::c_void;
 
 use oxitone_rnnoise_sys::*;
 
@@ -14,11 +15,11 @@ thread_local! {
 // made by the library are counted too; a Rust global allocator would not
 // see them.
 unsafe extern "C" {
-    fn __libc_malloc(size: usize) -> *mut u8;
+    fn __libc_malloc(size: usize) -> *mut c_void;
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn malloc(size: usize) -> *mut u8 {
+unsafe extern "C" fn malloc(size: usize) -> *mut c_void {
     ALLOCATIONS.with(|n| n.set(n.get() + 1));
     // SAFETY: glibc's own entry point for the function replaced here.
     unsafe { __libc_malloc(size) }
