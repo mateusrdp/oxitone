@@ -149,7 +149,7 @@ fn curve_redraw() {
         curves.update(1, &parametric);
         evaluate += t.elapsed();
         let t = Instant::now();
-        let image: Image = curves.render(1, &bypassed).unwrap();
+        let image: Image = curves.render(Some(1), &bypassed).unwrap();
         draw += t.elapsed();
         ui.set_use_path(false);
         ui.set_curve(image);

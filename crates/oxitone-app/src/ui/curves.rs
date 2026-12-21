@@ -291,10 +291,10 @@ impl CurveSet {
         }
     }
 
-    /// Renders the curve of plugin `selected` over the combined response of
-    /// the plugins that are not bypassed. Returns `None` while the view has
+    /// Renders the combined response of the plugins that are not bypassed,
+    /// under the curve of plugin `selected`, if any. Returns `None` while the view has
     /// no area.
-    pub fn render(&mut self, selected: usize, bypassed: &[bool]) -> Option<Image> {
+    pub fn render(&mut self, selected: Option<usize>, bypassed: &[bool]) -> Option<Image> {
         let n = self.points.len();
         if n == 0 || self.renderer.height == 0 {
             return None;
@@ -306,7 +306,9 @@ impl CurveSet {
                 *c += v;
             }
         }
-        let curve = self.curves.get(selected).map_or(&[][..], |c| c.as_slice());
+        let curve = selected
+            .and_then(|i| self.curves.get(i))
+            .map_or(&[][..], |c| c.as_slice());
         let buffer = self.renderer.render(curve, &self.combined);
         Some(Image::from_rgba8_premultiplied(buffer))
     }
