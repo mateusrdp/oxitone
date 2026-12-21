@@ -1,6 +1,6 @@
 # OxiTone manual
 
-OxiTone is an equalizer for PipeWire. It processes what your applications play (the output pipeline) and, if you turn it on, what your microphone records (the input pipeline). Each pipeline runs a graphic EQ and a parametric EQ, configured through profiles.
+OxiTone is an equalizer for PipeWire. It processes what your applications play (the output pipeline) and, if you turn it on, what your microphone records (the input pipeline). Each pipeline runs a graphic EQ and a parametric EQ, plus the plugins listed below, configured through profiles.
 
 Settings → **Manual** opens this page for the version you have installed.
 
@@ -23,6 +23,7 @@ Settings → **Manual** opens this page for the version you have installed.
 | [Plugins and bypass](manual/plugins.md) | The processing chain, changing its order by dragging, bypassing plugins without clicks, hiding disabled plugins |
 | [Graphic EQ](manual/graphic-eq.md) | 32 sliders at 1/3-octave centres, preamp, range, flatten |
 | [Bass enhancer](manual/bass-enhancer.md) | Adding harmonics of the bass so small speakers suggest it |
+| [Limiter](manual/limiter.md) | Holding the output under a ceiling, so boosts cannot clip |
 | [Noise gate](manual/noise-gate.md) | Turning the microphone down between words, with the threshold set over a live level |
 | [Parametric EQ](manual/parametric-eq.md) | Unlimited bands of eight filter types, edited in the table, with knobs or directly on the curve |
 | [Equalizer APO and AutoEQ presets](manual/equalizer-apo.md) | Importing and exporting `ParametricEQ.txt` files |

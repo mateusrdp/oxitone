@@ -91,6 +91,21 @@ The compensation (D85) runs once per distinct setting on every edit, on the cont
 
 The cost is the detector, the sidechain filter and the per-sample state machine; the gain apply is skipped for a block that stays at unity. The gate allocates nothing (`tests/gate_no_alloc.rs`, `tests/noise_gate_no_alloc.rs`). Live, the release app with the gate page visible and streaming rendered 311 frames in 5 s, and none with no audio, on another page, minimised or after the audio stopped.
 
+## Limiter
+
+`cargo test --release -p oxitone-dsp --test limiter_timing -- --nocapture`. Quantum of 1024 frames at 48 kHz (budget 21 333 µs), best of 3000, development container (±15 % between runs), one channel group:
+
+| State | 2 ch | 8 ch |
+|---|---:|---:|
+| Idle (nothing over the ceiling) | 3.34 µs (0.016 %) | 11.72 µs (0.055 %) |
+| Limiting, 2 ms | 18.43 µs (0.086 %) | 27.99 µs (0.131 %) |
+| Limiting, lookahead Off | 18.69 µs (0.088 %) | 21.77 µs (0.102 %) |
+| Limiting, auto release | 20.93 µs (0.098 %) | 31.38 µs (0.147 %) |
+| Limiting, true peak | 26.04 µs (0.122 %) | 60.29 µs (0.283 %) |
+| Bypassed | 0.02 µs | 0.03 µs |
+
+The gain computer runs once per channel group, so separate groups and an LFE each add about the 2-channel cost. The idle path took 15.90 and 23.86 µs before it skipped the gain computer. The limiter allocates nothing on the audio thread (`tests/limiter_no_alloc.rs`). During the 10 ms change-over (plus the warm-up of one lookahead) two limiters run. Live, the release app with the limiter page visible and streaming rendered 307 frames in 5 s, and none with no audio, on another page, minimised or after the audio stopped.
+
 ## Meters
 
 The audio thread's cost is one relaxed `AtomicU32` store per published value per quantum (D81). Checked on the release build in Xvfb (llvmpipe, no GPU), a stereo tone through the test probe:

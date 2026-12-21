@@ -17,7 +17,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M9 | done: foundations for non-EQ plugins |
 | M10 | done: bass enhancer (PR into develop) |
 | M11 | done: noise gate (PR into develop, stacked on PR #35) |
-| M12 | in progress: limiter (PR into develop, stacked on PR #36) |
+| M12 | done: limiter (PR into develop, stacked on PR #36) |
 | M13–M16 | planned: auto gain, compressor, noise reduction, mic auto gain and compressor |
 
 ## M1: workspace and DSP core (M)
@@ -266,3 +266,11 @@ Acceptance criteria
 - Meters are one relaxed store per value. The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped.
 - The gain ballistics reach their target at long releases (a test that fails on the previous code).
 - All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best of N, 2 and 8 channels) are recorded in `docs/performance.md`.
+
+Met by (M12; the test session of M11, with the profiles of a +12 dB bell at 1 kHz into the limiter)
+- Ceiling, transparency, release, true peak, changes and allocation: `crates/oxitone-dsp/tests/limiter.rs`, `the_gain_alone_keeps_every_sample_under_the_ceiling`, `crates/oxitone-core/tests/limiter.rs` and `limiter_no_alloc.rs`.
+- Live ceiling, at the monitor of the sink with its volume at 100 % (D92, Limits): +13.6 dBFS peak with the limiter bypassed; −1.00 dBFS or lower with lookahead Off, 2 ms, 5 ms and true peak, on a sine and on full-scale squares, noise and clicks.
+- Latency: `ProcessLatency` 0, 96 and 240 frames for Off, 2 ms and 5 ms, and 0 when bypassed; `jack_iodelay` round trips of 1024, 1120 and 1264 frames against 1024 bypassed.
+- Changes: switching lookahead while streaming kept the largest sample step at the sine's slope; bypass stayed within the slope of the unlimited signal.
+- Render counter and costs: `docs/performance.md`.
+- Ballistics stall: `a_long_release_reaches_its_target`.

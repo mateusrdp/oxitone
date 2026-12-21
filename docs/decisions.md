@@ -622,7 +622,7 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Finding:** a one-pole recursion on the absolute gain in f32 stalls short of the target. The step shrinks below the resolution of a number near −40: it stopped at −39.995 dB with a 50 ms release and about 0.2 dB short with 2 s.
 - **Decision:** the gate smooths `distance = gain − target` towards 0 and snaps below 1e-4 dB. The gain is target + distance. A change of target moves the distance by the difference, so the gain stays continuous.
 - **Alternatives:** f64 state (twice the memory traffic of the state, and the stall only moves); a larger snap on the gain (an audible step at long releases).
-- **Open:** the shared `Ballistics` used by `Dynamics` has the same stall (about 0.05 dB at a 1 s release). It matters for the limiter and compressor; M12 and M14 should apply the same change.
+- **Later:** the shared `Ballistics` used by `Dynamics` had the same stall; D96 moves this smoothing into the core.
 - **Verified:** the closed gain reads −39.99 dB live; `a_closed_gate_attenuates_by_its_range_and_zero_range_passes_everything`.
 
 ## D90: a gate update is a whole new set of gates, and the audio side inherits state from the old ones
@@ -635,3 +635,40 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Decision:** `ThresholdMeter` is one Slint component: the live input level as a bar, the open threshold as a draggable marker, the hysteresis band shaded below it. A second strip shows the gain. Slot 0 is the block peak of the detector level, slot 1 the gain (D81). Hold, Release, Range, Hysteresis, Attack and the sidechain corner are under Advanced. The meters are dead while the gate is bypassed, since a sleeping gate measures nothing.
 - **Alternatives:** a plain slider above a separate meter (the user matches two scales by eye); a timer in the view for the marker (D81 forbids timers).
 - **Verified:** screenshot of the view; live render counter (see the plan, "Met by (M11)").
+
+## D92: the limiter is a sliding maximum, a release and a moving average, in that order
+- **Decision:** `dynamics::Limiter` turns each sample's level into the reduction that would bring it to the ceiling, then takes the largest reduction over a window of lookahead + 1 samples, releases it, and takes the mean over the same window. The gain multiplies the delayed audio. The mean is a running integer sum (2²⁰ steps per dB, rounded down), so it costs two additions per sample and cannot drift. The gain aims 0.002 dB under the ceiling, and a clamp at the exact ceiling only absorbs rounding. Without lookahead the attack is 0.1 ms and the clamp takes the rest. *Auto* release is the deeper of a 40 ms envelope and a slow one (200 ms attack, 800 ms release) that only charges when peaks keep coming. A block with nothing over the ceiling and no release under way skips the gain computer.
+- **Alternatives:**
+  - The minimum of required gain followed by a one-pole attack: the attack never quite arrives, so the clamp would do audible work.
+  - A float running sum: it drifts, and needs periodic re-summing.
+  - `Dynamics` with a very high ratio: it has no window, so it cannot ramp down ahead of a peak.
+- **Reason:** every value in the mean already covers the sample it is applied to, so the ceiling holds by construction, and the ramp is as long as the lookahead.
+- **Limits:** the device-volume cancel gain (D64) follows the chain. The ceiling holds at the device after its own volume, but the samples handed to a device below 100 % can exceed it, so a hardware volume control can still clip. Limiting after the cancel gain would cap loudness at the device's volume.
+- **Verified:** `the_gain_alone_keeps_every_sample_under_the_ceiling` (without the clamp), `tests/limiter.rs` (ceiling at 44.1–192 kHz, bit-identical output under it, release within 5 %).
+
+## D93: an LFE is limited by a gain of its own
+- **Decision:** in each channel group the LFE gets a separate gain computer with the group's settings.
+- **Alternatives:** one gain for the whole group (a bass effect ducks every speaker); leaving the LFE out of detection, as the plan suggested for linking (the ceiling would not hold on the LFE).
+- **Reason:** the other channels are never turned down by the LFE, and no channel can exceed the ceiling.
+
+## D94: the processor changes limiters by warming up the new one and crossfading; lookahead is one value per plugin
+- **Decision:** each `apply` builds a whole new limiter and sends it through the handover (as D90). The audio thread copies the release state across (`inherit`), runs both on the same input until the new delay line has filled, then crossfades over 10 ms and returns the old one. Lookahead is the longest among the groups, and the view writes every limiter control of the lookahead to all groups. The delay line is sized for 5 ms, so no change allocates on the audio thread.
+- **Alternatives:** changing the delay in place (a jump in the signal); rebuilding the chain for each change (100 ms of two whole chains); a lookahead per group (the channels would go out of time).
+- **Reason:** no step in the output, also when the latency changes. Both sides hold their ceiling, so the mix holds the higher of the two.
+- **Consequence:** when the latency changes, the two delays are mixed for 10 ms, which colours the sound that briefly.
+- **Verified:** `tests/limiter.rs` in `oxitone-core` (the click test fails with the crossfade removed), `tests/limiter_no_alloc.rs`; live, the largest sample step across lookahead changes equals the sine's own slope.
+
+## D95: true peak works inside the lookahead
+- **Decision:** a 3-phase, 16-tap interpolator adds the three values between samples to the detector, and the gain is held 4 samples on each side of a peak. Its delay and that hold come out of the lookahead, so the latency does not change. With lookahead Off, true peak has no effect (the view says it needs lookahead).
+- **Alternatives:** oversampling the audio path (several times the cost, and it changes the signal below the ceiling); adding the detector's delay to the latency (a latency that moves with a checkbox).
+- **Verified:** measured with `ebur128`: within 0.1 dB of the ceiling for band-limited material; worst case on full-scale test signals −0.933 dBTP for a −1 dB ceiling, where it is over +1 dBTP without true peak.
+
+## D96: the core's gain envelope smooths the distance to its target
+- **Decision:** `Envelope` in `dynamics::ballistics` holds the D89 smoothing, and `Dynamics`, `Gate` and `Limiter` use it.
+- **Alternatives:** a copy of the fix in each processor.
+- **Verified:** `a_long_release_reaches_its_target` (it stopped at −20.046 dB instead of −20 on the previous code).
+
+## D97: the output built-ins switch the limiter on
+- **Decision:** `builtin_profiles` takes the pipeline kind. The output built-ins Music, Movie, Game and Voice have the limiter on; Game with lookahead Off; Flat and the input built-ins do not.
+- **Alternatives:** leaving it bypassed everywhere until auto gain and the compressor exist (the built-ins' preamp already level-matches them, but Movie and Music boost the bass).
+- **Consequence:** built-ins are written once (D63), so this reaches new installs only.
