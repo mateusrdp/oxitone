@@ -20,8 +20,8 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M12 | done: limiter (PR into develop, stacked on PR #36) |
 | M13 | done: auto gain (PR into develop, stacked on PR #37) |
 | M14 | done: compressor (PR into develop, stacked on PR #38) |
-| M15 | noise reduction (PR into develop, stacked on PR #39) |
-| M16 | planned: mic auto gain and compressor |
+| M15 | done: noise reduction (PR into develop, stacked on PR #39) |
+| M16 | mic auto gain and compressor (PR into develop, stacked on PR #40) |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -373,3 +373,23 @@ Met by (M15; live on Xvfb, PipeWire 1.0.5 and WirePlumber 0.4.17, a virtual mono
 - Live latency: 1440 frames reported and measured at 48 kHz; 1764 reported and 1763 measured at 44.1 kHz, where the network's filtering moves the correlation peak by a sample.
 - Packages: the same linked libraries as before.
 - Render counter over 5 s: 309 frames with the view visible and streaming, 0 with the audio stopped, on another page, minimised or hidden.
+
+## M16: mic auto gain and compressor (S), input pipeline
+A talker comes out of OxiTone Input at a steady loudness, whether close to the microphone or far from it. Reuses the auto gain (M13), compressor (M14) and limiter (M12).
+
+- **Pipeline:** the three plugins join the input chain after the equalizers, in that order, bypassed by default.
+- **Voice defaults**, used by the input pipeline for a plugin a profile holds no settings for:
+  - Auto gain: target −20 LUFS (a new *Voice* target), *Speed* Fast, and enough *Max boost* for a talker at −40 dBFS.
+  - Compressor: *Medium*, sidechain high-pass at 100 Hz.
+  - Limiter: ceiling −1 dB, lookahead 2 ms.
+- **Pauses:** auto gain holds its gain, and measures nothing, while the noise gate ahead of it is closed or the input is under the silence threshold.
+- **Built-in:** a new input profile, *Microphone*, with noise reduction, noise gate, auto gain, compressor and limiter on, for new installs only.
+- **Engine:** our own auto gain. webrtc-audio-processing's AGC2 is considered only if it falls short on speech, after asking.
+
+Acceptance criteria
+- A test talker (recorded speech) at −40 and −15 dBFS RMS comes out of OxiTone Input, with the *Microphone* profile, within ±1 LU of the target, measured by the `ebur128` crate's or `ffmpeg`'s integrated loudness once the gain has settled.
+- No pumping in pauses: with a settled gain, a pause moves it by at most 0.5 dB, with room noise above the silence threshold and the gate closed, and with no gate and noise under the threshold.
+- The input pipeline has the three plugins after the equalizers; output profiles and defaults do not change.
+- No allocation on the audio thread over a run of the input chain (counting allocator).
+- End-to-end CPU and latency of the full input chain (noise reduction, gate, auto gain, compressor, limiter) are recorded in `docs/performance.md`; the reported latency equals the measured one.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green.
