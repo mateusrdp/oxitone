@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use oxitone_core::groups::{ALL, ChannelGroups};
 use oxitone_core::plugins::{
-    AutoGain, AutoGainSettings, BassEnhancer, GateSettings, GraphicEq, Limiter, LimiterSettings,
-    Lookahead, NoiseGate, ParametricEq, Speed, Target,
+    AutoGain, AutoGainSettings, BassEnhancer, Compressor, CompressorSettings, Detector,
+    GateSettings, GraphicEq, Limiter, LimiterSettings, Lookahead, NoiseGate, ParametricEq, Speed,
+    Target,
 };
 use oxitone_core::presets::{builtin_names, builtin_profiles};
 use oxitone_core::store::validate_name;
@@ -605,7 +606,14 @@ fn the_bass_enhancer_runs_on_the_output_only_and_input_profiles_keep_its_section
     let limiter = Limiter::INFO.id;
     assert_eq!(
         ids(PipelineKind::Output),
-        [GRAPHIC, PARAMETRIC, bass, AutoGain::INFO.id, limiter]
+        [
+            GRAPHIC,
+            PARAMETRIC,
+            bass,
+            AutoGain::INFO.id,
+            Compressor::INFO.id,
+            limiter
+        ]
     );
     assert_eq!(
         ids(PipelineKind::Input),
@@ -724,7 +732,7 @@ fn the_limiter_runs_on_the_output_last_and_input_profiles_keep_its_section() {
 }
 
 #[test]
-fn auto_gain_runs_on_the_output_before_the_limiter_and_input_profiles_keep_its_section() {
+fn auto_gain_runs_on_the_output_before_the_compressor_and_input_profiles_keep_its_section() {
     let registry = Registry::builtin();
     let auto_gain = AutoGain::INFO.id;
     let index = registry.index_of(auto_gain).unwrap();
@@ -733,7 +741,10 @@ fn auto_gain_runs_on_the_output_before_the_limiter_and_input_profiles_keep_its_s
 
     let mut profile = Profile::flat();
     let ids = ids_in(&profile, &registry, PipelineKind::Output);
-    assert_eq!(ids[ids.len() - 2..], [auto_gain, Limiter::INFO.id]);
+    assert_eq!(
+        ids[ids.len() - 3..],
+        [auto_gain, Compressor::INFO.id, Limiter::INFO.id]
+    );
     assert!(profile.is_bypassed(registry.get(auto_gain).unwrap()));
     let settings = AutoGainSettings {
         target: Target::Loud,
@@ -765,4 +776,33 @@ fn only_the_movie_built_in_of_the_output_runs_auto_gain() {
             assert_eq!(!profile.is_bypassed(plugin), on, "{name} on {kind:?}");
         }
     }
+}
+
+#[test]
+fn the_compressor_runs_on_the_output_only_and_input_profiles_keep_its_section() {
+    let registry = Registry::builtin();
+    let compressor = Compressor::INFO.id;
+    let index = registry.index_of(compressor).unwrap();
+    assert!(registry.runs_in(PipelineKind::Output, index));
+    assert!(!registry.runs_in(PipelineKind::Input, index));
+
+    let mut profile = Profile::flat();
+    assert!(profile.is_bypassed(registry.get(compressor).unwrap()));
+    let settings = CompressorSettings {
+        ratio: 6.0,
+        detector: Detector::Peak,
+        ..CompressorSettings::default()
+    };
+    profile
+        .set_group_settings(&registry, compressor, ALL, Box::new(settings))
+        .unwrap();
+    profile.set_bypassed(&registry, compressor, false).unwrap();
+    let json = profile.to_json().unwrap();
+    let back = Profile::from_json(&registry, json.clone()).unwrap();
+    assert_eq!(back.to_json().unwrap(), json);
+    assert_eq!(
+        json["plugins"][compressor]["groups"][ALL]["detector"],
+        "peak"
+    );
+    assert!(!ids_in(&back, &registry, PipelineKind::Input).contains(&compressor));
 }

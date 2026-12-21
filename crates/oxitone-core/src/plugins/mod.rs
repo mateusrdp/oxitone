@@ -4,6 +4,7 @@
 
 mod auto_gain;
 mod bass_enhancer;
+mod compressor;
 mod graphic_eq;
 #[cfg(any(test, feature = "test-plugins"))]
 pub mod latency_probe;
@@ -17,6 +18,13 @@ pub use auto_gain::{
 };
 pub use bass_enhancer::{
     BassEnhancer, BassProcessor, METER_BAND, METER_HARMONICS, REFERENCE_DBFS, compensation,
+};
+pub use compressor::{
+    Amount, Compressor, CompressorProcessor, CompressorSettings, Detector, MAKEUP_REFERENCE_DBFS,
+    MAX_COMPRESSOR_ATTACK_MS, MAX_COMPRESSOR_RELEASE_MS, MAX_COMPRESSOR_SIDECHAIN_HZ,
+    MAX_COMPRESSOR_THRESHOLD_DB, MAX_KNEE_DB, MAX_MAKEUP_DB, MAX_RATIO, METER_COMPRESSION,
+    METER_DETECTED, METER_TOTAL_GAIN, MIN_COMPRESSOR_ATTACK_MS, MIN_COMPRESSOR_RELEASE_MS,
+    MIN_COMPRESSOR_SIDECHAIN_HZ, MIN_COMPRESSOR_THRESHOLD_DB, MIN_KNEE_DB, MIN_RATIO,
 };
 pub use graphic_eq::GraphicEq;
 #[cfg(any(test, feature = "test-plugins"))]
@@ -42,6 +50,7 @@ pub fn register_builtin(registry: &mut Registry) {
     registry.register(BassEnhancer);
     registry.register(NoiseGate);
     registry.register(AutoGain);
+    registry.register(Compressor);
     registry.register(Limiter);
     // Default chain order per pipeline. The planned plugins slot in as in
     // `claude/plan-dynamics-and-voice.md`. The input chain starts with the
@@ -56,6 +65,8 @@ pub fn register_builtin(registry: &mut Registry) {
     registry.place(PipelineKind::Output, BassEnhancer::INFO.id);
     // After what changes the level, so that it corrects for it.
     registry.place(PipelineKind::Output, AutoGain::INFO.id);
+    // After auto gain, so that its thresholds meet a known loudness (D105).
+    registry.place(PipelineKind::Output, Compressor::INFO.id);
     // Last, so that nothing after it can raise a peak past its ceiling.
     registry.place(PipelineKind::Output, Limiter::INFO.id);
 }
