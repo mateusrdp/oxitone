@@ -2,7 +2,7 @@
 
 [Back to the manual](../manual.md)
 
-The limiter keeps the output under a level you choose, so that a boost in an equalizer or the bass enhancer cannot clip. It is on the Output tab only, at the end of the chain. The built-in Music, Movie, Game and Voice profiles of a new installation have it on.
+The limiter keeps the output under a level you choose, so that a boost in an equalizer or the bass enhancer cannot clip. It is on both tabs, at the end of the chain. On a new installation the Music, Movie, Game and Voice output profiles and the Microphone input profile have it on.
 
 ## Ceiling
 

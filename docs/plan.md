@@ -393,3 +393,11 @@ Acceptance criteria
 - No allocation on the audio thread over a run of the input chain (counting allocator).
 - End-to-end CPU and latency of the full input chain (noise reduction, gate, auto gain, compressor, limiter) are recorded in `docs/performance.md`; the reported latency equals the measured one.
 - All existing tests pass; fmt, clippy `-D warnings` and CI are green.
+
+Met by (M16; live on Xvfb, PipeWire 1.0.5 and WirePlumber 0.4.17, a virtual mono microphone and the release build)
+
+- Talker: five LibriVox sentences from Debian's `pocketsphinx-testdata`, twice over with 1.5 s pauses and room noise at −55 dBFS. At −40 and −15 dBFS active RMS (−41 and −16 LUFS), OxiTone Input measured −20.6 and −20.3 LUFS integrated from 10 s on (`ffmpeg`'s `ebur128`), and −20.8 and −19.7 LUFS over the whole clip.
+- Pauses: offline through the same chain, the gain moved 0.00 dB over 15 s pauses with noise from −65 to −30 dBFS. `oxitone-core/tests/voice_chain.rs` covers the gate, the silence threshold and reopening, with the chain without a gate as the negative control.
+- Pipeline, defaults and built-ins: `tests/profiles.rs`, `presets.rs` and `plugin.rs`. Gated groups: `oxitone-dsp/tests/auto_gain.rs`. Allocation: `tests/voice_chain_no_alloc.rs`.
+- Latency: 1536 frames reported (`pw-dump`) and measured (chirp pulses recorded before and after the chain) at 48 kHz.
+- CPU: `docs/performance.md`.

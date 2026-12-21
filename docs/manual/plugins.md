@@ -9,9 +9,9 @@ Each pipeline runs a chain of plugins, one after the other, from the top of the 
 - [Noise reduction](noise-reduction.md) (input only)
 - [Noise gate](noise-gate.md) (input only)
 - [Bass enhancer](bass-enhancer.md) (output only)
-- [Auto gain](auto-gain.md) (output only)
-- [Compressor](compressor.md) (output only)
-- [Limiter](limiter.md) (output only)
+- [Auto gain](auto-gain.md)
+- [Compressor](compressor.md)
+- [Limiter](limiter.md)
 
 Click a plugin's name to show its controls and its response curve on the right.
 

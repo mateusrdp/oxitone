@@ -2,7 +2,7 @@
 
 [Back to the manual](../manual.md)
 
-The compressor turns loud passages down and brings the rest up, so dialogue and effects, or a whole film at night, stay closer in level. It is on the Output tab only, between [auto gain](auto-gain.md) and the [limiter](limiter.md). The built-in Movie and Voice profiles of a new installation have it on.
+The compressor turns loud passages down and brings the rest up, so dialogue and effects, or a whole film at night, stay closer in level. It is on both tabs, between [auto gain](auto-gain.md) and the [limiter](limiter.md). On a new installation the Movie and Voice output profiles and the Microphone input profile have it on. On the Input tab its sidechain high-pass starts at 100 Hz instead of 80 Hz.
 
 ## Amount
 

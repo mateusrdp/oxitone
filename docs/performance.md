@@ -251,3 +251,24 @@ M7, the AppImage on `debian:sid` (its libpipewire 1.6 against the test session's
 | main (`AppRun`), `oxitone-pw`, `oxitone-saver`, `oxitone-signals`, `oxitone-tray-host`, zbus, `async-io`, `blocking-1`, Mesa `llvmpipe` | 0 ms |
 
 Packaging changes nothing at run time: the AppImage runs the same binary from its mount (or, with `APPIMAGE_EXTRACT_AND_RUN`, from an extracted copy). Package sizes: `.deb` 7.1 MB, `.rpm` 7.7 MB, AppImage 10.2 MB (zstd squashfs plus the runtime).
+
+## The input chain (M16)
+
+The *Microphone* built-in: noise reduction, noise gate, a flat graphic EQ, auto gain, compressor and limiter (2 ms lookahead).
+
+Per quantum of 1024 frames at 48 kHz (budget 21 333 µs), pink noise at −20 dBFS, mean and best of 3000 (`cargo test --release -p oxitone-core --test voice_chain_timing -- --nocapture`):
+
+| Channels | Mean | Best | Share of budget |
+|---:|---:|---:|---:|
+| 1 | 238 µs | 155 µs | 1.1 % |
+| 2 | 488 µs | 288 µs | 2.3 % |
+
+End to end, the release build with its window hidden, a mono virtual microphone playing speech and `pw-record` on OxiTone Input, CPU time of every thread over 30 s from `/proc`:
+
+| Profile | `pw-data-loop` | All other threads |
+|---|---:|---:|
+| *Microphone* | 600 ms (2.00 %) | 0 ms |
+| *Flat* | 30 ms (0.10 %) | 0 ms |
+
+Latency the chain adds at 48 kHz: **1536 frames (32 ms)**, reported and measured. Noise reduction is 1440 of them and the limiter's lookahead 96; the other plugins add none.
+
