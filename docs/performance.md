@@ -67,6 +67,17 @@ The first version of the graphic EQ solve took 400 µs. Two changes brought it d
 
 The detector and the gain apply scale with channels, the gain computer and ballistics do not, so 8 channels cost 1.1 to 2.2 times stereo. Fast `log2` and `exp2` against `std`, best of 3000 blocks of 1024 values: 0.46 ns against 2.91 ns, and 0.55 ns against 2.32 ns per value (D82). The dynamics core allocates nothing (`tests/dynamics_no_alloc.rs`).
 
+## Bass enhancer
+
+`cargo test --release -p oxitone-core --test bass_timing -- --nocapture`. Default settings (Amount 50 %, Scope 120 Hz, Floor 30 Hz, Drive +6 dB), pink noise at −18 dBFS, quantum of 1024 frames at 48 kHz (budget 21 333 µs). Best of 3000 quanta, development container (±15 % between runs):
+
+| State | 2 ch | 8 ch |
+|---|---:|---:|
+| Bypassed (asleep) | under 0.1 µs | 0.1 µs |
+| Active | 20.1 µs (0.094 %) | 53.2 µs (0.249 %) |
+
+The compensation (D85) runs once per distinct setting on every edit, on the control side: 3.3 ms best of 5. It does not run on the audio thread. The processor allocates nothing (`tests/bass_no_alloc.rs`). Live, the release app with the bass page visible and streaming rendered 309 frames in 5 s, and none in the other states (the table in the next section).
+
 ## Meters
 
 The audio thread's cost is one relaxed `AtomicU32` store per published value per quantum (D81). Checked on the release build in Xvfb (llvmpipe, no GPU), a stereo tone through the test probe:

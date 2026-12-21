@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use oxitone_core::groups::{ALL, ChannelGroups};
-use oxitone_core::plugins::{GraphicEq, ParametricEq};
+use oxitone_core::plugins::{BassEnhancer, GraphicEq, ParametricEq};
 use oxitone_core::presets::builtin_names;
 use oxitone_core::store::validate_name;
 use oxitone_core::{
@@ -12,6 +12,7 @@ use oxitone_core::{
     Follow, Grouping, PipelineKind, Profile, ProfileError, ProfileStore, Registry, Saver,
     StoreError,
 };
+use oxitone_dsp::bass::BassSettings;
 use oxitone_dsp::{FilterKind, GraphicSettings, ParametricBand, ParametricSettings};
 use serde_json::{Value, json};
 
@@ -471,9 +472,22 @@ fn ids(registry: &Registry, profile: &Profile) -> Vec<&'static str> {
         .collect()
 }
 
+/// The two EQs in both pipelines. The ordering tests do not depend on what
+/// else ships.
+fn eq_registry() -> Registry {
+    let mut registry = Registry::new();
+    registry.register(oxitone_core::Biquad::<GraphicEq>::new());
+    registry.register(oxitone_core::Biquad::<ParametricEq>::new());
+    for kind in PipelineKind::ALL {
+        registry.place(kind, GRAPHIC);
+        registry.place(kind, PARAMETRIC);
+    }
+    registry
+}
+
 #[test]
 fn plugins_run_in_registry_order_until_moved() {
-    let registry = Registry::builtin();
+    let registry = eq_registry();
     let mut profile = Profile::flat();
     assert_eq!(ids(&registry, &profile), [GRAPHIC, PARAMETRIC]);
     assert!(profile.to_json().unwrap().get("order").is_none());
@@ -495,7 +509,7 @@ fn plugins_run_in_registry_order_until_moved() {
 
 #[test]
 fn unlisted_plugins_follow_their_registry_neighbour_and_unknown_ids_are_kept() {
-    let mut registry = Registry::builtin();
+    let mut registry = eq_registry();
     registry.register(oxitone_core::Biquad::<Extra>::new());
     registry.place(PipelineKind::Output, "extra");
     let raw = json!({
@@ -568,4 +582,69 @@ fn each_pipeline_orders_its_own_plugins_and_profiles_keep_the_rest() {
     let json = profile.to_json().unwrap();
     assert!(json["plugins"].get("extra").is_some());
     assert_eq!(names(&profile, PipelineKind::Output), [PARAMETRIC, GRAPHIC]);
+}
+
+#[test]
+fn the_bass_enhancer_runs_on_the_output_only_and_input_profiles_keep_its_section() {
+    let registry = Registry::builtin();
+    let bass = BassEnhancer::INFO.id;
+    let index = registry.index_of(bass).unwrap();
+    assert!(registry.runs_in(PipelineKind::Output, index));
+    assert!(!registry.runs_in(PipelineKind::Input, index));
+    let profile = Profile::flat();
+    let ids = |kind| -> Vec<&'static str> {
+        profile
+            .chain_order(&registry, kind)
+            .into_iter()
+            .map(|i| registry.iter().nth(i).unwrap().info().id)
+            .collect()
+    };
+    assert_eq!(ids(PipelineKind::Output), [GRAPHIC, PARAMETRIC, bass]);
+    assert_eq!(ids(PipelineKind::Input), [GRAPHIC, PARAMETRIC]);
+
+    // Off until a profile turns it on, so profiles from before sound the same.
+    let plugin = registry.get(bass).unwrap();
+    assert!(profile.is_bypassed(plugin));
+
+    // A profile edited on the output keeps its section when it is used as
+    // an input profile, and writes it back unchanged.
+    let mut profile = Profile::flat();
+    let settings = BassSettings {
+        amount: 0.8,
+        scope_hz: 150.0,
+        ..BassSettings::default()
+    };
+    profile
+        .set_group_settings(&registry, bass, ALL, Box::new(settings))
+        .unwrap();
+    profile.set_bypassed(&registry, bass, false).unwrap();
+    let json = profile.to_json().unwrap();
+    let back = Profile::from_json(&registry, json.clone()).unwrap();
+    assert_eq!(back.to_json().unwrap(), json);
+    assert_eq!(json["plugins"][bass]["bypass"], json!(false));
+    assert_eq!(
+        ids_in(&back, &registry, PipelineKind::Input),
+        [GRAPHIC, PARAMETRIC]
+    );
+}
+
+fn ids_in(profile: &Profile, registry: &Registry, kind: PipelineKind) -> Vec<&'static str> {
+    profile
+        .chain_order(registry, kind)
+        .into_iter()
+        .map(|i| registry.iter().nth(i).unwrap().info().id)
+        .collect()
+}
+
+#[test]
+fn out_of_range_bass_settings_are_held_to_their_ranges_on_load() {
+    let registry = Registry::builtin();
+    let plugin = registry.get(BassEnhancer::INFO.id).unwrap();
+    let decoded = plugin
+        .decode_settings(1, json!({"amount": 7.0, "scope_hz": 5.0, "drive_db": 90.0}))
+        .unwrap();
+    let s = decoded.as_any().downcast_ref::<BassSettings>().unwrap();
+    assert_eq!((s.amount, s.scope_hz, s.drive_db), (1.0, 50.0, 12.0));
+    // Missing fields take their defaults.
+    assert_eq!(s.harmonics, BassSettings::default().harmonics);
 }
