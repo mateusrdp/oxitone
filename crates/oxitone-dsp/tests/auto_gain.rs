@@ -119,8 +119,9 @@ fn silence_and_noise_under_the_threshold_leave_the_gain_where_it_is() {
         pink(2, 5.0, -75.0),
         pink(2, 5.0, -63.0),
     ] {
-        // The block the sound stopped in is still audible.
-        run(&mut engine, &mut part(&quiet, 0.0..0.2));
+        // The block the sound stopped in is still audible, and counts one
+        // block later.
+        run(&mut engine, &mut part(&quiet, 0.0..0.3));
         let held = engine.levels().gain_db;
         run(&mut engine, &mut quiet);
         assert_eq!(engine.levels().gain_db, held);
@@ -215,7 +216,8 @@ fn the_window_is_the_crates_short_term_loudness() {
     for s in data.iter_mut().flat_map(|c| &mut c[4 * FS as usize..]) {
         *s *= 3.0;
     }
-    let expected = short_term(&data);
+    // The window runs one block behind.
+    let expected = short_term(&part(&data, 0.0..6.9));
     let mut engine = stereo(params(-18.0));
     run(&mut engine, &mut data.clone());
     let measured = f64::from(engine.levels().loudness_lufs);
@@ -284,4 +286,46 @@ fn a_resumed_instance_starts_from_the_published_levels() {
     assert!((engine.levels().loudness_lufs + 30.0).abs() < 1e-3);
     run(&mut engine, &mut pink(2, 6.0, -30.0));
     assert!((engine.levels().gain_db - 12.0).abs() < 0.5);
+}
+
+/// Plays `data` as a volume control at `volume` hands it over, reporting the
+/// volume `lag` frames after the audio changed.
+fn run_at_volume(engine: &mut AutoGain, data: &mut [Vec<f32>], volume: f32, lag: usize) {
+    data.iter_mut().flatten().for_each(|s| *s *= volume);
+    let late = lag.min(data[0].len());
+    let mut head: Vec<Vec<f32>> = data.iter().map(|c| c[..late].to_vec()).collect();
+    run(engine, &mut head);
+    engine.set_volume(volume);
+    let mut tail: Vec<Vec<f32>> = data.iter().map(|c| c[late..].to_vec()).collect();
+    run(engine, &mut tail);
+    for (channel, (head, tail)) in data.iter_mut().zip(head.into_iter().zip(tail)) {
+        *channel = [head, tail].concat();
+    }
+}
+
+#[test]
+fn a_volume_ahead_of_the_input_is_kept() {
+    let mut engine = stereo(params(-18.0));
+    let mut data = pink(2, 10.0, -23.0);
+    run(&mut engine, &mut data);
+    let settled = engine.levels();
+    // Down and back up by 24 dB, reported half a block after the audio.
+    for volume in [0.063, 1.0] {
+        let data = pink(2, 7.0, -23.0);
+        for chunk in 0..20 {
+            let from = f64::from(chunk) * 0.2;
+            let lag = if chunk == 0 { 2400 } else { 0 };
+            run_at_volume(&mut engine, &mut part(&data, from..from + 0.2), volume, lag);
+            let gain = engine.levels().gain_db;
+            assert!(
+                (gain - settled.gain_db).abs() <= 0.5,
+                "gain moved from {} to {gain} at volume {volume}",
+                settled.gain_db
+            );
+        }
+        let mut rest = part(&data, 4.0..7.0);
+        run_at_volume(&mut engine, &mut rest, volume, 0);
+        let out = short_term(&rest) - 20.0 * f64::from(volume).log10();
+        assert!((out + 18.0).abs() <= 0.5, "{out:.2} at volume {volume}");
+    }
 }

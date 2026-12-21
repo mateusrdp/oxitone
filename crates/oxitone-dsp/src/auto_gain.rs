@@ -3,7 +3,9 @@
 //! Every 100 ms a group's BS.1770 loudness over the last 3 s of audible
 //! material sets the gain it should have; the gain moves there no faster
 //! than the chosen rate and stays where it is over silence (D99). The
-//! measurement is of the input, so there is no feedback loop.
+//! measurement is of the input, so there is no feedback loop. A volume applied
+//! ahead of the input is taken back out of the measurement, so that the gain
+//! does not undo it (D104).
 
 use ebur128::{Channel, EbuR128, Mode};
 use multiversion::multiversion;
@@ -98,6 +100,10 @@ struct Group {
     /// `None` while switched off.
     meter: Option<Box<EbuR128>>,
     window: Window,
+    /// Loudness of the last block, counted once the next one is complete.
+    held: Option<f64>,
+    /// Input volume at the last block end, in dB.
+    volume_db: f32,
     /// Frames until the current block is complete.
     block_left: usize,
     /// Whether the last complete block was above the silence threshold.
@@ -118,7 +124,7 @@ impl Group {
         let _ = meter.add_frames_planar_f32(&planes[..self.measured.len()]);
     }
 
-    fn end_block(&mut self) {
+    fn end_block(&mut self, volume_db: f32) {
         let Some(meter) = &mut self.meter else {
             return;
         };
@@ -128,9 +134,21 @@ impl Group {
         if loudness.is_nan() || loudness == f64::INFINITY {
             // A non-finite sample would otherwise stay in the filters.
             meter.reset();
+            self.held = None;
             self.audible = false;
             return;
         }
+        // The volume is reported apart from the audio it scales, so the blocks
+        // around a change cannot be matched to it: they are dropped, which
+        // takes holding each block until the next one is complete.
+        if volume_db != self.volume_db {
+            self.volume_db = volume_db;
+            self.held = None;
+            return;
+        }
+        let Some(loudness) = self.held.replace(loudness - f64::from(volume_db)) else {
+            return;
+        };
         self.audible = loudness > f64::from(SILENCE_LUFS);
         if self.audible {
             self.window
@@ -197,6 +215,8 @@ pub struct AutoGain {
     /// Frames in a 100 ms block.
     block: usize,
     groups: Vec<Group>,
+    /// Volume already applied to the input, in dB.
+    volume_db: f32,
 }
 
 impl AutoGain {
@@ -233,6 +253,8 @@ impl AutoGain {
                 params,
                 meter,
                 window: Window::EMPTY,
+                held: None,
+                volume_db: 0.0,
                 block_left: block,
                 audible: false,
                 gain_db: 0.0,
@@ -245,6 +267,7 @@ impl AutoGain {
             sample_rate: sample_rate as f32,
             block,
             groups: built,
+            volume_db: 0.0,
         }
     }
 
@@ -276,7 +299,9 @@ impl AutoGain {
                 }
                 if same.params.enabled {
                     group.window = same.window;
+                    group.held = same.held;
                 }
+                group.volume_db = same.volume_db;
                 group.gain_db = same.gain_db;
             } else if let Some(from) = old
                 .groups
@@ -286,9 +311,17 @@ impl AutoGain {
                 if from.params.enabled {
                     group.window = from.window;
                 }
+                group.volume_db = from.volume_db;
                 group.gain_db = from.gain_db;
             }
         }
+    }
+
+    /// Sets the linear gain already applied to the input, such as a volume
+    /// control's.
+    pub fn set_volume(&mut self, linear: f32) {
+        // The floor keeps a volume of zero finite.
+        self.volume_db = 20.0 * linear.max(1e-6).log10();
     }
 
     /// Whether any group is switched on.
@@ -313,7 +346,7 @@ impl AutoGain {
                 group.block_left -= n;
                 if group.block_left == 0 {
                     group.block_left = self.block;
-                    group.end_block();
+                    group.end_block(self.volume_db);
                 }
                 start += n;
             }
