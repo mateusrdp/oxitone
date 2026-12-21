@@ -9,6 +9,7 @@ import { View as BassEnhancer } from "bass_enhancer.slint";
 import { View as NoiseGate } from "noise_gate.slint";
 import { View as Limiter } from "limiter.slint";
 import { View as AutoGain } from "auto_gain.slint";
+import { View as Compressor } from "compressor.slint";
 import { View as LatencyProbe } from "latency_probe.slint";
 import { Palette } from "std-widgets.slint";
 
@@ -22,6 +23,7 @@ export component PluginView inherits Rectangle {
     if plugin-id == "noise_gate": NoiseGate { }
     if plugin-id == "limiter": Limiter { }
     if plugin-id == "auto_gain": AutoGain { }
+    if plugin-id == "compressor": Compressor { }
     if plugin-id == "latency_probe": LatencyProbe { }
     if !has-view: Text {
         text: "This plugin has no settings to show.";

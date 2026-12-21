@@ -5,6 +5,7 @@
 
 mod auto_gain;
 mod bass_enhancer;
+mod compressor;
 mod graphic_eq;
 #[cfg(feature = "test-plugins")]
 mod latency_probe;
@@ -44,6 +45,7 @@ pub fn all() -> Vec<Box<dyn PluginUi>> {
     vec![
         Box::new(auto_gain::AutoGainView),
         Box::new(bass_enhancer::BassEnhancerView),
+        Box::new(compressor::CompressorView::default()),
         Box::new(graphic_eq::GraphicEqView),
         Box::new(limiter::LimiterView),
         Box::new(noise_gate::NoiseGateView),

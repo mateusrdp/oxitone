@@ -24,6 +24,7 @@ Settings → **Manual** opens this page for the version you have installed.
 | [Graphic EQ](manual/graphic-eq.md) | 32 sliders at 1/3-octave centres, preamp, range, flatten |
 | [Auto gain](manual/auto-gain.md) | Bringing quiet and loud material to a similar loudness |
 | [Bass enhancer](manual/bass-enhancer.md) | Adding harmonics of the bass so small speakers suggest it |
+| [Compressor](manual/compressor.md) | Evening out loud and quiet passages |
 | [Limiter](manual/limiter.md) | Holding the output under a ceiling, so boosts cannot clip |
 | [Noise gate](manual/noise-gate.md) | Turning the microphone down between words, with the threshold set over a live level |
 | [Parametric EQ](manual/parametric-eq.md) | Unlimited bands of eight filter types, edited in the table, with knobs or directly on the curve |

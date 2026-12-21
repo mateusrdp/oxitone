@@ -15,13 +15,14 @@ pub const SIZE: f32 = 240.0;
 
 const CURVE: [u8; 4] = [79, 157, 255, 255];
 
-/// Output level in dB for `input_db`, with the curve's reduction applied.
-fn output_db(curve: &Curve, input_db: f32) -> f32 {
-    input_db + curve.gain_db(input_db)
+/// Output level in dB for `input_db`: the curve's reduction and the make-up.
+fn output_db(curve: &Curve, makeup_db: f32, input_db: f32) -> f32 {
+    input_db + curve.gain_db(input_db) + makeup_db
 }
 
-/// Renders `curve` into a square image of `SIZE × scale` device pixels.
-pub fn render(curve: &Curve, scale: f32) -> Image {
+/// Renders `curve` with `makeup_db` added into a square image of
+/// `SIZE × scale` device pixels.
+pub fn render(curve: &Curve, makeup_db: f32, scale: f32) -> Image {
     let side = (SIZE * scale).round().max(1.0) as u32;
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(side, side);
     if let Some(mut pixmap) = PixmapMut::from_bytes(buffer.make_mut_bytes(), side, side) {
@@ -29,7 +30,7 @@ pub fn render(curve: &Curve, scale: f32) -> Image {
         let mut path = PathBuilder::with_capacity(side as usize, side as usize);
         for column in 0..side {
             let input = -SPAN_DB + SPAN_DB * (column as f32 + 0.5) / extent;
-            let output = output_db(curve, input).max(-SPAN_DB);
+            let output = output_db(curve, makeup_db, input).max(-SPAN_DB);
             let x = column as f32 + 0.5;
             let y = extent * (-output / SPAN_DB);
             if column == 0 {
@@ -66,13 +67,14 @@ mod tests {
 
     #[test]
     fn output_follows_the_ratio_above_the_threshold() {
-        assert_eq!(output_db(&CURVE, -40.0), -40.0);
-        assert!((output_db(&CURVE, 0.0) - -22.5).abs() < 1e-4);
+        assert_eq!(output_db(&CURVE, 0.0, -40.0), -40.0);
+        assert!((output_db(&CURVE, 0.0, 0.0) - -22.5).abs() < 1e-4);
+        assert_eq!(output_db(&CURVE, 6.0, -40.0), -34.0);
     }
 
     #[test]
     fn the_image_is_square_at_device_resolution() {
-        let image = render(&CURVE, 1.5);
+        let image = render(&CURVE, 0.0, 1.5);
         assert_eq!(image.size().width, 360);
         assert_eq!(image.size().height, 360);
     }

@@ -4,6 +4,7 @@ import { TransferView } from "../transfer.slint";
 
 export global LatencyProbeUi {
     in-out property <int> frames;
+    in property <image> curve;
     callback set-frames(int);
 }
 
@@ -45,6 +46,7 @@ export component View inherits VerticalLayout {
 
     TransferView {
         level-slot: 0;
-        reduction-slot: 1;
+        gain-slot: 1;
+        curve: LatencyProbeUi.curve;
     }
 }

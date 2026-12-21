@@ -1,4 +1,4 @@
-import { ComboBox, Palette } from "std-widgets.slint";
+import { Choice } from "../choice.slint";
 import { MeterStrip } from "../meter.slint";
 import { ParamRow } from "../param_row.slint";
 
@@ -17,30 +17,6 @@ export global AutoGainUi {
     callback set-speed(int);
     // The slider was released: its next drag is a new undo step.
     callback checkpoint();
-}
-
-component Choice inherits HorizontalLayout {
-    in property <string> label;
-    in property <[string]> model;
-    in-out property <int> index <=> box.current-index;
-    callback chosen(int);
-
-    spacing: 8px;
-
-    Text {
-        width: 110px;
-        text: root.label;
-        vertical-alignment: center;
-        color: Palette.foreground;
-    }
-
-    box := ComboBox {
-        model: root.model;
-        selected => {
-            root.chosen(self.current-index);
-        }
-        accessible-label: root.label;
-    }
 }
 
 export component View inherits VerticalLayout {

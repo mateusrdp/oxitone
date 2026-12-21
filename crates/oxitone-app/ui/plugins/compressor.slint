@@ -1,0 +1,244 @@
+import { Button, CheckBox, Palette } from "std-widgets.slint";
+import { Choice } from "../choice.slint";
+import { MeterStrip } from "../meter.slint";
+import { ParamRow } from "../param_row.slint";
+import { TransferView } from "../transfer.slint";
+
+export global CompressorUi {
+    // Bound two-way: a drag would otherwise replace a one-way binding, and
+    // later pushes from Rust would not show.
+    in-out property <float> threshold;
+    in-out property <float> ratio;
+    in-out property <float> knee;
+    in-out property <float> attack;
+    in-out property <float> release;
+    in-out property <float> sidechain;
+    in-out property <float> makeup;
+    in-out property <bool> auto-makeup;
+    in-out property <int> detector;
+    // Position in `amounts` of the curve as set; -1 for a custom one.
+    in property <int> amount;
+    in property <image> curve;
+    // Choices and ranges, from the plugin's constants.
+    in property <[string]> amounts;
+    in property <[string]> detectors;
+    in property <float> min-threshold;
+    in property <float> max-threshold;
+    in property <float> min-ratio;
+    in property <float> max-ratio;
+    in property <float> min-knee;
+    in property <float> max-knee;
+    in property <float> min-attack;
+    in property <float> max-attack;
+    in property <float> min-release;
+    in property <float> max-release;
+    in property <float> min-sidechain;
+    in property <float> max-sidechain;
+    in property <float> max-makeup;
+    // Kept here, not in the view: the view is built again whenever another
+    // plugin was selected in between.
+    in-out property <bool> advanced;
+    callback set-amount(int);
+    callback set-threshold(float);
+    callback set-ratio(float);
+    callback set-knee(float);
+    callback set-attack(float);
+    callback set-release(float);
+    callback set-sidechain(float);
+    callback set-makeup(float);
+    callback set-auto-makeup(bool);
+    callback set-detector(int);
+    // A slider was released: its next drag is a new undo step.
+    callback checkpoint();
+}
+
+export component View inherits VerticalLayout {
+    spacing: 10px;
+    alignment: start;
+
+    // The one control most people need.
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+
+        Text {
+            width: 130px;
+            text: "Amount";
+            vertical-alignment: center;
+            color: Palette.foreground;
+        }
+
+        for name[index] in CompressorUi.amounts: Button {
+            text: name;
+            primary: CompressorUi.amount == index;
+            clicked => {
+                CompressorUi.set-amount(index);
+            }
+        }
+
+        if CompressorUi.amount < 0: Text {
+            text: "Custom";
+            vertical-alignment: center;
+            color: Palette.foreground;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+
+        VerticalLayout {
+            alignment: start;
+
+            TransferView {
+                level-slot: 0;
+                gain-slot: 2;
+                curve: CompressorUi.curve;
+            }
+        }
+
+        VerticalLayout {
+            spacing: 6px;
+            alignment: start;
+            horizontal-stretch: 1;
+
+            MeterStrip {
+                slot: 1;
+                label: "Gain reduction";
+                reduction: true;
+                span: 24;
+            }
+
+            CheckBox {
+                text: "Advanced";
+                checked <=> CompressorUi.advanced;
+            }
+
+            if CompressorUi.advanced: VerticalLayout {
+                spacing: 2px;
+
+                ParamRow {
+                    label: "Threshold";
+                    minimum: CompressorUi.min-threshold;
+                    maximum: CompressorUi.max-threshold;
+                    step: 0.5;
+                    value <=> CompressorUi.threshold;
+                    value-text: Math.round(CompressorUi.threshold * 10) / 10 + " dB";
+                    changed(v) => {
+                        CompressorUi.set-threshold(v);
+                    }
+                    released => {
+                        CompressorUi.checkpoint();
+                    }
+                }
+
+                ParamRow {
+                    label: "Ratio";
+                    minimum: CompressorUi.min-ratio;
+                    maximum: CompressorUi.max-ratio;
+                    step: 0.1;
+                    value <=> CompressorUi.ratio;
+                    value-text: Math.round(CompressorUi.ratio * 10) / 10 + " : 1";
+                    changed(v) => {
+                        CompressorUi.set-ratio(v);
+                    }
+                    released => {
+                        CompressorUi.checkpoint();
+                    }
+                }
+
+                ParamRow {
+                    label: "Knee";
+                    minimum: CompressorUi.min-knee;
+                    maximum: CompressorUi.max-knee;
+                    step: 0.5;
+                    value <=> CompressorUi.knee;
+                    value-text: Math.round(CompressorUi.knee * 10) / 10 + " dB";
+                    changed(v) => {
+                        CompressorUi.set-knee(v);
+                    }
+                    released => {
+                        CompressorUi.checkpoint();
+                    }
+                }
+
+                ParamRow {
+                    label: "Attack";
+                    minimum: CompressorUi.min-attack;
+                    maximum: CompressorUi.max-attack;
+                    step: 1;
+                    value <=> CompressorUi.attack;
+                    value-text: Math.round(CompressorUi.attack * 10) / 10 + " ms";
+                    changed(v) => {
+                        CompressorUi.set-attack(v);
+                    }
+                    released => {
+                        CompressorUi.checkpoint();
+                    }
+                }
+
+                ParamRow {
+                    label: "Release";
+                    minimum: CompressorUi.min-release;
+                    maximum: CompressorUi.max-release;
+                    step: 10;
+                    value <=> CompressorUi.release;
+                    value-text: Math.round(CompressorUi.release) + " ms";
+                    changed(v) => {
+                        CompressorUi.set-release(v);
+                    }
+                    released => {
+                        CompressorUi.checkpoint();
+                    }
+                }
+
+                ParamRow {
+                    label: "Sidechain high-pass";
+                    minimum: CompressorUi.min-sidechain;
+                    maximum: CompressorUi.max-sidechain;
+                    step: 1;
+                    value <=> CompressorUi.sidechain;
+                    value-text: Math.round(CompressorUi.sidechain) + " Hz";
+                    changed(v) => {
+                        CompressorUi.set-sidechain(v);
+                    }
+                    released => {
+                        CompressorUi.checkpoint();
+                    }
+                }
+
+                Choice {
+                    label: "Detector";
+                    model: CompressorUi.detectors;
+                    index <=> CompressorUi.detector;
+                    chosen(i) => {
+                        CompressorUi.set-detector(i);
+                    }
+                }
+
+                ParamRow {
+                    label: "Make-up gain";
+                    enabled: !CompressorUi.auto-makeup;
+                    minimum: 0;
+                    maximum: CompressorUi.max-makeup;
+                    step: 0.5;
+                    value <=> CompressorUi.makeup;
+                    value-text: Math.round(CompressorUi.makeup * 10) / 10 + " dB";
+                    changed(v) => {
+                        CompressorUi.set-makeup(v);
+                    }
+                    released => {
+                        CompressorUi.checkpoint();
+                    }
+                }
+
+                CheckBox {
+                    text: "Auto make-up gain";
+                    checked <=> CompressorUi.auto-makeup;
+                    toggled => {
+                        CompressorUi.set-auto-makeup(self.checked);
+                    }
+                }
+            }
+        }
+    }
+}
