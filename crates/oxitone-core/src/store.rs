@@ -41,6 +41,14 @@ pub enum PipelineKind {
 impl PipelineKind {
     pub const ALL: [PipelineKind; 2] = [PipelineKind::Output, PipelineKind::Input];
 
+    /// Position in [`PipelineKind::ALL`], to index per-pipeline tables.
+    pub fn index(self) -> usize {
+        match self {
+            PipelineKind::Output => 0,
+            PipelineKind::Input => 1,
+        }
+    }
+
     fn dir_name(self) -> &'static str {
         match self {
             PipelineKind::Output => "output",
@@ -218,6 +226,9 @@ pub struct AppState {
     /// A system tray appeared during the last run.
     #[serde(default)]
     pub tray_seen: bool,
+    /// The plugin list leaves out bypassed plugins (except the selected one).
+    #[serde(default)]
+    pub hide_bypassed: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -260,6 +271,7 @@ impl Default for AppState {
             color_scheme: ColorScheme::default(),
             start_hidden: false,
             tray_seen: false,
+            hide_bypassed: false,
             extra: Map::new(),
         }
     }
@@ -303,10 +315,6 @@ pub struct ProfileStore {
 impl ProfileStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         ProfileStore { root: root.into() }
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
     }
 
     pub fn profile_dir(&self, kind: PipelineKind) -> PathBuf {
@@ -449,7 +457,7 @@ impl ProfileStore {
             return Ok(false);
         }
         fs::create_dir_all(&dir).map_err(io_error(&dir))?;
-        for (name, profile) in builtin_profiles(registry) {
+        for (name, profile) in builtin_profiles(registry, kind) {
             self.save(kind, name, &profile)?;
         }
         Ok(true)

@@ -12,6 +12,8 @@ export global GraphicEqUi {
     callback set-preamp(float);
     callback set-range(int);
     callback flatten();
+    // A slider was released: its next drag is a new undo step.
+    callback checkpoint();
 }
 
 component BandSlider inherits VerticalLayout {
@@ -38,6 +40,9 @@ component BandSlider inherits VerticalLayout {
         step: 0.5;
         changed(v) => {
             root.changed(v);
+        }
+        released => {
+            GraphicEqUi.checkpoint();
         }
     }
 

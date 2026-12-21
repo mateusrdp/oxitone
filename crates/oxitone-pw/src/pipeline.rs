@@ -30,7 +30,7 @@ use pipewire::spa::param::ParamType;
 use pipewire::spa::pod::Pod;
 
 use crate::engine::{Device, Event, Scheduler};
-use crate::filter::{DspFilter, FilterConfig};
+use crate::filter::{DspFilter, FilterConfig, FilterState};
 use crate::graph::{CardDevice, Graph, NodeInfo, OWN_NODE_PREFIX, PortDirection, match_ports};
 use crate::volume::{MIN_GAIN, props_pod};
 
@@ -395,6 +395,8 @@ struct ChainSlot {
     filter: DspFilter,
     chain_sender: StateSender<Chain>,
     chain_rate: u32,
+    /// Latency in frames the filter announces; a new filter starts at 0.
+    latency: u32,
 }
 
 pub struct Pipeline {
@@ -467,9 +469,34 @@ impl Pipeline {
     }
 
     /// Applies a profile to the running chain (and to chains built later).
-    /// New coefficients reach the audio thread lock-free and crossfade in.
+    /// New coefficients reach the audio thread lock-free and crossfade in;
+    /// a new plugin order arrives as a new chain that crossfades in.
     pub fn set_profile(&mut self, profile: Profile) {
-        self.controller.set_profile(profile);
+        let reordered = self.controller.set_profile(profile);
+        if let (Some(chain), Some(slot)) = (reordered, self.chain.as_mut()) {
+            slot.chain_sender.send(chain);
+        }
+        self.sync_latency();
+    }
+
+    /// Tells the graph the chain's latency if it differs from what the
+    /// filter announces. Called wherever the chain or its settings change,
+    /// on this thread, so nothing watches the audio thread for it.
+    fn sync_latency(&mut self) {
+        let frames = u32::try_from(self.controller.latency()).unwrap_or(u32::MAX);
+        let Some(slot) = self.chain.as_mut() else {
+            return;
+        };
+        if slot.latency == frames {
+            return;
+        }
+        match slot.filter.set_latency(frames) {
+            Ok(()) => {
+                log::info!("{:?} latency {frames} frames", self.spec.kind);
+                slot.latency = frames;
+            }
+            Err(e) => log::error!("cannot update the latency: {e}"),
+        }
     }
 
     /// Changes the device selection. Takes effect at the next
@@ -505,19 +532,20 @@ impl Pipeline {
         self.report_devices(graph);
         self.record_choice(defaults);
         update_choices(&mut self.history, graph, kind);
-        let target = self.select_target(graph, defaults);
-        if let Some(target) = target {
-            self.report_target(target, graph.device_layout(target.id, kind));
+        let target = self
+            .select_target(graph, defaults)
+            .map(|node| (node, graph.device_layout(node.id, kind)));
+        if let Some((node, layout)) = &target {
+            self.report_target(node, layout);
         }
         if !self.enabled {
             self.retire_all(graph, defaults, metadata);
             return;
         }
-        let Some(target) = target else {
+        let Some((target, layout)) = target else {
             self.drop_links();
             return;
         };
-        let layout = graph.device_layout(target.id, kind);
         if layout.is_empty() {
             // Ports not announced yet; the next registry batch retriggers.
             return;
@@ -550,6 +578,13 @@ impl Pipeline {
         self.apply_links(desired);
 
         let device_gain = graph.volume(target.id);
+        // A sink's volume scales its monitor ports, which feed the chain. A
+        // source's volume is applied after it.
+        if self.spec.cancels_device_volume
+            && let Some(volume) = graph.volume(node_id)
+        {
+            self.controller.set_source_volume(volume);
+        }
         if self.spec.cancels_device_volume {
             let gain = device_gain.unwrap_or(1.0).max(MIN_GAIN);
             self.controller.set_output_gain(gain.recip());
@@ -698,20 +733,21 @@ impl Pipeline {
 
     /// Tells the application about the target once its ports are known,
     /// and again whenever the target or its layout changes.
-    fn report_target(&mut self, node: &NodeInfo, layout: ChannelLayout) {
-        if layout.is_empty() {
+    fn report_target(&mut self, node: &NodeInfo, layout: &ChannelLayout) {
+        let reported = self
+            .reported_target
+            .as_ref()
+            .is_some_and(|(name, l)| *name == node.name && l == layout);
+        if layout.is_empty() || reported {
             return;
         }
-        let current = (node.name.clone(), layout);
-        if self.reported_target.as_ref() != Some(&current) {
-            (self.events)(Event::Device {
-                kind: self.spec.kind,
-                name: node.name.clone(),
-                description: node.description.clone(),
-                layout: current.1.clone(),
-            });
-            self.reported_target = Some(current);
-        }
+        (self.events)(Event::Device {
+            kind: self.spec.kind,
+            name: node.name.clone(),
+            description: node.description.clone(),
+            layout: layout.clone(),
+        });
+        self.reported_target = Some((node.name.clone(), layout.clone()));
     }
 
     /// While the pipeline is off: hands the system default to the target, so
@@ -840,12 +876,17 @@ impl Pipeline {
             .controller
             .build(f64::from(INITIAL_RATE), MAX_FRAMES, layout);
         let scheduler = self.scheduler.clone();
+        let (events, kind) = (self.events.clone(), self.spec.kind);
         let config = FilterConfig {
             node_name: self.spec.filter_name,
             description: self.spec.filter_description,
         };
         match DspFilter::new(&self.core, &config, layout.clone(), chain, move |state| {
             log::debug!("filter state: {state:?}");
+            events(Event::Streaming {
+                kind,
+                streaming: state == FilterState::Streaming,
+            });
             scheduler.request();
         }) {
             Ok((filter, chain_sender)) => {
@@ -853,7 +894,9 @@ impl Pipeline {
                     filter,
                     chain_sender,
                     chain_rate: INITIAL_RATE,
+                    latency: 0,
                 });
+                self.sync_latency();
             }
             Err(e) => log::error!("cannot create filter: {e}"),
         }
@@ -878,6 +921,8 @@ impl Pipeline {
         slot.chain_sender.send(chain);
         log::info!("{:?} chain prepared for {rate} Hz", self.spec.kind);
         slot.chain_rate = rate;
+        // Latencies given in time (a lookahead) change in frames with the rate.
+        self.sync_latency();
         (self.events)(Event::SampleRate {
             kind: self.spec.kind,
             rate,

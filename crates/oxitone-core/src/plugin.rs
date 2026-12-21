@@ -13,6 +13,7 @@
 //! persistence and host stay unchanged.
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::marker::PhantomData;
 
@@ -23,7 +24,9 @@ use serde_json::Value;
 
 use crate::handover::StateSender;
 use crate::layout::ChannelLayout;
+use crate::meters::MeterWriter;
 use crate::processor::{BankProcessor, Processor};
+use crate::store::PipelineKind;
 
 /// Identity of a plugin. `id` is persisted and must never change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,11 +131,14 @@ pub trait Plugin: Send + Sync {
 
     /// Creates the real-time processor for a chain at `sample_rate` over
     /// `layout`, starting from `initial`, and the control that updates it.
+    /// A processor with something to show keeps `meters` and publishes to
+    /// it once per quantum.
     fn instantiate(
         &self,
         sample_rate: f64,
         layout: &ChannelLayout,
         initial: ChannelSettings<'_>,
+        meters: MeterWriter,
     ) -> (Box<dyn Processor>, Box<dyn PluginControl>);
 
     /// The plugin's analytic frequency response at `sample_rate`, for
@@ -157,6 +163,18 @@ pub trait PluginControl: Send {
     /// Computes new processor state and hands it to the audio thread, where
     /// it replaces the current state with a click-free transition.
     fn apply(&mut self, settings: ChannelSettings<'_>);
+
+    /// Frames of delay the processor reports once it has taken the settings
+    /// last given to `apply` (or the initial ones). The control side reads
+    /// this to tell the graph about a change in latency without waiting for
+    /// the audio thread.
+    fn latency(&self) -> usize {
+        0
+    }
+
+    /// The linear gain a volume control applies ahead of the chain, for
+    /// processors that judge the level of the material.
+    fn set_source_volume(&mut self, _linear: f32) {}
 }
 
 /// A plugin implemented as a biquad cascade per channel.
@@ -241,6 +259,7 @@ impl<P: BiquadPlugin> Plugin for Biquad<P> {
         sample_rate: f64,
         layout: &ChannelLayout,
         initial: ChannelSettings<'_>,
+        _meters: MeterWriter,
     ) -> (Box<dyn Processor>, Box<dyn PluginControl>) {
         let designer = P::designer(sample_rate);
         let channels = layout.channels();
@@ -320,10 +339,20 @@ fn bank_data<P: BiquadPlugin>(
     BankData::new(&per_channel)
 }
 
-/// The available plugins, in chain order.
+/// Every available plugin, and which of them each pipeline runs, in what
+/// default order (a profile can rearrange them).
+///
+/// Plugins are addressed by their catalogue index, their position in
+/// registration order, which is the same in both pipelines. A pipeline
+/// uses the plugins [`Registry::place`] gave it.
 #[derive(Default)]
 pub struct Registry {
     plugins: Vec<Box<dyn Plugin>>,
+    /// Catalogue indices per pipeline, in default chain order.
+    defaults: [Vec<usize>; 2],
+    /// Settings a pipeline starts a plugin from, where they differ from the
+    /// plugin's own defaults.
+    pipeline_settings: [BTreeMap<&'static str, Box<dyn PluginSettings>>; 2],
 }
 
 impl Registry {
@@ -338,7 +367,8 @@ impl Registry {
         registry
     }
 
-    /// Appends a plugin to the end of the chain.
+    /// Adds a plugin to the catalogue. It runs in no pipeline until it is
+    /// placed.
     ///
     /// # Panics
     /// If a plugin with the same id is already registered.
@@ -348,27 +378,125 @@ impl Registry {
         self.plugins.push(Box::new(plugin));
     }
 
+    /// Appends a registered plugin to the end of pipeline `kind`'s default
+    /// chain order.
+    ///
+    /// # Panics
+    /// If the plugin is not registered or is already in that pipeline.
+    pub fn place(&mut self, kind: PipelineKind, id: &str) {
+        let index = self
+            .index_of(id)
+            .unwrap_or_else(|| panic!("plugin {id} is not registered"));
+        let order = &mut self.defaults[kind.index()];
+        assert!(!order.contains(&index), "plugin {id} placed twice");
+        order.push(index);
+    }
+
+    /// Makes `settings` the defaults of plugin `id` in pipeline `kind`.
+    ///
+    /// # Panics
+    /// If the plugin is not registered or the settings are not its own.
+    pub fn set_default_settings(
+        &mut self,
+        kind: PipelineKind,
+        id: &str,
+        settings: impl PluginSettings,
+    ) {
+        let plugin = self
+            .get(id)
+            .unwrap_or_else(|| panic!("plugin {id} is not registered"));
+        assert!(plugin.accepts(&settings), "foreign settings for {id}");
+        let id = plugin.info().id;
+        self.pipeline_settings[kind.index()].insert(id, Box::new(settings));
+    }
+
+    /// The settings `plugin` has in pipeline `kind` where a profile holds
+    /// none.
+    pub fn default_settings(
+        &self,
+        kind: PipelineKind,
+        plugin: &dyn Plugin,
+    ) -> Box<dyn PluginSettings> {
+        self.pipeline_settings[kind.index()]
+            .get(plugin.info().id)
+            .map_or_else(|| plugin.default_settings(), |s| s.clone_box())
+    }
+
     pub fn get(&self, id: &str) -> Option<&dyn Plugin> {
         self.iter().find(|p| p.info().id == id)
     }
 
-    /// Plugins in chain order.
+    /// Position of a plugin in registration order.
+    pub fn index_of(&self, id: &str) -> Option<usize> {
+        self.iter().position(|p| p.info().id == id)
+    }
+
+    /// Number of registered plugins, whichever pipeline runs them.
+    pub fn len(&self) -> usize {
+        self.plugins.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.plugins.is_empty()
+    }
+
+    /// Plugins in registration order.
     pub fn iter(&self) -> impl Iterator<Item = &dyn Plugin> {
         self.plugins.iter().map(|p| p.as_ref())
+    }
+
+    /// Catalogue indices of the plugins pipeline `kind` runs, in their
+    /// default order.
+    pub fn default_order(&self, kind: PipelineKind) -> &[usize] {
+        &self.defaults[kind.index()]
+    }
+
+    /// Whether pipeline `kind` runs the plugin with catalogue index `index`.
+    pub fn runs_in(&self, kind: PipelineKind, index: usize) -> bool {
+        self.default_order(kind).contains(&index)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::{GraphicEq, ParametricEq};
+    use crate::plugins::{
+        AutoGain, Compressor, GraphicEq, Limiter, NoiseGate, NoiseReduction, ParametricEq,
+    };
     use oxitone_dsp::{GraphicSettings, ParametricSettings};
 
     #[test]
     fn builtin_chain_order_and_ids() {
         let registry = Registry::builtin();
         let ids: Vec<_> = registry.iter().map(|p| p.info().id).collect();
-        assert_eq!(ids, [GraphicEq::INFO.id, ParametricEq::INFO.id]);
+        assert_eq!(ids[..2], [GraphicEq::INFO.id, ParametricEq::INFO.id]);
+        assert_eq!(&registry.default_order(PipelineKind::Output)[..2], [0, 1]);
+        // The input starts with noise reduction and the gate, in front of
+        // the equalizers.
+        let reduction = registry.index_of(NoiseReduction::INFO.id).unwrap();
+        let gate = registry.index_of(NoiseGate::INFO.id).unwrap();
+        // The dynamics that follow the equalizers come last.
+        let [auto_gain, compressor, limiter] =
+            [AutoGain::INFO.id, Compressor::INFO.id, Limiter::INFO.id]
+                .map(|id| registry.index_of(id).unwrap());
+        assert_eq!(
+            registry.default_order(PipelineKind::Input),
+            [reduction, gate, 0, 1, auto_gain, compressor, limiter]
+        );
+    }
+
+    #[test]
+    fn pipelines_have_their_own_sets_and_orders() {
+        let mut registry = Registry::new();
+        registry.register(Biquad::<GraphicEq>::new());
+        registry.register(Biquad::<ParametricEq>::new());
+        registry.place(PipelineKind::Output, "graphic_eq");
+        registry.place(PipelineKind::Input, "parametric_eq");
+        registry.place(PipelineKind::Input, "graphic_eq");
+        assert_eq!(registry.default_order(PipelineKind::Output), [0]);
+        assert_eq!(registry.default_order(PipelineKind::Input), [1, 0]);
+        assert!(!registry.runs_in(PipelineKind::Output, 1));
+        assert!(registry.runs_in(PipelineKind::Input, 1));
     }
 
     #[test]

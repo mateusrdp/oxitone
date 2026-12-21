@@ -17,25 +17,28 @@ Done:
 - Click-free parameter changes through a 10 ms crossfade.
 - PipeWire output pipeline: apps → virtual sink "OxiTone Output" → one N-channel `pw_filter` running Graphic EQ → Parametric EQ → the active device. It handles any channel layout the device exposes and follows device changes, hotplug and unplugged jacks.
 - PipeWire input pipeline (off until turned on): the capture device → its own chain → virtual source "OxiTone Input", which becomes the default source so apps record the processed microphone. Neither pipeline ever uses OxiTone's own nodes or a sink monitor as its device, so they cannot feed each other.
-- A plugin registry: a new plugin needs only its implementation plus one registration line. Each plugin can be bypassed without clicks.
+- Noise reduction for the microphone with RNNoise 0.2, built in and off until turned on.
+- A plugin registry: a new plugin needs only its implementation plus one registration line. Each plugin can be bypassed without clicks, and the plugins can be dragged into any order (saved per profile, switched without clicks).
 - Channel groups: settings are linked across all channels by default and can be split by speaker role (front, centre, LFE, surrounds, rears) or into individual channels.
-- Profiles per pipeline, stored as versioned JSON, with the built-ins Flat, Music, Movie, Game and Voice. Each built-in has the same curve for the graphic and the parametric EQ and is level-matched, so it changes the tone but not the loudness; the graphic EQ runs by default and the parametric EQ is bypassed. Writes are atomic and debounced.
+- Profiles per pipeline, stored as versioned JSON, with the built-ins Flat, Music, Movie, Game and Voice, and Microphone on the input. Each built-in has the same curve for the graphic and the parametric EQ and is level-matched, so it changes the tone but not the loudness; the graphic EQ runs by default and the parametric EQ is bypassed. The output built-ins other than Flat also run the limiter, Movie also runs auto gain, and Movie and Voice the compressor. Microphone runs noise reduction, the noise gate, auto gain, the compressor and the limiter, so a voice comes out at a steady level. Writes are atomic and debounced.
 - Volume: while the output pipeline is on, OxiTone Output's volume is the master. It starts at the device's volume and sounds the same as the device at that volume without processing, and the device's own volume is not changed (it is cancelled, not written).
 - Equalizer APO / AutoEQ `ParametricEQ.txt` import and export.
 - A Slint UI:
   - Output and Input tabs, each with its own on/off switch, device selector (follow the active device, follow the system default, or a fixed device) and profile management (create, rename, duplicate, delete);
-  - the plugin list with bypass switches and a channel-group selector that follows the device's layout;
+  - the plugin list with bypass switches, drag-to-reorder and an option to hide disabled plugins, and a channel-group selector that follows the device's layout;
   - graphic EQ sliders, and a parametric band table with Equalizer APO import and export. Gain and Q each have a knob next to their field: drag up or scroll up to raise the value, and pinch in to raise Q (out to lower it). Pinching on the curve also changes Q;
   - response curves for each plugin and for the whole chain. The parametric curve is editable: drag a point for frequency and gain, scroll or pinch for Q, double-click to add a band, right-click for type and delete, and use the arrow keys (Shift for fine steps) and Page Up/Down to nudge the selected band. The keys work wherever you last used the view, apart from inside a text field;
-  - undo and redo of every profile change (EQ edits, bypass, channel grouping) per pipeline, with the toolbar buttons, Ctrl+Z, and Ctrl+Shift+Z or Ctrl+Y. A drag, scroll or pinch undoes as one step.
+  - undo and redo of every profile change (EQ edits, bypass, plugin order, channel grouping) per pipeline, with the toolbar buttons, Ctrl+Z, and Ctrl+Shift+Z or Ctrl+Y. A drag, scroll or pinch undoes as one step.
 - The UI renders only when something it shows changes, and a curve redraw takes under 1 ms at 1920 px.
 - A tray icon: a left click shows or hides the window, and its menu turns each pipeline on or off, picks each pipeline's profile and quits. Closing the window hides it and audio keeps being processed; a hidden window renders nothing.
 - One instance per session: launching OxiTone again shows the running one's window.
-- Settings: Appearance (follow the desktop, light or dark), "Start minimised to tray", which makes every launch start with only the tray icon, and "Start at login", which adds an XDG autostart entry that starts OxiTone hidden in the tray.
+- Settings: Appearance (follow the desktop, light or dark), "Start minimised to tray", which makes every launch start with only the tray icon, and "Start at login", which adds an XDG autostart entry that starts OxiTone hidden in the tray. A caption next to "Quit OxiTone" shows the version and links to the manual.
 
 - Packages: a `.deb` and an apt repository for Debian sid, an `.rpm` and a dnf repository for Fedora, and an AppImage for other distributions, with a desktop entry, icons and AppStream metadata so the app appears in launchers and software centres.
 
 Next: the EasyEffects-style plugin set beyond the two equalizers.
+
+The [manual](docs/manual.md) explains how to use each feature.
 
 ## Installing
 
@@ -136,6 +139,7 @@ cargo test --release -p oxitone-app curve_redraw -- --ignored --nocapture
 ```
 
 Design documents:
+- [`docs/manual.md`](docs/manual.md): the user manual, one page per feature
 - [`docs/architecture.md`](docs/architecture.md): structure, threads, graph handling
 - [`docs/decisions.md`](docs/decisions.md): decisions with alternatives and reasons
 - [`docs/performance.md`](docs/performance.md): measurements
@@ -144,3 +148,5 @@ Design documents:
 ## Licence
 
 GPL-3.0-or-later. See [`LICENSE`](LICENSE).
+
+The built-in RNNoise is under the BSD 3-clause licence ([`COPYING`](crates/oxitone-rnnoise-sys/rnnoise/COPYING)).

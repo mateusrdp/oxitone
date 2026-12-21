@@ -3,7 +3,15 @@
 //! the registry and this trait: adding a plugin's UI means a view, its
 //! binding module, and one line in [`all`].
 
+mod auto_gain;
+mod bass_enhancer;
+mod compressor;
 mod graphic_eq;
+#[cfg(feature = "test-plugins")]
+mod latency_probe;
+mod limiter;
+mod noise_gate;
+mod noise_reduction;
 mod parametric_eq;
 
 use std::rc::Weak;
@@ -36,8 +44,16 @@ pub trait PluginUi {
 /// Every plugin view, in any order.
 pub fn all() -> Vec<Box<dyn PluginUi>> {
     vec![
+        Box::new(auto_gain::AutoGainView),
+        Box::new(bass_enhancer::BassEnhancerView),
+        Box::new(compressor::CompressorView::default()),
         Box::new(graphic_eq::GraphicEqView),
+        Box::new(limiter::LimiterView),
+        Box::new(noise_gate::NoiseGateView),
+        Box::new(noise_reduction::NoiseReductionView),
         Box::new(parametric_eq::ParametricEqView::default()),
+        #[cfg(feature = "test-plugins")]
+        Box::new(latency_probe::LatencyProbeView),
     ]
 }
 
@@ -81,6 +97,17 @@ impl Editor {
     /// consecutive adjustments of one control are undone as one step.
     pub fn adjust<S: PluginSettings>(&self, control: Control, f: impl FnOnce(&mut S)) {
         self.apply(Some(control), f);
+    }
+
+    /// Changes a setting that every channel group shares, as one undo step.
+    pub fn edit_every_group<S: PluginSettings>(&self, f: impl Fn(&mut S)) {
+        if let Some(app) = self.app.upgrade() {
+            app.edit_plugin_in_every_group(self.plugin, &mut |settings| {
+                if let Some(s) = settings.as_any_mut().downcast_mut::<S>() {
+                    f(s);
+                }
+            });
+        }
     }
 
     /// Makes the next adjustment start a new undo step, e.g. when a drag

@@ -42,15 +42,6 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 6] = [
-        Role::Front,
-        Role::Center,
-        Role::Lfe,
-        Role::Surround,
-        Role::Rear,
-        Role::Other,
-    ];
-
     pub fn of(position: &ChannelPosition) -> Role {
         match position.as_str() {
             "MONO" | "FL" | "FR" | "FLC" | "FRC" => Role::Front,

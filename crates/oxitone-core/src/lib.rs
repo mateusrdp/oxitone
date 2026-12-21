@@ -7,18 +7,21 @@ pub mod controller;
 pub mod groups;
 pub mod handover;
 pub mod layout;
+pub mod meters;
 pub mod plugin;
 pub mod plugins;
 pub mod presets;
 pub mod processor;
 pub mod profile;
 pub mod saver;
+pub mod slices;
 pub mod store;
 
 pub use controller::ChainController;
 pub use groups::{ChannelGroups, Grouping, Role};
 pub use handover::{StateReceiver, StateSender, handover};
 pub use layout::{ChannelLayout, ChannelPosition};
+pub use meters::{MeterWriter, Meters};
 pub use plugin::{
     Biquad, BiquadPlugin, ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings,
     Registry, ResponseModel, SettingsError,
@@ -26,6 +29,7 @@ pub use plugin::{
 pub use processor::{BankProcessor, Chain, Processor};
 pub use profile::{PROFILE_VERSION, PluginSection, Profile, ProfileError};
 pub use saver::{Debounce, Saver};
+pub use slices::SliceTable;
 pub use store::{
     AppState, ChosenDevice, ColorScheme, DeviceSelection, Follow, PipelineKind, PipelineState,
     ProfileStore, StoreError, WindowState,

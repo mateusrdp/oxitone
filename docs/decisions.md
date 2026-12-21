@@ -487,3 +487,327 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Reason:** the configured default is the user's choice; the effective default only resolves it. While the configured default is OxiTone's own node, nothing the effective default says is a choice. Storing the chosen device's card makes a device chosen in the app as robust to profile changes as a followed one, and a restart still finds it.
 - **Verified:** unit tests (stand-in default for both follow modes, chosen device through a profile change and while unplugged, state round trip). Live with null sinks: a chosen device's description is stored on startup and shown while it is missing; quitting hands the default back. The loop itself depends on timing that the container's PipeWire did not reproduce; the mechanism is taken from the user's log.
 
+## D74: the manual lives in `docs/`, and Settings links to the copy at the installed version's tag
+- **Decision:** the user manual is Markdown in the repository: `docs/manual.md` lists every feature and links one page per feature in `docs/manual/`. Settings shows the version (`CARGO_PKG_VERSION`) next to Quit OxiTone, with a **Manual** link to `<repository>/blob/v<version>/docs/manual.md`, opened with Slint's `Platform.open-url`. If no browser starts, the message bar shows the address.
+- **Problem:** the app had no in-app pointer to documentation or to its own version, and the README's feature list says what exists but not how to use it.
+- **Alternatives:**
+  - Linking to `main`: always reachable, but documents the latest release, not the installed one.
+  - Shipping the manual in the packages and opening the local file: needs a renderer for Markdown or a generated HTML copy in every package format, and the AppImage's files live in a temporary mount.
+  - Publishing HTML on the Pages site: the site holds the package repositories and is rebuilt from releases only (D62); a docs build would add a toolchain to the release.
+  - The `webbrowser` or `open` crate: Slint's winit backend already opens URLs through `webbrowser`, and `Platform.open-url` exposes it.
+- **Reason:** every release, pre-releases included, is tagged `vX.Y.Z`, and packaged builds carry that version (`set-version.sh`), so the link always shows the manual that matches the installed app; GitHub renders the Markdown and its relative links. Branch builds keep the placeholder version, which links the first release's manual.
+
+
+## D75: the plugin order lives in the profile
+- **Decision:** a profile may hold a top-level `"order"`, a list of plugin ids. `Profile::chain_order` resolves it against the registry: listed plugins in the listed order (duplicates ignored); a plugin the list does not name goes right after the nearest plugin that precedes it in the registry, or first if none does. Unknown ids are kept and written back after the known ones. Moving the plugins back into registry order (with no unknown ids) removes the field. The registry order is now only the default.
+- **Alternatives:**
+  - One order per pipeline in `state.json`: switching profiles would keep the order, but a profile could not say "noise reduction first" (the planned Microphone built-in), undo would not cover it, and a copied profile file would sound different on another machine.
+  - Appending unlisted plugins at the end: a plugin added in a later version would always land last, wherever the registry places it.
+  - Bumping the profile schema: the field is optional, and older builds keep unknown top-level fields verbatim, so a profile saved by this build still loads and round-trips there.
+- **Reason:** the order is part of how a profile sounds once non-linear plugins exist. Keeping it in the profile makes undo/redo (D66), duplication and built-ins cover it with no extra code, and storing no field for the default order keeps unchanged profiles byte-for-byte as before.
+
+## D76: a new plugin order warms up for 100 ms, then crossfades in over 10 ms
+- **Decision:** when the order changes, `ChainController::set_profile` returns a new chain in that order (`Chain::with_fade_in`), and the pipeline sends it like a rate rebuild. On the audio thread the new chain adopts the running one (`Chain::adopt`); both process the same input, from a copy in scratch buffers that came with the new chain. For `REORDER_WARMUP_SECONDS` (0.1 s) the old chain's output is heard while the new one builds up its filter state, then a linear crossfade of `REORDER_FADE_SECONDS` (10 ms) follows, and the old chain goes back through the return ring (`Chain::take_finished`). A chain that declines (no fade requested, or a different rate or channel count) hands the old one straight back, so rate and layout rebuilds still switch at once. The slice table moved from `oxitone-pw` to `oxitone-core` for the scratch buffers.
+- **Problem:** the order changes the signal path, so per-processor state cannot be kept: a filter that was fed the raw input would suddenly be fed another filter's output. A new chain starts with empty filter state, and a hard switch to it clicks.
+- **Alternatives:**
+  - A crossfade without warm-up: measured on a +24 dB bass boost at 100 Hz, the level dipped to 0.70 (−3 dB) with a 10 ms fade, 0.80 with 20 ms, 0.91 with 50 ms and 0.94 with 80 ms, because low, narrow filters take tens of milliseconds to build up from empty state. The step test alone passes all of these, so it does not catch the dip.
+  - Permuting the existing processors on the audio thread: keeps each processor's state, but that state belongs to its old input, so the switch still produces a transient, and there is nothing to crossfade from.
+  - Skipping the rebuild when every plugin is linear (both EQs commute): correct today, but a special case that the planned dynamics plugins make obsolete.
+- **Reason:** with 50 ms of warm-up the dip was 0.977, with 100 ms 0.998 and with 200 ms 1.000; 100 ms is inaudible as a delay after a drop and leaves no measurable dip. The cost is running two chains for 110 ms per reorder, and scratch buffers of channels × 8192 samples (64 KiB at stereo) that are freed with the old chain.
+- **Verified:** `tests/chain.rs::reordering_while_running_is_click_free` (switch at the output's peak, step within the sine's slope, level within 1 %; the same switch without a crossfade exceeds the step bound, and without warm-up the level check fails at 0.70), `tests/no_alloc.rs` (adoption, both chains and retirement allocate nothing). Live with a null sink: three reorders during a 1 kHz tone at −23 dBFS through a +12 dB profile, every 10 ms window at −11.00 dBFS and the largest step within the sine's slope.
+
+## D77: the plugin list is reordered by dragging rows
+- **Decision:** `PluginList` in `main.slint` places its rows by hand (`y` per row) instead of in a layout. A press that moves more than 4 px becomes a drag: the row follows the pointer, raised with a shadow, and the rows it passes slide aside (120 ms); on release it drops into the row it is over and `Host.move-plugin(from, to)` fires. A press without movement still selects; the bypass switch keeps its own events. Rows map to plugins only in `App::rows` (`src/ui/mod.rs`); selection, views, curves, edits and undo keys keep using registry indices, so nothing else changed. A move is one undo step.
+- **Alternatives:**
+  - Slint's `DragArea` and `DropArea`: built for moving data between elements and applications, with no live preview of the new order.
+  - Up and down buttons on each row: no extra state, but two more controls per row in a narrow list, and slower for longer chains.
+  - Passing registry indices to Slint: the list order would leak into the plugin views, which pick their view through the selected row.
+- **Reason:** dragging is what users expect for an ordered list, and placing rows by hand gives the sliding preview with a few properties and no extra components. Mapping rows in one place keeps the reorder from touching the plugin model and the views.
+- **Not done:** keyboard reordering. Rows take no focus yet; it fits with focusable rows if they come.
+
+## D78: "Hide disabled" filters the plugin list
+- **Decision:** a "Hide disabled" checkbox next to the **Plugins** heading leaves bypassed plugins out of the list, apart from the selected one; it disappears once another plugin is selected. One setting for both tabs, saved as `hide_bypassed` in `state.json` (default off). Dragging works on the filtered list: the moved plugin takes the place of the plugin it is dropped on, in the full order.
+- **Alternatives:**
+  - Hiding the selected plugin too: bypassing it would pull its row and controls away under the pointer.
+  - One setting per pipeline: a view preference, not part of how a pipeline sounds.
+- **Reason:** with more plugins coming, most users will run a few of them; the list should show what is active without losing the one being edited.
+
+## D79: the registry is a catalogue plus one default order per pipeline
+- **Decision:** `Registry` holds every plugin once (`register`), and each pipeline lists the plugins it runs in its default order (`place(kind, id)`; `default_order`, `runs_in`). Catalogue indices are global and stable, so views, curves, undo keys and meters keep addressing plugins by registry index. `Profile::chain_order(registry, kind)` resolves a profile's `order` against the pipeline's own set. Sections and `order` entries for plugins the pipeline does not run are ignored for processing, kept in the stored list after the known ones, and written back unchanged. The UI list shows the tab's plugins only, and the combined curve treats the others as bypassed.
+- **Alternatives:**
+  - One registry per pipeline: indices would differ between tabs, and every index-keyed structure (views, curves, history keys, meters) would need the pipeline as well.
+  - Dropping the unknown entries on save: a profile edited on the other pipeline's build, or by a later version, would lose them.
+- **Reason:** a noise gate on the input and a limiter on the output are different sets, but the same profile file format and the same plugin ids must work for both.
+- **Verified:** `tests/profiles.rs::each_pipeline_orders_its_own_plugins_and_profiles_keep_the_rest`, and the registry unit tests.
+
+## D80: latency is a frame count summed by the chain and published from the PipeWire thread
+- **Decision:** `Processor::latency()` returns frames (default 0). `Chain::latency()` sums its processors; while a reordered chain fades in it reports the new chain's own value. `PluginControl::latency()` reports the value after the last `apply`, so `ChainController::latency()` knows the sum before the audio thread takes a change. After every profile change, chain build and rate rebuild, `Pipeline::sync_latency` compares that sum with the one last published and, if it differs, calls `DspFilter::set_latency`, which sets the ProcessLatency param (`rate` = frames) with `pw_filter_update_params`. This runs on the PipeWire thread only. The audio thread never touches it.
+- **Alternatives:**
+  - Publishing from the process callback: `pw_filter_update_params` takes locks and allocates.
+  - Seconds or nanoseconds in the trait: plugins would convert at every rate change; the filter's `rate` field is already a frame count at the stream rate.
+  - Reporting the old chain's latency until the fade ends: the graph would be compensated for the wrong delay for the whole 110 ms warm-up, and again after it.
+- **Test-only plugin:** a pass-through delay (`latency_probe`) exists only behind the cargo feature `test-plugins` (and `cfg(test)`); the core crate has a self dev-dependency enabling it, and the app forwards the feature. A release build contains no trace of it.
+- **Verified:** `tests/latency.rs` (an impulse arrives exactly the reported frames later for 0, 1, 100, 300 and 1000 frames; the control side knows the value before the audio thread does; a reordered chain reports its own value while fading in). Live, null sink: `pw-dump` shows ProcessLatency `rate` 0, 480 and 1024 for those settings, and 256 → 259 when the delay is edited in the running UI. `jack_iodelay` (via pw-jack) measured 1024 frames of loopback at N = 0, 1504 at N = 480 and 2048 at N = 1024.
+
+## D81: meters are relaxed atomics read on frame ticks, with no timer
+- **Decision:** each plugin has `VALUES_PER_PLUGIN` (4) `AtomicU32` slots per pipeline (`Meters`, one array per pipeline, created in `main` and handed to the controller and the UI). A processor receives a `MeterWriter` in `instantiate` and publishes with `set(slot, f32)`, one relaxed store per value per quantum, no other call. The UI reads with `Live.read(slot, animation-tick())`, a pure Slint callback bound in the meter widgets as `Live.streaming ? Live.read(slot, animation-tick()) : rest`. The callback returns `Meters::read(selected plugin, slot)` for the shown pipeline. The engine sends `Event::Streaming { kind, streaming }` from the filter's state changes, and the host sets `Live.streaming` for the shown tab.
+- **Why it rests:** a binding that depends on `animation-tick()` is re-evaluated once per rendered frame and keeps asking for the next frame, but only while an item using it is on screen. A hidden window, another page, or a different tab renders no such item. When audio stops, `streaming` turns false, the binding no longer calls `animation-tick()`, and it stops asking for frames.
+- **Alternatives:**
+  - A `Timer` pushing values into properties: wakes the process at a fixed rate whether or not anything is shown (against the no-timers rule), and runs out of step with frames.
+  - The audio thread waking the UI per quantum (an event): the audio thread would make a system call, and the UI would redraw at the quantum rate, not the display's.
+  - Atomics with `Release`/`Acquire` or a seqlock: the values are independent floats, a torn pair across slots is not visible in a meter, and relaxed stores cost the least.
+- **Verified live** (release build, Xvfb, llvmpipe, a stereo 1 kHz tone, probe page): 310 frames in 5 s while visible and streaming (62 fps); 0 frames in 5 s with no audio, with audio on the Graphic EQ page, with the window minimised, and after the audio stopped.
+
+## D82: the dynamics core works in blocks of 128 frames, with SIMD across frames
+- **Decision:** `oxitone_dsp::dynamics::Dynamics` processes a channel group in blocks of 128 frames. A block runs four vectorised passes over contiguous planar buffers: detector power (the maximum of |x|² over the detecting channels, so linked detection costs one pass for any group size, LFE masked out), the gain computer, the ballistics, and the gain applied to every channel. Only the ballistics recurrence is sequential. RMS is a one-pole mean square on the linked power. The sidechain high-pass is an f32 Butterworth that affects only the detector. The curve (Giannoulis soft knee, compressor or expander) is evaluated in dB with fast `log2`/`exp2`; smoothing runs on the gain reduction in dB; makeup is added after it with a 5 ms smoothing, so changing it does not disturb the envelope. Lookahead is a `SlidingMax` of window L + 1 over the power (monotonic deque in a fixed buffer) plus a `LookaheadDelay` of L frames, preallocated for 192 kHz at the largest setting. Parameter changes replace coefficients and keep the envelope: no crossfade.
+- **Alternatives:**
+  - SIMD across channels, as in the EQ banks: dynamics have one gain per group, so the per-sample work is the gain computer and the recurrence, not per-channel state; across channels it would leave most lanes idle for stereo.
+  - A per-sample loop with one `log` and `exp` per sample using `std`: 2.9 and 2.3 ns per value against 0.46 and 0.55 ns for the fast versions (below).
+  - f64 detectors: not needed; the f32 high-pass and power stay within the accuracy tests.
+- **Fast math:** `fastmath::log2` (degree-5 minimax on the mantissa, split at √2) and `exp2` (degree-4 polynomial with the exponent built in the float bits). Worst error against `std` over the audio range is under 0.001 dB, ten times better than the 0.01 dB requirement (`fastmath` unit tests, `dynamics_timing`).
+- **Verified:** `tests/dynamics.rs` (static curve through the engine, RMS 3 dB under peak, attack and release constants within 5 %, gate, linking over 1–64 channels, LFE masked, a per-sample f64 reference, a lookahead limiter, the envelope kept across a parameter change, the makeup ramp, the sidechain filter), `tests/dynamics_no_alloc.rs` (counting allocator).
+
+## D83: the bass enhancer has no detector in its signal path
+- **Decision:** the shaper is a static polynomial of the band, so the plugin does not use `oxitone-dsp::dynamics` for its sound. The harmonics follow the input level by construction (the 2nd rises 2 dB per dB of input, the 3rd 3 dB). The meters publish `power_to_db` of the block peak squared (D81, D82), so the fast logarithm is the only part of the core it uses.
+- **Alternatives:**
+  - Normalising the band level with a detector before the shaper, so that harmonics stay constant with level: it adds a gain stage whose attack and release are audible on bass notes, and the plan asked for the dynamics core only where a detector is needed.
+  - An envelope-driven drive to keep the harmonic content steady on quiet passages: the same cost, and it changes the character of the effect with the material.
+- **Reason:** no detector means no ballistics to tune, no extra state to hand over, and no gain that pumps with the bass.
+- **Verified:** `tests/bass_enhancer.rs::a_60_hz_sine_gets_the_designed_harmonics`, and live: 60 Hz at −30 dBFS with Amount 100 %, Drive +6 dB gave the 2nd harmonic at −58.3 dBFS against −57 dBFS from the closed form, which is the design with the low-pass gain included.
+
+## D84: a corner-free soft limit before the polynomial, and drive up to +12 dB
+- **Decision:** the driven band goes through `limit(v)`, the identity up to |v| = 0.5 and a quadratic ease to 1 with zero slope after it (continuous in value and slope), before the polynomial `even·u² + odd·u³`. Drive ranges from −12 to +12 dB (the first plan allowed +24).
+- **Alternatives:**
+  - A hard clamp at ±1: a flattened bass wave has corners, whose spectrum reaches the treble. Measured at 40 Hz and +12 dB it put about −26 dBFS above 12 kHz.
+  - Oversampling the shaper: it removes aliasing, but the content above 12 kHz here is not aliasing; it is the steep edges of the flattened wave, which oversampling does not remove. It would also cost 4 to 8 times the processing.
+  - `tanh`: smooth, but never exact, so even a small band is changed. The limit is exact up to the knee, so the closed-form harmonics hold there.
+- **Finding:** the plan's criterion "everything above 12 kHz below −90 dBFS" cannot hold for a full-scale bass that is driven into the limit. Measured above 12 kHz: below −100 dBFS (about −150 dBFS in practice) while the driven band stays under the knee; −85 dBFS at 40 and 120 Hz and about −70 dBFS at 250 Hz, +12 dB, for full-scale overdriven bass. The criterion in the plan is revised to these numbers.
+- **Verified:** `tests/bass_enhancer.rs` (`nothing_is_added_above_12_khz_while_the_band_is_inside_the_polynomial` at 44.1, 48 and 96 kHz; `overdriven_bass_adds_only_the_edges_of_a_flattened_wave`), and the `limit` unit tests (exact to the knee, no slope corner, bounded).
+
+## D85: loudness compensation by simulating the plugin on the control side
+- **Decision:** on every `apply`, for each distinct set of group settings, the control side runs the real `BassProcessor` over 1.65 s of deterministic pink noise at −18 dBFS RMS (0.15 s to settle, 1.5 s measured), compares the K-weighted mean square with the input's, and scales the dry and wet gains by 1/√ratio. At amount 0 the factor is exactly 1.0, so the plugin is bit-exact. The K-weighting is a time-domain filter in `oxitone-dsp::loudness` (the standard's Vh/Vb shelf and the RLB high-pass), and `PinkNoise` is a seeded generator with an exact RMS.
+- **Alternatives:**
+  - A closed form from the harmonic levels: pink noise has no single frequency, and the polynomial is not linear, so the closed form is only an approximation.
+  - Compensating at run time from the meters: it needs a detector and changes with the music.
+  - Measuring a sine: the loudness change of noise differs from a sine's.
+- **Reason:** it uses the code that runs on the audio thread, so what it measures is what plays. The cost is on the control side: 3.3 ms per distinct setting in release (`tests/bass_timing.rs`), once per edit.
+- **Accuracy:** the compensation is exact at the −18 dBFS reference by construction (0.2 LU after a different 8 s noise draw), because the level the plugin sees changes the amount of harmonics. At ±6 dB around the reference the loudness change is under 0.02 LU at the default settings and 0.35 to 0.41 LU for strong settings (Amount 1, Drive +12 dB). The plan's ±0.5 LU holds. A 0.5 s measurement varied by 0.14 LU between noise draws, so the measured window is 1.5 s.
+- **Verified:** `tests/bass_enhancer.rs` (`switching_on_keeps_the_loudness_of_pink_noise`, `compensation_grows_with_the_amount`), `loudness` and `noise` unit tests. Live: the RMS of a 60 Hz sine at −30 dBFS changed by 0.03 dB with the plugin on.
+
+## D86: the processor keeps its filters and shaper per channel, and sleeps when every shaper is off
+- **Decision:** the control side sends an `Update` through the lock-free handover with the changed low-pass bank, high-pass bank and per-channel shapers. The processor holds the current and target shaper for each channel and crossfades gains over the block (a per-sample ramp, a steady fast path otherwise). When every channel's current and target shaper is off (dry 1, wet 0) it does no work, and when it wakes, `prepare` clears the filter state so no old samples leak out. Control only sends banks that changed, and leaves a channel's filters alone while its shaper is off. The plugin is placed in the output pipeline only, after the EQs, and is bypassed by default.
+- **Alternatives:**
+  - Always running the filters: the plugin would cost full price while it is off.
+  - Keeping the filter state while asleep: it would hold stale samples that burst out on waking.
+  - Placing it in both pipelines: bass enhancement is made for speakers, and a microphone input has no use for it.
+- **Verified:** `tests/bass_enhancer.rs` (bit-exact bypass and amount 0, no clicks on switching on and off or when moving any control, channel groups kept apart), `tests/bass_no_alloc.rs` (zero allocations over every change, including waking), `tests/profiles.rs` (output only; input profiles keep the section).
+
+## D87: the gate is a state machine in the dynamics core, not a `Curve` with `Ballistics`
+- **Decision:** `dynamics::Gate` keeps an open/closed decision, a hold counter and a smoothed gain. It reuses the core's `linked_magnitude`, `HighPass`, `Ballistics` (`AttackOn::RisingGain`), fast math and gain apply, and none of `Curve`.
+- **Alternatives:**
+  - `Curve` in expand mode with a very high ratio and `Ballistics`: the earlier dynamics test did this. `Curve` has no memory, so there is no hysteresis and no hold; a signal near the threshold chatters at its own rate.
+  - Adding hysteresis and hold inside `Dynamics`: every compressor and limiter would carry state they never use.
+- **Reason:** hysteresis and hold are decisions that depend on the past. The state machine is a few lines, and everything with a cost (detector, filter, logarithm, gain apply) is shared.
+- **Verified:** `tests/gate.rs`: `without_hold_or_hysteresis_the_same_clip_chatters` shows the negative control, `a_clip_of_words_over_room_noise_changes_state_once_per_word` the gate.
+
+## D88: the detector is the instantaneous peak of the filtered linked signal, and hold is re-armed by every sample over the close level
+- **Decision:** the level is the largest magnitude over the group's detecting channels after the sidechain high-pass. Thresholds are peak dBFS, so a sine of amplitude *A* reads 20·log10 *A*. A sample at or above the open level opens the gate; while open, a sample at or above the close level re-arms *Hold*, and the gate closes *Hold* after the last one. Hold has a floor of 5 ms. There is no envelope window and no lookahead, so latency is 0. Attack and release are time constants (63.2 %), as in D82.
+- **Alternatives:**
+  - An RMS or smoothed envelope: the threshold would depend on a window length, the close would lag, and the meter would no longer match the threshold marker.
+  - Lookahead, so the first syllable is not attenuated: it adds latency to the input, which a call or monitoring path feels. Attack sets how much of a word is attenuated instead.
+- **Reason:** with a peak detector the thresholds have the meaning the user sees on the meter, and hold alone bridges the dips inside a word.
+- **Verified:** `hold_is_the_time_from_the_last_sample_over_the_close_level_to_the_fall` (50, 100, 500 ms, within 5 %), `attack_and_release_time_constants_are_within_five_percent` (44.1, 48, 96 kHz). Live: hold 100.0 ms, release 150.1 ms, attack 30.3 ms (nominal 100, 150, 30).
+
+## D89: the gate smooths the distance to its target, not the gain
+- **Finding:** a one-pole recursion on the absolute gain in f32 stalls short of the target. The step shrinks below the resolution of a number near −40: it stopped at −39.995 dB with a 50 ms release and about 0.2 dB short with 2 s.
+- **Decision:** the gate smooths `distance = gain − target` towards 0 and snaps below 1e-4 dB. The gain is target + distance. A change of target moves the distance by the difference, so the gain stays continuous.
+- **Alternatives:** f64 state (twice the memory traffic of the state, and the stall only moves); a larger snap on the gain (an audible step at long releases).
+- **Later:** the shared `Ballistics` used by `Dynamics` had the same stall; D96 moves this smoothing into the core.
+- **Verified:** the closed gain reads −39.99 dB live; `a_closed_gate_attenuates_by_its_range_and_zero_range_passes_everything`.
+
+## D90: a gate update is a whole new set of gates, and the audio side inherits state from the old ones
+- **Decision:** each `apply` builds a new `Vec<Gate>` (one per channel group) and sends it through the handover. The audio thread calls `Gate::inherit(&old)` and swaps, and returns the old gates to the control side with `retire_with`. `inherit` copies, from the old gate that contains the new gate's first member, the decision state (open, hold left, idle, gain) and the sidechain filter history per detecting channel. Bypass ramps to 0 dB with the attack and then sleeps: zero cost and bit-exact output. Waking resets the sidechain and starts open with the hold armed. The gate is first in the input default order and bypassed by default.
+- **Alternatives:** separate Params and Regroup updates: with the single-slot mailbox a later update replaces an earlier one that has not been taken, so a regroup could be lost when a parameter edit follows it. One whole value cannot lose part of itself.
+- **Reason:** regrouping or editing a control never restarts the gate from the open state, so there is no click and no burst of noise.
+- **Verified:** `a_regrouped_gate_takes_the_gain_of_the_gate_it_replaces`, `a_replacement_gate_carries_on_exactly_where_the_old_one_was`, `new_settings_keep_the_state`, `tests/noise_gate.rs`, `tests/noise_gate_no_alloc.rs`.
+
+## D91: the view draws the threshold over the level meter, and uses two meter slots
+- **Decision:** `ThresholdMeter` is one Slint component: the live input level as a bar, the open threshold as a draggable marker, the hysteresis band shaded below it. A second strip shows the gain. Slot 0 is the block peak of the detector level, slot 1 the gain (D81). Hold, Release, Range, Hysteresis, Attack and the sidechain corner are under Advanced. The meters are dead while the gate is bypassed, since a sleeping gate measures nothing.
+- **Alternatives:** a plain slider above a separate meter (the user matches two scales by eye); a timer in the view for the marker (D81 forbids timers).
+- **Verified:** screenshot of the view; live render counter (see the plan, "Met by (M11)").
+
+## D92: the limiter is a sliding maximum, a release and a moving average, in that order
+- **Decision:** `dynamics::Limiter` turns each sample's level into the reduction that would bring it to the ceiling, then takes the largest reduction over a window of lookahead + 1 samples, releases it, and takes the mean over the same window. The gain multiplies the delayed audio. The mean is a running integer sum (2²⁰ steps per dB, rounded down), so it costs two additions per sample and cannot drift. The gain aims 0.002 dB under the ceiling, and a clamp at the exact ceiling only absorbs rounding. Without lookahead the attack is 0.1 ms and the clamp takes the rest. *Auto* release is the deeper of a 40 ms envelope and a slow one (200 ms attack, 800 ms release) that only charges when peaks keep coming. A block with nothing over the ceiling and no release under way skips the gain computer.
+- **Alternatives:**
+  - The minimum of required gain followed by a one-pole attack: the attack never quite arrives, so the clamp would do audible work.
+  - A float running sum: it drifts, and needs periodic re-summing.
+  - `Dynamics` with a very high ratio: it has no window, so it cannot ramp down ahead of a peak.
+- **Reason:** every value in the mean already covers the sample it is applied to, so the ceiling holds by construction, and the ramp is as long as the lookahead.
+- **Limits:** the device-volume cancel gain (D64) follows the chain. The ceiling holds at the device after its own volume, but the samples handed to a device below 100 % can exceed it, so a hardware volume control can still clip. Limiting after the cancel gain would cap loudness at the device's volume.
+- **Verified:** `the_gain_alone_keeps_every_sample_under_the_ceiling` (without the clamp), `tests/limiter.rs` (ceiling at 44.1–192 kHz, bit-identical output under it, release within 5 %).
+
+## D93: an LFE is limited by a gain of its own
+- **Decision:** in each channel group the LFE gets a separate gain computer with the group's settings.
+- **Alternatives:** one gain for the whole group (a bass effect ducks every speaker); leaving the LFE out of detection, as the plan suggested for linking (the ceiling would not hold on the LFE).
+- **Reason:** the other channels are never turned down by the LFE, and no channel can exceed the ceiling.
+
+## D94: the processor changes limiters by warming up the new one and crossfading; lookahead is one value per plugin
+- **Decision:** each `apply` builds a whole new limiter and sends it through the handover (as D90). The audio thread copies the release state across (`inherit`), runs both on the same input until the new delay line has filled, then crossfades over 10 ms and returns the old one. Lookahead is the longest among the groups, and the view writes every limiter control of the lookahead to all groups. The delay line is sized for 5 ms, so no change allocates on the audio thread.
+- **Alternatives:** changing the delay in place (a jump in the signal); rebuilding the chain for each change (100 ms of two whole chains); a lookahead per group (the channels would go out of time).
+- **Reason:** no step in the output, also when the latency changes. Both sides hold their ceiling, so the mix holds the higher of the two.
+- **Consequence:** when the latency changes, the two delays are mixed for 10 ms, which colours the sound that briefly.
+- **Verified:** `tests/limiter.rs` in `oxitone-core` (the click test fails with the crossfade removed), `tests/limiter_no_alloc.rs`; live, the largest sample step across lookahead changes equals the sine's own slope.
+
+## D95: true peak works inside the lookahead
+- **Decision:** a 3-phase, 16-tap interpolator adds the three values between samples to the detector, and the gain is held 4 samples on each side of a peak. Its delay and that hold come out of the lookahead, so the latency does not change. With lookahead Off, true peak has no effect (the view says it needs lookahead).
+- **Alternatives:** oversampling the audio path (several times the cost, and it changes the signal below the ceiling); adding the detector's delay to the latency (a latency that moves with a checkbox).
+- **Verified:** measured with `ebur128`: within 0.1 dB of the ceiling for band-limited material; worst case on full-scale test signals −0.933 dBTP for a −1 dB ceiling, where it is over +1 dBTP without true peak.
+
+## D96: the core's gain envelope smooths the distance to its target
+- **Decision:** `Envelope` in `dynamics::ballistics` holds the D89 smoothing, and `Dynamics`, `Gate` and `Limiter` use it.
+- **Alternatives:** a copy of the fix in each processor.
+- **Verified:** `a_long_release_reaches_its_target` (it stopped at −20.046 dB instead of −20 on the previous code).
+
+## D97: the output built-ins switch the limiter on
+- **Decision:** `builtin_profiles` takes the pipeline kind. The output built-ins Music, Movie, Game and Voice have the limiter on; Game with lookahead Off; Flat and the input built-ins do not.
+- **Alternatives:** leaving it bypassed everywhere until auto gain and the compressor exist (the built-ins' preamp already level-matches them, but Movie and Music boost the bass).
+- **Consequence:** built-ins are written once (D63), so this reaches new installs only.
+
+## D98: loudness is `ebur128` momentary blocks in our own 3 s window
+- **Decision:** auto gain uses the `ebur128` crate in `Mode::M` (moves from a dev-dependency to a dependency), reads each 100 ms block's loudness and keeps the 30 block energies of the short-term window itself.
+- **Alternatives:**
+  - `ebur128-stream`: also allocates nothing and is cheaper on 8 channels, but rejects 16, 176.4 and 384 kHz, stops at 24 channels, only reports whole windows (silent blocks cannot be left out) and returns an error on non-finite input.
+  - `ebur128` in `Mode::S`: every query sums 3 s of samples (192 µs at stereo, 3.2 ms at 8 channels and 192 kHz).
+  - Our own SIMD K-weighting: probably much cheaper on many channels, but the plan allows it only if both crates fail.
+- **Reason:** it works at every rate and layout, allocates nothing, and a block's loudness can be gated before it enters the window. Figures in `docs/performance.md`.
+
+## D99: silence is left out of the window, and the gain slews towards the target
+- **Decision:** a block at or under −60 LUFS does not enter the window, and the gain is frozen while blocks are silent. With at least 400 ms of sound in the window, the goal is target − loudness, between −30 dB and *Max boost*. The gain moves towards it at *Speed* dB per second in both directions, as a linear ramp across each segment; bypass takes it to 0 dB at 600 dB/s.
+- **Alternatives:**
+  - Silent blocks in the window: every pause pulls the loudness down, so the gain rises during it.
+  - A faster cut than boost: it follows loud onsets sooner, but pumps on speech and film, and the limiter already holds the peaks.
+  - Reusing `GainProcessor`: it ramps over one block, which gives no rate limit.
+- **Reason:** pauses leave the level alone, and the rate is the one the control names.
+- **Consequence:** after a quiet passage, a loud one stays boosted for up to |change| / *Speed* seconds; the limiter holds its peaks meanwhile.
+
+## D100: one analyser and gain per channel group
+- **Decision:** each group measures its own channels, with the sides weighted 1.41 (a rear pair too, in a layout without sides) and the LFE left out. A group with nothing to measure joins the first group that has. Disabled groups have no analyser.
+- **Alternatives:** one gain for the whole device (keeps the balance between groups under any grouping).
+- **Reason:** the plan asks for groups to be normalised separately; *Linked*, the default, keeps the balance.
+- **Consequence:** with *By role* or *Individual* grouping, a quiet surround is raised towards the same target as the front.
+
+## D101: auto gain hands over a whole engine, and carries its gain to a new chain
+- **Decision:** each `apply` builds a new `AutoGain`; the audio thread takes over the gain and, where the channels are the same, the analyser and window (`inherit`), then returns the old one. The processor also publishes a *carry* flag next to its meters, and a chain built anew resumes from the last published loudness and gain.
+- **Alternatives:** updating targets and groups in place (more message types); starting a new chain from 0 dB (a level jump on a reorder or rate change).
+- **Reason:** the level holds through every change, and nothing allocates on the audio thread.
+
+## D102: the view shows the input loudness and the gain of the first group
+- **Decision:** two meter bars: input loudness in LUFS and the applied gain, the latter drawn from the middle (`MeterStrip.bipolar`), amber for a cut. Both read the first group.
+- **Alternatives:** a pair of bars per group (more meter slots and layout for groupings that are rarely changed).
+
+## D103: the Movie output built-in switches auto gain on
+- **Decision:** auto gain is bypassed by default; the Movie output built-in enables it, at the defaults (−18 LUFS, 12 dB, 3 dB/s).
+- **Alternatives:** every built-in (music dynamics between tracks and passages would change unasked).
+- **Consequence:** built-ins are written once (D63), so this reaches new installs only.
+
+## D104: auto gain measures the level before OxiTone Output's volume
+- **Decision:** the output pipeline passes OxiTone Output's volume to the chain (`ChainController::set_source_volume`, then `PluginControl::set_source_volume`), and auto gain subtracts it from each block's loudness, the silence threshold included. The blocks around a volume change are dropped: each block counts only once the next one is complete with the same volume.
+- **Alternatives:**
+  - Measure what arrives: the gain undoes the volume (live, at 50 % the output stayed at −18 LUFS).
+  - Apply the volume after the chain instead of in the sink: the limiter would see the level before the volume, and D64 and D92 would change.
+- **Reason:** the volume keeps working, and the change stays inside auto gain and two pass-through methods.
+- **Consequence:** the measurement runs 100 ms behind. A compressor (M14) with thresholds relative to the material needs the same value.
+
+## D105: the compressor sits between auto gain and the limiter
+- **Decision:** the default output order is …, Auto gain, Compressor, Limiter.
+- **Alternatives:** before auto gain (its thresholds would meet whatever level the source has, and auto gain would measure and partly undo its work); after the limiter (make-up gain could exceed the ceiling).
+- **Reason:** the thresholds meet material at a known loudness, and the limiter catches what make-up gain raises.
+
+## D106: compressor changes hand new dynamics stages the old state
+- **Decision:** each `apply` builds new `Dynamics` stages; the audio thread lets them `inherit` detector, sidechain and gain state and returns the old ones. A stage takes the list of its group's channels, so it can be regrouped without copying audio. On bypass, reduction and make-up leave at 5 ms, and a settled stage with a unity curve does no work.
+- **Alternatives:** warm up and crossfade, as the limiter does (needed there because the lookahead moves the audio; here only the gain changes, and two compressors crossfading would pump); reset (a level jump).
+- **Reason:** the gain moves from where it is to the new value through the same smoothing as programme changes.
+- **Consequence:** a chain rebuilt for a new sample rate starts from no reduction; a reorder is covered by the D76 warm-up.
+
+## D107: the compressor takes the volume out of the detected level
+- **Decision:** the detector's level is referenced to OxiTone Output's volume (`Dynamics::set_reference_db`), using the value D104 already passes to the chain, held above −60 dB. Meters and the curve's dot show that level.
+- **Alternatives:** moving every threshold with the volume (the same result, with the view and the meters needing the volume too).
+- **Reason:** *Threshold* means a level of the material at every volume.
+
+## D108: auto make-up comes from the curve, and arrives no faster than the reduction
+- **Decision:** auto make-up is what the static curve takes at −18 dBFS. The make-up gain is smoothed over the attack time, plus the RMS window with the RMS detector, and at least 5 ms.
+- **Alternatives:** make-up from the measured average reduction (it moves with the programme, which undoes the compression); the full static reduction at 0 dBFS (much louder, and over full scale with the limiter off).
+- **Reason:** a fixed gain that keeps a typical level where it was, and switching on does not raise a loud signal before the reduction is there.
+
+## D109: Amount is a curve preset over plain settings
+- **Decision:** *Light* (−20 dB, 2:1, 8 dB knee), *Medium* (−26, 3:1, 8) and *Strong* (−32, 5:1, 10) set threshold, ratio and knee; the view derives the lit button from those values and shows *Custom* otherwise. Attack 10 ms, release 200 ms, sidechain 80 Hz, RMS and auto make-up are the defaults. The meters and dot show the first channel group, as auto gain's do (D102).
+- **Alternatives:** storing the amount beside the values (two sources of truth that Advanced edits pull apart).
+
+## D110: the Movie and Voice output built-ins run the compressor
+- **Decision:** both switch it on at *Medium*; the other built-ins leave it bypassed.
+- **Alternatives:** every built-in (it narrows the dynamics of music unasked).
+- **Consequence:** built-ins are written once (D63), so this reaches new installs only.
+
+## D111: noise reduction runs RNNoise 0.2
+- **Decision:** RNNoise 0.2 with its embedded model, always at full network size.
+- **Alternatives:** the last pre-0.2 code and model (commit `1cbdbcf1`, named upstream as better on keyboards); `nnnoiseless` 0.5, a Rust port of the old model.
+- **Reason:** measured on six sentences with 2 s gaps mixed with an air conditioner (MS-SNSD; no recording labelled as a fan was reachable, and it is 16 kHz), keyboard typing (ESC-50) and typing (MS-SNSD), at 15, 5 and −5 dB SNR. 0.2 lowered the noise between words by 8 to 77 dB against 6 to 47 dB for the others, kept the speech level within 1.2 dB against up to 2.4 dB, and scored the same or higher SI-SDR on all nine mixes. The keyboard regression reported upstream did not show on these clips.
+- **Cost:** per 10 ms frame and channel, 68–72 µs with AVX2 (108 µs on SSE2), against 107–114 µs for the old code and 44–45 µs for `nnnoiseless`. Its built-in delay is 20 ms, against 10 ms.
+
+## D112: RNNoise is built from vendored sources
+- **Decision:** `oxitone-rnnoise-sys` compiles the sources of the official 0.2 release tarball, model included, into a static library with hand-written bindings. The SSE4.1 and AVX2 kernels are built with their own flags and picked at run time.
+- **Alternatives:** a system `librnnoise` (not packaged by every target, and often the old model); downloading the tarball at build time (builds would need the network); `bindgen` (six functions do not need it).
+- **Reason:** no new runtime dependency, reproducible offline builds, and one binary for every x86-64 CPU. The repository grows by 5 MB. RNNoise's BSD licence ships with each package.
+
+## D113: fixed blocks of 10 ms, resampled only off 48 kHz
+- **Decision:** samples are gathered into blocks of the shortest duration that is a whole number of frames at both rates (10 ms; more for rates such as 22 050 Hz) and played one block later. Away from 48 kHz, `rubato`'s FFT resamplers convert each block up and back.
+- **Alternatives:** processing a frame as soon as a quantum completes it (the delay then depends on the quantum, so it cannot be reported before audio runs); sinc resamplers (slower for the same ratios).
+- **Reason:** the delay is constant for any quantum: 1440 frames at 48 kHz (block 480 plus the network's 960), 1764 at 44.1 kHz. The cost is one block of extra delay when the quantum is a multiple of 480.
+- **Consequence:** the workspace's minimum Rust version is 1.87, which `rubato` 5 needs (it was 1.85).
+
+## D114: Strength mixes with a delayed copy at 48 kHz
+- **Decision:** each channel keeps its last two input frames and mixes them with the network's output, ramping a Strength change over one frame.
+- **Alternatives:** mixing at the device rate (needs a second delay line and lines up less exactly with the resamplers); the network's internal gain floor (not exposed).
+- **Reason:** dry and wet line up to the sample, so intermediate strengths do not comb.
+
+## D115: noise reduction sleeps while bypassed and warms up when switched on
+- **Decision:** bypassed, the plugin does no work and reports no latency. Switching on runs it unheard for twice its delay, then crossfades over 10 ms; switching off crossfades to the undelayed input. The states live as long as the chain, so edits keep what the network has learnt.
+- **Alternatives:** running it while bypassed (about 1.5 % of a core for stereo, for nothing); crossfading at once (the first 30 ms would be silence).
+- **Consequence:** every input chain builds the states, even bypassed (0.4–0.7 ms stereo, on the control side).
+
+## D116: voice activity is only a meter
+- **Decision:** the highest speech probability over the channels in the last block is shown in the plugin's view. Nothing else reads it.
+- **Alternatives:** feeding the noise gate or the microphone auto gain from it through a side channel between processors.
+- **Reason:** the plan asks for that only if a listening test shows a gain over level detection, and there has been none.
+
+## D117: noise reduction is first in the input chain
+- **Decision:** input only, before the noise gate, bypassed by default, with one setting, *Strength*, at 100 %.
+- **Reason:** the gate, equalizers and later dynamics then work on a clean signal. Output profiles keep its section unchanged.
+
+## D118: a pipeline can have its own defaults for a plugin
+- **Decision:** the input chain runs auto gain, the compressor and the limiter after the equalizers. `Registry::set_default_settings` gives a pipeline its own starting values for a plugin, which the controller and the views use wherever a profile holds none.
+- **Alternatives:** writing the voice values into the *Microphone* profile only (enabling a plugin in any other input profile would then start from the output's values); separate "mic" plugins (duplicate code, and two ids for one effect).
+- **Reason:** one plugin and one settings type, with the difference in one place in the registry.
+- **Consequence:** a settings section that leaves fields out still fills them from the plugin's own defaults. OxiTone always writes every field.
+
+## D119: voice defaults
+- **Decision:** auto gain: a new *Voice* target of −20 LUFS, *Max boost* 24 dB, *Fast*. Compressor: *Medium* with the sidechain high-pass at 100 Hz. Limiter: its own defaults (−1 dB, 2 ms).
+- **Alternatives:** *Normal* (−18 LUFS) with no new target (2 LU over what was asked for); the output's 12 dB *Max boost* (a talker at −40 dBFS needs about 21 dB).
+- **Reason:** measured with recorded speech, see the M16 results in `docs/plan.md`.
+- **Consequence:** older builds do not know the *Voice* target; they keep the section unchanged and use their defaults.
+
+## D120: the gate tells the chain which channels it holds closed
+- **Decision:** `Processor::gated_channels` returns one bit per channel closed at any time during the block, and `Chain` passes the collected bits to each later processor. Auto gain holds a group whose measured channels are all gated, and measures only blocks heard with the gate open throughout.
+- **Alternatives:** the silence threshold alone (a gate with a shallow range leaves room noise above −60 LUFS, which auto gain then turns up by over 17 dB); shared atomics between the two plugins (needs wiring at build time and says nothing about chain order).
+- **Reason:** no allocation, no shared state, and only plugins behind the gate hear of it, whatever the order.
+- **Consequence:** channels past the 64th rely on the silence threshold. Noise reduction's voice activity is still not used (D116).
+
+## D121: the Microphone built-in
+- **Decision:** an input-only built-in with noise reduction, the gate, auto gain, the compressor and the limiter on, at the input defaults, and a flat graphic EQ.
+- **Alternatives:** switching these on in the input pipeline's *Voice* built-in (it would no longer match the output's, and it carries a tone curve).
+- **Consequence:** built-ins are written once (D63), so only new installs get it.
+
+## D122: our auto gain stays; no AGC2
+- **Decision:** `webrtc-audio-processing` is not added.
+- **Reason:** recorded speech at −40 and −15 dBFS came out at −20.6 and −20.3 LUFS against a −20 LUFS target, and the gain did not move in pauses, so there is no shortfall for it to make up. The compressor's automatic make-up (+1.3 dB at the target) stays within the tolerance.
+- **Consequence:** not judged by ear on a real microphone.

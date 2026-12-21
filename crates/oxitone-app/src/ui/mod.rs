@@ -9,6 +9,9 @@ mod curves;
 mod history;
 mod plugins;
 mod shell;
+// Host support for dynamics plugins; the first user is the test probe.
+#[cfg_attr(not(feature = "test-plugins"), allow(dead_code))]
+mod transfer;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -17,7 +20,7 @@ use std::sync::Arc;
 use oxitone_core::groups::ALL;
 use oxitone_core::{
     AppState, ChannelGroups, ChannelLayout, ChosenDevice, DeviceSelection, Follow, Grouping,
-    PipelineKind, Plugin, PluginSettings, Profile, Registry, Saver,
+    Meters, PipelineKind, Plugin, PluginSettings, Profile, Registry, Saver,
 };
 use oxitone_pw::{Device, EngineHandle, Event};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -55,6 +58,8 @@ pub struct Context {
     pub output: PipelineStart,
     pub input: PipelineStart,
     pub engine: EngineHandle,
+    /// Meter values of each pipeline, by `PipelineKind::index`.
+    pub meters: [Arc<Meters>; 2],
     /// Start with the window hidden: `--hidden` or the setting.
     pub start_hidden: bool,
     /// Whether a tray host is on the bus at start.
@@ -144,6 +149,9 @@ pub fn run(
 /// What the UI keeps per pipeline. The two never share state, so curves,
 /// views and edits cannot mix their settings.
 struct PipelineModel {
+    kind: PipelineKind,
+    /// For the plugins' defaults in this pipeline.
+    registry: Arc<Registry>,
     profiles: Vec<String>,
     profile_name: String,
     profile: Profile,
@@ -157,12 +165,16 @@ struct PipelineModel {
     selected_plugin: usize,
     /// The pipeline's sample rate, for its curves.
     rate: f64,
+    /// Audio is flowing; meters animate only then.
+    streaming: bool,
     history: History,
 }
 
 impl PipelineModel {
-    fn new(start: PipelineStart) -> Self {
+    fn new(start: PipelineStart, registry: &Arc<Registry>, kind: PipelineKind) -> Self {
         let mut model = PipelineModel {
+            kind,
+            registry: registry.clone(),
             profiles: start.profiles,
             profile_name: start.profile_name,
             profile: start.profile,
@@ -174,8 +186,9 @@ impl PipelineModel {
             group: 0,
             devices: Vec::new(),
             device_status: String::new(),
-            selected_plugin: 0,
+            selected_plugin: first_plugin(registry, kind),
             rate: DEFAULT_RATE,
+            streaming: false,
             history: History::default(),
         };
         model.regroup();
@@ -206,7 +219,10 @@ impl PipelineModel {
                 .copied()
                 .flatten()
         };
-        resolved.map_or_else(|| plugin.default_settings(), |s| s.clone_box())
+        resolved.map_or_else(
+            || self.registry.default_settings(self.kind, plugin),
+            |s| s.clone_box(),
+        )
     }
 
     /// Settings of `plugin` for the edited group.
@@ -277,6 +293,7 @@ pub struct App {
     /// a view.
     views: Vec<Option<Box<dyn PluginUi>>>,
     curves: RefCell<CurveSet>,
+    meters: [Arc<Meters>; 2],
     tray: Tray,
     autostart: Autostart,
 }
@@ -298,14 +315,15 @@ impl App {
         let model = Model {
             state: context.state,
             tab: PipelineKind::Output,
-            output: PipelineModel::new(context.output),
-            input: PipelineModel::new(context.input),
+            output: PipelineModel::new(context.output, &context.registry, PipelineKind::Output),
+            input: PipelineModel::new(context.input, &context.registry, PipelineKind::Input),
             tray_host: context.tray_host,
             tray_seen_this_run: false,
         };
         let app = Rc::new(App {
             window: window.as_weak(),
             curves: RefCell::new(CurveSet::new(&context.registry, DEFAULT_RATE)),
+            meters: context.meters,
             registry: context.registry,
             saver: context.saver,
             engine: RefCell::new(Some(context.engine)),
@@ -346,7 +364,23 @@ impl App {
         }
     }
 
+    fn handler2<A, B>(
+        self: &Rc<Self>,
+        f: impl Fn(&App, A, B) + 'static,
+    ) -> impl Fn(A, B) + 'static {
+        let weak = Rc::downgrade(self);
+        move |a, b| {
+            if let Some(app) = weak.upgrade() {
+                f(&app, a, b);
+            }
+        }
+    }
+
     fn bind(self: &Rc<Self>, window: &MainWindow) {
+        let app = Rc::downgrade(self);
+        window
+            .global::<Live>()
+            .on_read(move |slot, _tick| app.upgrade().map_or(0.0, |app| app.read_meter(slot)));
         let host = window.global::<Host>();
         host.on_select_tab(self.handler1(App::select_tab));
         host.on_set_enabled(self.handler1(|app, enabled| app.set_enabled(app.tab(), enabled)));
@@ -359,12 +393,9 @@ impl App {
         );
         host.on_delete_profile(self.handler0(App::delete_profile));
         host.on_select_plugin(self.handler1(App::select_plugin));
-        let weak = Rc::downgrade(self);
-        host.on_set_bypassed(move |index, bypassed| {
-            if let Some(app) = weak.upgrade() {
-                app.set_bypassed(index, bypassed);
-            }
-        });
+        host.on_set_bypassed(self.handler2(App::set_bypassed));
+        host.on_move_plugin(self.handler2(App::move_plugin));
+        host.on_set_hide_bypassed(self.handler1(App::set_hide_bypassed));
         host.on_set_grouping(self.handler1(App::set_grouping));
         host.on_select_group(self.handler1(App::select_group));
         host.on_dismiss_message(self.handler0(|app| app.show_message("")));
@@ -375,12 +406,7 @@ impl App {
         curves.set_min_freq(curves::MIN_FREQ as f32);
         curves.set_max_freq(curves::MAX_FREQ as f32);
         curves.set_db_range(curves::DB_RANGE as f32);
-        let weak = Rc::downgrade(self);
-        curves.on_resized(move |width, height| {
-            if let Some(app) = weak.upgrade() {
-                app.resize_curves(width, height);
-            }
-        });
+        curves.on_resized(self.handler2(App::resize_curves));
 
         for (index, view) in self.views.iter().enumerate() {
             if let Some(view) = view {
@@ -411,6 +437,17 @@ impl App {
     }
 
     /// Runs `f` with the window if it shows pipeline `kind`.
+    /// Value `slot` of the selected plugin in the shown pipeline. Called
+    /// once per frame per meter on the Slint thread: a borrow and one
+    /// relaxed atomic load.
+    fn read_meter(&self, slot: i32) -> f32 {
+        let Ok(model) = self.model.try_borrow() else {
+            return 0.0;
+        };
+        let current = model.current();
+        self.meters[model.tab.index()].read(current.selected_plugin, slot as usize)
+    }
+
     fn with_tab(&self, kind: PipelineKind, f: impl FnOnce(&MainWindow)) {
         if self.tab() == kind {
             self.with_window(f);
@@ -423,6 +460,32 @@ impl App {
 
     fn plugin(&self, index: usize) -> Option<&dyn Plugin> {
         self.registry.iter().nth(index)
+    }
+
+    /// Registry indices of the plugins in the list, row by row: the current
+    /// tab's processing order, without bypassed plugins if they are hidden.
+    /// Everything else addresses plugins by registry index.
+    fn rows(&self) -> Vec<usize> {
+        let model = self.model.borrow();
+        let current = model.current();
+        let mut order = current.profile.chain_order(&self.registry, model.tab);
+        if model.state.hide_bypassed {
+            // The selected plugin stays, so bypassing it doesn't pull its
+            // row away; it goes once another plugin is selected.
+            order.retain(|&index| {
+                index == current.selected_plugin
+                    || self
+                        .plugin(index)
+                        .is_some_and(|p| !current.profile.is_bypassed(p))
+            });
+        }
+        order
+    }
+
+    /// The registry index of the plugin in list row `row`.
+    fn row_plugin(&self, row: i32) -> Option<usize> {
+        let row = usize::try_from(row).ok()?;
+        self.rows().get(row).copied()
     }
 
     // ---- pushing state to the view --------------------------------------
@@ -447,6 +510,9 @@ impl App {
         let host = window.global::<Host>();
         host.set_enabled(model.state.pipeline(model.tab).enabled);
         host.set_device_status(model.current().device_status.as_str().into());
+        window
+            .global::<Live>()
+            .set_streaming(model.current().streaming);
     }
 
     fn push_history(&self, window: &MainWindow) {
@@ -513,12 +579,12 @@ impl App {
     }
 
     fn push_plugins(&self, window: &MainWindow) {
+        let rows = self.rows();
         let model = self.model.borrow();
         let current = model.current();
-        let items: Vec<PluginItem> = self
-            .registry
+        let items: Vec<PluginItem> = rows
             .iter()
-            .zip(&self.views)
+            .filter_map(|&index| Some((self.plugin(index)?, self.views.get(index)?)))
             .map(|(plugin, view)| PluginItem {
                 id: plugin.info().id.into(),
                 name: plugin.info().name.into(),
@@ -526,9 +592,11 @@ impl App {
                 has_view: view.is_some(),
             })
             .collect();
+        let selected = rows.iter().position(|&i| i == current.selected_plugin);
         let host = window.global::<Host>();
-        host.set_plugins(ModelRc::from(Rc::new(VecModel::from(items))));
-        host.set_selected_plugin(current.selected_plugin as i32);
+        host.set_plugins(ModelRc::new(VecModel::from(items)));
+        host.set_hide_bypassed(model.state.hide_bypassed);
+        host.set_selected_plugin(selected.map_or(-1, |row| row as i32));
     }
 
     fn push_groups(&self, window: &MainWindow) {
@@ -562,9 +630,7 @@ impl App {
             if curves.rate() != current.rate {
                 curves.set_rate(&self.registry, current.rate);
             }
-            for (index, plugin) in self.registry.iter().enumerate() {
-                curves.update(index, current.shown(plugin).as_ref());
-            }
+            self.update_curves(&mut curves, current);
         }
         self.render_curves();
         let selected = self.model.borrow().current().selected_plugin;
@@ -583,10 +649,14 @@ impl App {
         let (selected, bypassed) = {
             let model = self.model.borrow();
             let current = model.current();
+            // Plugins the pipeline does not run take no part in the curve.
             let bypassed: Vec<bool> = self
                 .registry
                 .iter()
-                .map(|p| current.profile.is_bypassed(p))
+                .enumerate()
+                .map(|(i, p)| {
+                    current.profile.is_bypassed(p) || !self.registry.runs_in(model.tab, i)
+                })
                 .collect();
             (current.selected_plugin, bypassed)
         };
@@ -605,14 +675,18 @@ impl App {
             width.round().max(0.0) as u32,
             height.round().max(0.0) as u32,
         );
-        if self.curves.borrow_mut().set_size(width, height, scale) {
-            let model = self.model.borrow();
-            let mut curves = self.curves.borrow_mut();
-            for (index, plugin) in self.registry.iter().enumerate() {
-                curves.update(index, model.current().shown(plugin).as_ref());
-            }
-            drop((model, curves));
+        let mut curves = self.curves.borrow_mut();
+        if curves.set_size(width, height, scale) {
+            self.update_curves(&mut curves, self.model.borrow().current());
+            drop(curves);
             self.render_curves();
+        }
+    }
+
+    /// Re-evaluates every plugin's curve for `pipeline`'s edited group.
+    fn update_curves(&self, curves: &mut CurveSet, pipeline: &PipelineModel) {
+        for (index, plugin) in self.registry.iter().enumerate() {
+            curves.update(index, pipeline.shown(plugin).as_ref());
         }
     }
 
@@ -650,6 +724,10 @@ impl App {
                         self.refresh_plugin_state();
                     }
                 });
+            }
+            Event::Streaming { kind, streaming } => {
+                self.model.borrow_mut().pipeline_mut(kind).streaming = streaming;
+                self.with_tab(kind, |window| self.push_pipeline(window));
             }
             Event::Devices { kind, devices } => {
                 self.model.borrow_mut().pipeline_mut(kind).devices = devices;
@@ -700,8 +778,6 @@ impl App {
         }
     }
 
-    /// Applies a pipeline's profile to its running chain and schedules
-    /// saving it.
     /// Applies pipeline `kind`'s changed profile to the engine and the
     /// saver, and shows whether it can be undone.
     fn commit_profile(&self, kind: PipelineKind) {
@@ -951,21 +1027,20 @@ impl App {
         }
     }
 
-    fn select_plugin(&self, index: i32) {
-        let Ok(index) = usize::try_from(index) else {
+    fn select_plugin(&self, row: i32) {
+        let Some(index) = self.row_plugin(row) else {
             return;
         };
-        if index >= self.views.len() {
-            return;
-        }
         self.model.borrow_mut().current_mut().selected_plugin = index;
-        self.with_window(|window| window.global::<Host>().set_selected_plugin(index as i32));
+        // With bypassed plugins hidden, the previous selection may leave
+        // the list.
+        self.with_window(|window| self.push_plugins(window));
         self.render_curves();
         self.show_plugin(index);
     }
 
-    fn set_bypassed(&self, index: i32, bypassed: bool) {
-        let Some(plugin) = usize::try_from(index).ok().and_then(|i| self.plugin(i)) else {
+    fn set_bypassed(&self, row: i32, bypassed: bool) {
+        let Some(plugin) = self.row_plugin(row).and_then(|i| self.plugin(i)) else {
             return;
         };
         let kind = self.tab();
@@ -987,6 +1062,39 @@ impl App {
         self.commit_profile(kind);
         self.with_window(|window| self.push_plugins(window));
         self.render_curves();
+    }
+
+    /// Moves the plugin in list row `from` to the place of the one in row
+    /// `to`. The running chain crossfades to the new order.
+    fn move_plugin(&self, from: i32, to: i32) {
+        let (Some(moved), Some(target)) = (self.row_plugin(from), self.row_plugin(to)) else {
+            return;
+        };
+        let kind = {
+            let mut model = self.model.borrow_mut();
+            let kind = model.tab;
+            let current = model.current_mut();
+            let order = current.profile.chain_order(&self.registry, kind);
+            let position = |index| order.iter().position(|&i| i == index);
+            let (Some(from), Some(to)) = (position(moved), position(target)) else {
+                return;
+            };
+            let before = current.profile.clone();
+            current.profile.move_plugin(&self.registry, kind, from, to);
+            if current.profile == before {
+                return;
+            }
+            current.history.push(before, None);
+            kind
+        };
+        self.commit_profile(kind);
+        self.with_window(|window| self.push_plugins(window));
+    }
+
+    fn set_hide_bypassed(&self, hide: bool) {
+        self.model.borrow_mut().state.hide_bypassed = hide;
+        self.save_state();
+        self.with_window(|window| self.push_plugins(window));
     }
 
     fn set_grouping(&self, index: i32) {
@@ -1134,6 +1242,56 @@ impl App {
             }
         }
     }
+
+    /// Applies an edit to plugin `index` in every channel group of the shown
+    /// pipeline, as one undo step: for a setting the whole plugin shares.
+    fn edit_plugin_in_every_group(&self, index: usize, f: &mut dyn FnMut(&mut dyn PluginSettings)) {
+        let Some(plugin) = self.plugin(index) else {
+            return;
+        };
+        let (kind, settings) = {
+            let mut model = self.model.borrow_mut();
+            let kind = model.tab;
+            let pipeline = model.current_mut();
+            // All read before any is written: groups can fall back to one
+            // another.
+            let mut edits = Vec::new();
+            for (group, key) in pipeline.groups.keys.iter().enumerate() {
+                let mut settings = pipeline.effective(plugin, group);
+                let previous = settings.clone();
+                f(settings.as_mut());
+                if settings != previous {
+                    edits.push((key.clone(), settings));
+                }
+            }
+            if edits.is_empty() {
+                return;
+            }
+            pipeline.history.push(pipeline.profile.clone(), None);
+            for (key, settings) in edits {
+                let result = pipeline.profile.set_group_settings(
+                    &self.registry,
+                    plugin.info().id,
+                    &key,
+                    settings,
+                );
+                if let Err(e) = result {
+                    log::error!("cannot edit {}: {e}", plugin.info().id);
+                }
+            }
+            (kind, pipeline.shown(plugin))
+        };
+        self.commit_profile(kind);
+        if let Some(Some(view)) = self.views.get(index) {
+            self.with_window(|window| view.edited(window, settings.as_ref()));
+        }
+    }
+}
+
+/// Catalogue index of the first plugin of a pipeline's default order, which
+/// is selected until the user picks another.
+fn first_plugin(registry: &Registry, kind: PipelineKind) -> usize {
+    registry.default_order(kind).first().copied().unwrap_or(0)
 }
 
 /// The pipeline and group index a target names; the shown group if `None`.
@@ -1153,7 +1311,7 @@ fn resolve<'m>(model: &'m Model, target: Option<&Target>) -> Option<(&'m Pipelin
 }
 
 fn string_model(items: Vec<SharedString>) -> ModelRc<SharedString> {
-    ModelRc::from(Rc::new(VecModel::from(items)))
+    ModelRc::new(VecModel::from(items))
 }
 
 fn group_label(key: &str) -> &str {

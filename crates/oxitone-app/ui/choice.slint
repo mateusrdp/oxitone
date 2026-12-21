@@ -1,0 +1,26 @@
+import { ComboBox, Palette } from "std-widgets.slint";
+
+// One labelled drop-down, in line with ParamRow.
+export component Choice inherits HorizontalLayout {
+    in property <string> label;
+    in property <[string]> model;
+    in-out property <int> index <=> box.current-index;
+    callback chosen(int);
+
+    spacing: 8px;
+
+    Text {
+        width: 130px;
+        text: root.label;
+        vertical-alignment: center;
+        color: Palette.foreground;
+    }
+
+    box := ComboBox {
+        model: root.model;
+        selected => {
+            root.chosen(self.current-index);
+        }
+        accessible-label: root.label;
+    }
+}

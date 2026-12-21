@@ -39,6 +39,8 @@ echo "needs glibc $glibc"
 appdir="target/appimage/OxiTone.AppDir"
 rm -rf "$appdir"
 install -Dm755 target/release/oxitone "$appdir/usr/bin/oxitone"
+# RNNoise is linked in; its BSD licence asks for the notice to come along.
+install -Dm644 crates/oxitone-rnnoise-sys/rnnoise/COPYING "$appdir/usr/share/doc/oxitone/COPYING.rnnoise"
 install -Dm644 "data/$app_id.desktop" -t "$appdir/usr/share/applications"
 install -Dm644 "data/$app_id.metainfo.xml" -t "$appdir/usr/share/metainfo"
 install -Dm644 "data/$app_id.svg" -t "$appdir/usr/share/icons/hicolor/scalable/apps"

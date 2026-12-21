@@ -1,0 +1,217 @@
+import { CheckBox } from "std-widgets.slint";
+import { MeterStrip } from "../meter.slint";
+import { ParamRow } from "../param_row.slint";
+
+export global BassEnhancerUi {
+    // Bound two-way: a drag would otherwise replace a one-way binding, and
+    // later pushes from Rust would not show.
+    in-out property <float> amount;
+    in-out property <float> scope;
+    in-out property <float> floor;
+    in-out property <float> harmonics;
+    in-out property <float> drive;
+    // Ranges, from the DSP's constants.
+    in property <float> min-scope;
+    in property <float> max-scope;
+    in property <float> min-floor;
+    in property <float> max-floor;
+    in property <float> min-drive;
+    in property <float> max-drive;
+    // Kept here, not in the view: the view is built again whenever another
+    // plugin was selected in between.
+    in-out property <bool> advanced;
+    callback set-amount(float);
+    callback set-scope(float);
+    callback set-floor(float);
+    callback set-harmonics(float);
+    callback set-drive(float);
+    // A slider was released: its next drag is a new undo step.
+    callback checkpoint();
+}
+
+// Where the plugin takes bass from and where it adds harmonics, on a
+// logarithmic frequency axis. Static: it moves only when a setting does.
+component BandView inherits Rectangle {
+    in property <float> scope;
+    in property <float> floor;
+    property <float> min-freq: 10;
+    property <float> max-freq: 1000;
+    property <length> bar-height: 24px;
+
+    pure function x-for(freq: float) -> length {
+        root.width * Math.log(Math.clamp(freq, min-freq, max-freq) / min-freq, 10) / Math.log(max-freq / min-freq, 10)
+    }
+
+    min-height: 84px;
+    background: #16181d;
+    border-radius: 6px;
+    clip: true;
+
+    for freq in [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]: Rectangle {
+        x: x-for(freq);
+        width: 1px;
+        background: #ffffff12;
+    }
+
+    // The bass the harmonics are made from: everything under the scope.
+    Rectangle {
+        y: 8px;
+        x: 0px;
+        width: x-for(root.scope);
+        height: root.bar-height;
+        background: #4f9dff55;
+        Text {
+            x: 6px;
+            text: "Bass taken";
+            font-size: 10px;
+            vertical-alignment: center;
+            color: #e6e8ec;
+        }
+    }
+
+    // Where harmonics land: from the floor up to the third harmonic of the
+    // highest bass taken.
+    Rectangle {
+        y: 8px + root.bar-height + 6px;
+        x: x-for(root.floor);
+        width: x-for(3 * root.scope) - x-for(root.floor);
+        height: root.bar-height;
+        background: #e0a03066;
+        Text {
+            x: 6px;
+            text: "Harmonics added";
+            font-size: 10px;
+            vertical-alignment: center;
+            color: #e6e8ec;
+        }
+    }
+
+    for label in [
+        { value: 10, text: "10" },
+        { value: 20, text: "20" },
+        { value: 50, text: "50" },
+        { value: 100, text: "100" },
+        { value: 200, text: "200" },
+        { value: 500, text: "500" },
+    ]: Text {
+        x: x-for(label.value) + 3px;
+        y: root.height - self.height - 2px;
+        text: label.text;
+        font-size: 10px;
+        color: #7d8590;
+    }
+}
+
+export component View inherits VerticalLayout {
+    spacing: 10px;
+    alignment: start;
+
+    BandView {
+        scope: BassEnhancerUi.scope;
+        floor: BassEnhancerUi.floor;
+    }
+
+    // The one control most people need.
+    ParamRow {
+        label-width: 90px;
+        value-width: 110px;
+        released => {
+            BassEnhancerUi.checkpoint();
+        }
+        label: "Amount";
+        minimum: 0;
+        maximum: 1;
+        step: 0.01;
+        value <=> BassEnhancerUi.amount;
+        value-text: Math.round(BassEnhancerUi.amount * 100) + " %";
+        changed(v) => {
+            BassEnhancerUi.set-amount(v);
+        }
+    }
+
+    MeterStrip {
+        slot: 0;
+        label: "Bass taken";
+    }
+
+    MeterStrip {
+        slot: 1;
+        label: "Harmonics added";
+    }
+
+    CheckBox {
+        text: "Advanced";
+        checked <=> BassEnhancerUi.advanced;
+    }
+
+    if BassEnhancerUi.advanced: VerticalLayout {
+        spacing: 6px;
+
+        ParamRow {
+            label-width: 90px;
+            value-width: 110px;
+            released => {
+                BassEnhancerUi.checkpoint();
+            }
+            label: "Scope";
+            minimum: BassEnhancerUi.min-scope;
+            maximum: BassEnhancerUi.max-scope;
+            value <=> BassEnhancerUi.scope;
+            value-text: Math.round(BassEnhancerUi.scope) + " Hz";
+            changed(v) => {
+                BassEnhancerUi.set-scope(v);
+            }
+        }
+
+        ParamRow {
+            label-width: 90px;
+            value-width: 110px;
+            released => {
+                BassEnhancerUi.checkpoint();
+            }
+            label: "Floor";
+            minimum: BassEnhancerUi.min-floor;
+            // The floor stays an octave under the scope.
+            maximum: Math.min(BassEnhancerUi.max-floor, BassEnhancerUi.scope / 2);
+            value <=> BassEnhancerUi.floor;
+            value-text: Math.round(BassEnhancerUi.floor) + " Hz";
+            changed(v) => {
+                BassEnhancerUi.set-floor(v);
+            }
+        }
+
+        ParamRow {
+            label-width: 90px;
+            value-width: 110px;
+            released => {
+                BassEnhancerUi.checkpoint();
+            }
+            label: "Harmonics";
+            minimum: 0;
+            maximum: 1;
+            step: 0.01;
+            value <=> BassEnhancerUi.harmonics;
+            value-text: Math.round((1 - BassEnhancerUi.harmonics) * 100) + " % 2nd / " + Math.round(BassEnhancerUi.harmonics * 100) + " % 3rd";
+            changed(v) => {
+                BassEnhancerUi.set-harmonics(v);
+            }
+        }
+
+        ParamRow {
+            label-width: 90px;
+            value-width: 110px;
+            released => {
+                BassEnhancerUi.checkpoint();
+            }
+            label: "Drive";
+            minimum: BassEnhancerUi.min-drive;
+            maximum: BassEnhancerUi.max-drive;
+            step: 0.5;
+            value <=> BassEnhancerUi.drive;
+            value-text: (BassEnhancerUi.drive > 0 ? "+" : "") + Math.round(BassEnhancerUi.drive * 10) / 10 + " dB";
+            changed(v) => {
+                BassEnhancerUi.set-drive(v);
+            }
+        }
+    }
+}

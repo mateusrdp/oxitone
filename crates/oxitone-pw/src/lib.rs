@@ -3,13 +3,13 @@
 //! devices and the links between them.
 
 mod card;
-pub mod engine;
-pub mod filter;
-pub mod graph;
-pub mod pipeline;
+mod engine;
+mod filter;
+mod graph;
+mod pipeline;
 mod volume;
 
-pub use engine::{Command, Device, EngineConfig, EngineHandle, Event, PipelineConfig, spawn};
+pub use engine::{Device, EngineConfig, EngineHandle, Event, PipelineConfig, spawn};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -132,7 +132,7 @@ impl PluginUi for ParametricEqView {
         let ui = window.global::<ParametricEqUi>();
         ui.set_bands(ModelRc::from(self.rows.clone()));
         let kinds: Vec<SharedString> = KIND_NAMES.iter().map(|&k| k.into()).collect();
-        ui.set_kinds(ModelRc::from(Rc::new(VecModel::from(kinds))));
+        ui.set_kinds(ModelRc::new(VecModel::from(kinds)));
         ui.set_max_gain(MAX_GAIN as f32);
         ui.set_min_q(MIN_Q as f32);
         ui.set_max_q(MAX_Q as f32);
@@ -343,7 +343,7 @@ fn show_warnings(window: &slint::Weak<MainWindow>, warnings: Vec<String>) {
         let warnings: Vec<SharedString> = warnings.into_iter().map(Into::into).collect();
         window
             .global::<ParametricEqUi>()
-            .set_warnings(ModelRc::from(Rc::new(VecModel::from(warnings))));
+            .set_warnings(ModelRc::new(VecModel::from(warnings)));
     }
 }
 

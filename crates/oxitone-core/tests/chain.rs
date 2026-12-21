@@ -5,11 +5,13 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 use std::time::Instant;
 
+use oxitone_core::Meters;
 use oxitone_core::controller::ChainController;
 use oxitone_core::groups::ALL;
 use oxitone_core::plugins::{GraphicEq, ParametricEq};
 use oxitone_core::presets::builtin_profiles;
-use oxitone_core::{BiquadPlugin, Chain, ChannelLayout, Grouping, Profile, Registry};
+use oxitone_core::processor::{REORDER_FADE_SECONDS, REORDER_WARMUP_SECONDS};
+use oxitone_core::{BiquadPlugin, Chain, ChannelLayout, Grouping, PipelineKind, Profile, Registry};
 use oxitone_dsp::{FilterKind, GraphicSettings, ParametricBand, ParametricSettings};
 
 const FS: f64 = 48_000.0;
@@ -18,6 +20,8 @@ const BLOCK: usize = 256;
 /// Feeds a sine to every channel and records the output.
 struct Runner {
     chain: Box<Chain>,
+    /// Chains handed back, as the audio thread retires them.
+    retired: usize,
     freq: f64,
     amplitude: f64,
     frame: usize,
@@ -29,6 +33,7 @@ impl Runner {
         let channels = chain.layout().channels();
         Runner {
             chain,
+            retired: 0,
             freq,
             amplitude,
             frame: 0,
@@ -49,6 +54,7 @@ impl Runner {
             self.frame += BLOCK;
             let mut slices: Vec<&mut [f32]> = self.buffers.iter_mut().map(|b| &mut b[..]).collect();
             self.chain.process(&mut slices);
+            self.retired += usize::from(self.chain.take_finished().is_some());
             for (o, b) in out.iter_mut().zip(&self.buffers) {
                 o.extend_from_slice(b);
             }
@@ -57,11 +63,37 @@ impl Runner {
     }
 }
 
+impl Runner {
+    /// Runs block by block until the output ends near its peak, where
+    /// switching chains abruptly would jump the furthest.
+    fn run_to_peak(&mut self) -> Vec<Vec<f32>> {
+        let steady = peak(&self.run(4)[0]);
+        loop {
+            let out = self.run(1);
+            if out[0].last().unwrap().abs() >= 0.8 * steady {
+                return out;
+            }
+        }
+    }
+
+    /// Switches to `next` as the filter's process callback does.
+    fn replace(&mut self, next: Box<Chain>) {
+        let previous = std::mem::replace(&mut self.chain, next);
+        self.retired += usize::from(self.chain.adopt(previous).is_some());
+    }
+}
+
 fn max_step(signal: &[f32]) -> f32 {
     signal
         .windows(2)
         .map(|w| (w[1] - w[0]).abs())
         .fold(0.0, f32::max)
+}
+
+/// `next` preceded by the last sample of `previous`, so that a step at the
+/// boundary between two runs counts.
+fn joined(previous: &[f32], next: &[f32]) -> Vec<f32> {
+    previous.last().into_iter().chain(next).copied().collect()
 }
 
 fn peak(signal: &[f32]) -> f32 {
@@ -93,11 +125,16 @@ fn boost_profile(registry: &Registry) -> Profile {
 fn switching_profiles_while_running_is_click_free() {
     let registry = Arc::new(Registry::builtin());
     let layout = ChannelLayout::parse("FL,FR");
-    let mut controller = ChainController::new(registry.clone(), Profile::flat());
+    let mut controller = ChainController::new(
+        registry.clone(),
+        PipelineKind::Output,
+        Meters::new(registry.len()),
+        Profile::flat(),
+    );
     let mut runner = Runner::new(controller.build(FS, 1024, &layout), 100.0, 0.1);
 
     let before = runner.run(40);
-    controller.set_profile(boost_profile(&registry));
+    assert!(controller.set_profile(boost_profile(&registry)).is_none());
     let during = runner.run(8);
     let after = runner.run(40);
 
@@ -120,19 +157,85 @@ fn switching_profiles_while_running_is_click_free() {
     bypassed
         .set_bypassed(&registry, GraphicEq::INFO.id, true)
         .unwrap();
-    controller.set_profile(bypassed);
+    assert!(controller.set_profile(bypassed).is_none());
     let during = runner.run(8);
     assert!(max_step(&during[0]) <= bound);
-    controller.set_profile(Profile::flat());
+    assert!(controller.set_profile(Profile::flat()).is_none());
     let settled = runner.run(20);
     assert!((peak(&settled[1][BLOCK * 10..]) - 0.1).abs() < 1e-3);
+}
+
+#[test]
+fn reordering_while_running_is_click_free() {
+    let registry = Arc::new(Registry::builtin());
+    let layout = ChannelLayout::parse("FL,FR");
+    let mut controller = ChainController::new(
+        registry.clone(),
+        PipelineKind::Output,
+        Meters::new(registry.len()),
+        boost_profile(&registry),
+    );
+    let mut runner = Runner::new(controller.build(FS, 1024, &layout), 100.0, 0.1);
+    let settled = runner.run(40);
+    let bound = max_step(&settled[0][BLOCK * 20..]) * 1.05;
+    let before = runner.run_to_peak();
+
+    let mut reordered = controller.profile().clone();
+    reordered.move_plugin(&registry, PipelineKind::Output, 1, 0);
+    let chain = controller
+        .set_profile(reordered.clone())
+        .expect("a new order needs a new chain");
+    runner.replace(chain);
+    assert_eq!(runner.retired, 0, "the old chain runs during the fade");
+    let switch = (REORDER_WARMUP_SECONDS + REORDER_FADE_SECONDS) * FS;
+    let during = joined(&before[0], &runner.run(switch as usize / BLOCK + 2)[0]);
+    assert!(
+        max_step(&during) <= bound,
+        "{} > {bound}",
+        max_step(&during)
+    );
+    assert_eq!(runner.retired, 1, "retired once the fade ended");
+    // No level dip either: a new chain faded in from cold dips about 3 dB
+    // here while its low filters build up; warmed up first, it matches.
+    let steady = peak(&settled[0][BLOCK * 20..]);
+    let lowest = during.chunks(480).map(peak).fold(f32::MAX, f32::min);
+    assert!(lowest >= 0.99 * steady, "dipped to {}", lowest / steady);
+
+    // The EQs are linear, so the order leaves the steady state unchanged.
+    let after = runner.run(20);
+    let level = |s: &[f32]| peak(&s[s.len() / 2..]);
+    assert!((level(&after[0]) - level(&settled[0])).abs() < 1e-3);
+
+    // Settings edits in the new order still reach the new chain in place.
+    let mut edited = reordered.clone();
+    edited
+        .set_bypassed(&registry, ParametricEq::INFO.id, true)
+        .unwrap();
+    assert!(controller.set_profile(edited).is_none());
+
+    // The same switch without a crossfade starts the filters from empty
+    // state mid-signal and clicks: the bound above detects it.
+    let mut hard = Runner::new(controller.build(FS, 1024, &layout), 100.0, 0.1);
+    hard.run(40);
+    let warm = hard.run_to_peak();
+    hard.replace(controller.build(FS, 1024, &layout));
+    let switched = hard.run(4);
+    assert!(
+        max_step(&joined(&warm[0], &switched[0])) > bound,
+        "a hard switch must be detected"
+    );
 }
 
 #[test]
 fn new_chains_start_in_the_profile_state() {
     let registry = Arc::new(Registry::builtin());
     let layout = ChannelLayout::parse("MONO");
-    let mut controller = ChainController::new(registry.clone(), boost_profile(&registry));
+    let mut controller = ChainController::new(
+        registry.clone(),
+        PipelineKind::Output,
+        Meters::new(registry.len()),
+        boost_profile(&registry),
+    );
     let mut runner = Runner::new(controller.build(FS, 1024, &layout), 100.0, 0.1);
     let out = runner.run(10);
     // No fade-in from flat: full gain right after the filters' transient.
@@ -144,7 +247,12 @@ fn new_chains_start_in_the_profile_state() {
 fn output_gain_applies_to_running_and_later_chains() {
     let registry = Arc::new(Registry::builtin());
     let layout = ChannelLayout::parse("FL,FR");
-    let mut controller = ChainController::new(registry, Profile::flat());
+    let mut controller = ChainController::new(
+        registry.clone(),
+        PipelineKind::Output,
+        Meters::new(registry.len()),
+        Profile::flat(),
+    );
     controller.set_output_gain(0.5);
     let mut runner = Runner::new(controller.build(FS, 1024, &layout), 1000.0, 0.1);
     // A chain built after the change starts at it, without a fade-in.
@@ -181,7 +289,12 @@ fn split_groups_process_channels_independently() {
         .set_bypassed(&registry, ParametricEq::INFO.id, false)
         .unwrap();
 
-    let mut controller = ChainController::new(registry, profile);
+    let mut controller = ChainController::new(
+        registry.clone(),
+        PipelineKind::Output,
+        Meters::new(registry.len()),
+        profile,
+    );
     let mut runner = Runner::new(controller.build(FS, 1024, &layout), 1000.0, 0.5);
     let out = runner.run(40);
     let level = |c: usize| peak(&out[c][BLOCK * 20..]) / 0.5;
@@ -198,7 +311,7 @@ fn split_groups_process_channels_independently() {
 #[ignore = "measurement"]
 fn profile_apply_timing() {
     let registry = Arc::new(Registry::builtin());
-    let presets = builtin_profiles(&registry);
+    let presets = builtin_profiles(&registry, PipelineKind::Output);
     let music = presets
         .iter()
         .find(|(n, _)| *n == "Music")
@@ -228,14 +341,19 @@ fn profile_apply_timing() {
                 b.set_group_settings(&registry, GraphicEq::INFO.id, key, Box::new(g))
                     .unwrap();
             }
-            let mut controller = ChainController::new(registry.clone(), a.clone());
+            let mut controller = ChainController::new(
+                registry.clone(),
+                PipelineKind::Output,
+                Meters::new(registry.len()),
+                a.clone(),
+            );
             let build = Instant::now();
             let _chain = controller.build(FS, 1024, &layout);
             let build = build.elapsed();
             let rounds = 200;
             let start = Instant::now();
             for i in 0..rounds {
-                controller.set_profile(if i % 2 == 0 { b.clone() } else { a.clone() });
+                let _ = controller.set_profile(if i % 2 == 0 { b.clone() } else { a.clone() });
             }
             let apply = start.elapsed() / rounds;
             println!("{channels} ch {grouping:?}: build {build:?}, apply {apply:?}");

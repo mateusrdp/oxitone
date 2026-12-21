@@ -1,0 +1,39 @@
+import { MeterStrip } from "../meter.slint";
+import { ParamRow } from "../param_row.slint";
+
+export global NoiseReductionUi {
+    // Bound two-way: a drag would otherwise replace a one-way binding, and
+    // later pushes from Rust would not show.
+    in-out property <float> strength;
+    callback set-strength(float);
+    // The slider was released: its next drag is a new undo step.
+    callback checkpoint();
+}
+
+export component View inherits VerticalLayout {
+    spacing: 10px;
+    alignment: start;
+
+    ParamRow {
+        label: "Strength";
+        minimum: 0;
+        maximum: 100;
+        step: 1;
+        value <=> NoiseReductionUi.strength;
+        value-text: Math.round(NoiseReductionUi.strength) + " %";
+        changed(v) => {
+            NoiseReductionUi.set-strength(v);
+        }
+        released => {
+            NoiseReductionUi.checkpoint();
+        }
+    }
+
+    MeterStrip {
+        slot: 0;
+        label: "Voice activity";
+        unit: "%";
+        top: 100;
+        span: 100;
+    }
+}

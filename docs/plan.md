@@ -13,6 +13,15 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M5 | done (verified under Xvfb with a test StatusNotifierWatcher; minimising stays a normal minimise (D46), and checking on KDE and GNOME is still open) |
 | M6 | done (verified under Xvfb with null sinks and remapped test sources; a real microphone is still to be tried) |
 | M7 | done (packages verified in containers and CI; the live audio and tray test ran on Debian sid only, because Fedora and AlmaLinux images could not be pulled into the session) |
+| M8 | done (verified with unit tests and under Xvfb with a null sink; checking the drag on a real desktop and with a touchpad still open) |
+| M9 | done: foundations for non-EQ plugins |
+| M10 | done: bass enhancer (PR into develop) |
+| M11 | done: noise gate (PR into develop, stacked on PR #35) |
+| M12 | done: limiter (PR into develop, stacked on PR #36) |
+| M13 | done: auto gain (PR into develop, stacked on PR #37) |
+| M14 | done: compressor (PR into develop, stacked on PR #38) |
+| M15 | done: noise reduction (PR into develop, stacked on PR #39) |
+| M16 | mic auto gain and compressor (PR into develop, stacked on PR #40) |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -126,3 +135,269 @@ Met by (the test session is the one from M6: Xvfb, PipeWire 1.0.5 and WirePlumbe
 - **`.rpm` and dnf repository on `fedora:latest`** (in CI, because quay.io's image storage was blocked here): `dnf install ./oxitone-*.rpm` and the same checks passed; with a wrong key dnf refused the repository ("repomd.xml GPG signature verification error: Signing key not found"); with the published `.repo` file dnf imported the key, checked metadata and package, and installed. Here, `rpm --checksig` and Ubuntu's dnf 4 checked the Ed25519 signatures and refused a wrong key (D58, D59).
 - **AppImage:** built in `almalinux:9` in CI and run on `debian:sid`, `fedora:latest` and `almalinux:9` there (`--version`, which loads the binary against each system's libpipewire, fontconfig and glibc). The binary built there needs glibc 2.34 (`objdump -T`), and the build fails if that ever rises. Live, an AppImage built here started on `debian:sid` with only PipeWire, fontconfig and the display libraries installed, measured +12.00 dB on output and input, registered its tray icon, and "Start at login" wrote `Exec=/opt/OxiTone-0.1.0-x86_64.AppImage --hidden` (D60). Its update information and `.zsync` were checked with `objcopy` and the file's header.
 - **Not verified:** the live audio and tray test on Fedora and AlmaLinux 9 (no images in the session), AppImageUpdate against a real release, and the Release workflow itself, which runs only on `main`; every script it runs ran in its container in the Packages workflow (D61, D62), and `actionlint` passes.
+
+## M8: reorder plugins by dragging, and hide disabled plugins (S–M)
+- The plugin order is part of the profile (optional `"order"`); without it the registry order applies (D75).
+- Reordering a running chain is click-free and dip-free: the new chain warms up on the live input for 100 ms, then crossfades in over 10 ms (D76).
+- The plugin list is reordered by dragging rows; the other rows slide aside while one is dragged, and a move is one undo step (D77).
+- "Hide disabled" leaves bypassed plugins out of the list, apart from the selected one (D78).
+
+Acceptance criteria
+- Profiles round-trip with and without `order`, keep unknown ids, place a plugin the list does not name after its registry predecessor, and store no order once the plugins are back in registry order.
+- Reordering mid-stream keeps the largest sample step within the sine's slope and the level within 1 %; the test detects a switch without crossfade and a crossfade without warm-up.
+- No allocation on the audio thread while a reordered chain is adopted, run alongside the old one and retired.
+- Live: the order changes the running chain without a level change, survives a restart, and undo restores it; "Hide disabled" is saved and keeps the selected plugin visible.
+
+Met by:
+- `oxitone-core/tests/profiles.rs`: `plugins_run_in_registry_order_until_moved`, `unlisted_plugins_follow_their_registry_neighbour_and_unknown_ids_are_kept`, and `hide_bypassed` in the state round trip.
+- `oxitone-core/tests/chain.rs::reordering_while_running_is_click_free`: switched at the output's peak on a +24 dB boost at 100 Hz, the largest step stayed within 1.05 × the sine's slope and the lowest 10 ms peak at 0.998 of steady state. A hard switch to a fresh chain exceeded the step bound; without the warm-up the level fell to 0.70.
+- `oxitone-core/tests/no_alloc.rs`: zero allocations over ten 1024-frame cycles of a 6-channel reorder, including retirement.
+- Under Xvfb (PipeWire 1.0.5, WirePlumber 0.4.17, null sink "Speakers"): dragging Parametric EQ above Graphic EQ wrote `"order": ["parametric_eq", "graphic_eq"]`, the order came back after a restart, Ctrl+Z restored the previous order and Ctrl+Shift+Z the new one. Three reorders during a 1 kHz tone at −23 dBFS through a +12 dB profile kept every 10 ms window at −11.00 dBFS, with the largest step (0.0368) within the sine's slope bound (0.0387). With "Hide disabled" on, a bypassed Parametric EQ left the list, a bypassed but selected Graphic EQ stayed, and the setting was saved.
+
+## M9: foundations for non-EQ plugins (M)
+What the dynamics, bass and noise plugins that follow need from the host, with no new audible plugin.
+
+- **Per-pipeline plugin sets.** Each pipeline has its own registry with its own plugins and default order (output and input may differ). Profiles keep sections and `order` entries for plugins their pipeline does not have.
+- **Latency.** `Processor::latency()` in frames. The chain sums it; the filter's ProcessLatency follows, updated with `pw_filter_update_params` on the PipeWire thread whenever the sum changes, never on the audio thread.
+- **Meters.** Processors publish a few `f32` values per quantum to atomics (one relaxed store each). The UI reads them in step with frames (`animation-tick()`) only while a page with a meter is visible, with no timer, and they rest when audio stops.
+- **Dynamics core** in `oxitone-dsp`, shared by the gate, limiter and compressor: peak/RMS detector with an optional sidechain high-pass, attack/release ballistics, soft-knee gain computer in dB, sliding-window maximum, lookahead delay line (preallocated for the largest setting at 192 kHz), linked detection over a channel group of any size with the LFE left out, SIMD gain across channels, fast log2/exp2 within 0.01 dB of `std`. Parameter changes keep the envelope state.
+- **UI host support** for plugins without a frequency response: a meter strip widget and a transfer-curve view (static curve with tiny-skia, redrawn only on edits, plus a live dot from a meter).
+
+Acceptance criteria
+- A test-only pass-through plugin with N frames of latency reports exactly N in `pw-dump`, and `jack_iodelay` shows the change. The sum covers several plugins, bypass, and a reorder crossfade (the new chain's value). The update never runs on the audio thread.
+- Each pipeline builds its chain from its own set in its own default order; a profile keeps sections and order entries for plugins the pipeline lacks, and writes them back unchanged.
+- Meters: the audio thread makes one relaxed store per value and no other call. The UI reads only while a meter is visible, on frame ticks with no timer. The render counter shows 0 frames while the window is hidden or another page is shown, and while audio is stopped.
+- Dynamics core unit tests cover the static curve (hard and soft knee), attack and release time constants, the sliding maximum, linking (group of any size, LFE left out), and no allocation (counting allocator). The fast log2/exp2 stay within 0.01 dB of `std`.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green.
+- Per-quantum costs (best-of-N) are recorded in `docs/performance.md`.
+
+Met by (M13; the test session of M12, with output profiles of auto gain into the limiter and a null sink as the device)
+- Targets and convergence: `crates/oxitone-dsp/tests/auto_gain.rs`. Live, pink noise at −40, −23 and −10 LUFS came out at −23.01, −18.01 and −14.01 LUFS for the three targets (max boost 30), measured with `ebur128` on a capture of the sink's monitor; from −40 LUFS to −18 at 3 dB/s it was on target 10 s after the start.
+- Rate and limits, silence, pauses, LFE, weights and groups: the same test file. Live, the level after 6 s of silence was the level before it (−18.01 LUFS).
+- Changes: `crates/oxitone-core/tests/auto_gain.rs` (fails with the gain ramp removed). Live, switching bypass, target, max boost and channel mode during a sine left the largest sample step at the sine's slope.
+- Volume: `a_volume_ahead_of_the_input_is_kept` and the core test of the controller. Live, with OxiTone Output at 100 %, 50 % (−18.06 dB) and back, a pink noise at −23 LUFS came out at −18.00, −36.06 and −18.00 LUFS.
+- Allocation: `auto_gain_no_alloc.rs` in `oxitone-dsp` and `oxitone-core`.
+- Placement: `crates/oxitone-core/tests/profiles.rs`. Live `ProcessLatency`: 96 frames, all of it the limiter's 2 ms lookahead; the core test checks that auto gain reports 0.
+- Render counter and costs: `docs/performance.md`.
+
+Met by:
+- Per-pipeline sets (D79): `tests/profiles.rs::each_pipeline_orders_its_own_plugins_and_profiles_keep_the_rest`; each pipeline's chain and tab list use `Registry::default_order`.
+- Latency (D80): `tests/latency.rs` (sum over several plugins, bypass, reorder crossfade). Live, null sink: `pw-dump` ProcessLatency `rate` 0, 480, 1024 for the test probe at those frames, and 259 after editing 256 → 259 in the running UI; `jack_iodelay` 1024, 1504 and 2048 frames. The update runs in `Pipeline::sync_latency` on the PipeWire thread.
+- Meters (D81): one relaxed store per value. Render counter, release build, 5 s each: 310 frames visible and streaming, 0 with no audio, 0 on another page while streaming, 0 minimised, 0 after the audio stopped.
+- Dynamics core (D82): `tests/dynamics.rs` (11 tests), `tests/dynamics_no_alloc.rs`, `fastmath` unit tests (under 0.001 dB; the criterion asks for 0.01 dB).
+- Host UI: `MeterStrip`, `TransferView` and `src/ui/transfer.rs`, shown by the test-only probe view.
+- Costs in `docs/performance.md`.
+
+## M10: bass enhancer (S–M), output pipeline
+The first audible plugin on the M9 foundations. It adds 2nd and 3rd harmonics of the bass, so small speakers and headphones that cannot reproduce the fundamental still suggest it.
+
+- **Signal path** per channel: the input is split with a 4th-order Linkwitz-Riley low-pass at *Scope* (default 120 Hz) into a band. The band is driven into a memoryless polynomial (`p·u² + q·u³`, the even term making it slightly asymmetric), high-passed at *Floor* (default 30 Hz, 4th order) so nothing lands below what the speaker can play, scaled by *Amount* and added to the dry signal. The band is limited to about 250 Hz and the polynomial has order 3, so the harmonics stay far below Nyquist and no oversampling is needed.
+- **Level compensation** (as D63 does for the EQs): the plugin scales its output so that switching it on leaves the K-weighted loudness of pink noise at a reference level unchanged. It is measured on the control side by running the real processor over a deterministic noise buffer.
+- **Meters:** the level of the band entering the shaper and the level of the harmonics added, in dB.
+- **UI:** *Amount* as the one main control. Under *Advanced*: Scope, Floor, Harmonics (2nd to 3rd balance) and Drive. A band view shades the processed range, and a meter strip shows the band and the harmonics. The view is a Slint component with no timer; its meters follow D81.
+- **Pipeline:** output only, last in the default order after the EQs. Bypassed by default, so existing profiles sound the same. Zero latency. Sections kept by the input pipeline's profiles, as for any plugin it does not run (D79).
+- **Detector:** the shaper is static, so no level detector is needed in the signal path. The dynamics core is used where a detector is required (M11 onward). Recorded in D83.
+
+Acceptance criteria
+- For a sine at 60 Hz, the 2nd and 3rd harmonic levels match the closed-form design (crossover gain included) within 0.5 dB at several input levels and balance settings. Fourier components are taken with a single-bin DFT over whole periods.
+- Everything above 12 kHz stays below −100 dBFS while the driven band stays inside the exact range (up to the knee, see D84), at 44.1, 48 and 96 kHz. For full-scale bass driven into the limit it stays below −80 dBFS at 40 and 120 Hz and below −65 dBFS at 250 Hz (the first plan's −90 dBFS could not hold, D84).
+- After compensation the K-weighted loudness change on pink noise at default settings is within ±0.5 LU at the reference level and at ±6 dB around it (measured under 0.02 LU); at the reference level it is within 0.2 LU for any setting (D85).
+- Bypassed, the output is bit-identical to the input and costs nothing. Switching on and off, and moving any control, keeps the largest sample step within the dry sine's slope.
+- No allocation on the audio thread over a run that changes every setting and toggles bypass (counting allocator).
+- The plugin is in the output pipeline's set and not in the input's; an input profile that carries its section keeps it and writes it back unchanged.
+- The reported latency stays 0 (`pw-dump`).
+- Meters are one relaxed store per value. The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped, and frames only while the view is visible and audio flows.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best-of-N, 2 and 8 channels, bypassed and active) are recorded in `docs/performance.md`.
+
+Met by (M10)
+- Harmonics: `tests/bass_enhancer.rs`; live, 60 Hz at −30 dBFS, Amount 100 %, Drive +6 dB: 2nd harmonic −58.3 dBFS (closed form −57 dBFS after the filters), 3rd −97.8 dBFS; Amount 50 %: −64.3 dBFS. The fundamental stayed at −30.0 dBFS.
+- High frequencies: inside the exact range below −100 dBFS (about −150 dBFS measured); overdriven −85 to −70 dBFS (D84).
+- Loudness: 0.03 dB change of RMS live; ±0.02 LU at ±6 dB for the default, ±0.35 to 0.41 LU for the strongest settings (D85).
+- Bypass bit-exact, no clicks, no allocation: `tests/bass_enhancer.rs`, `tests/bass_no_alloc.rs`.
+- Pipeline: `tests/profiles.rs`. Latency: `pw-dump` shows ProcessLatency 0 on `oxitone_output_chain`.
+- Render counter (release, Xvfb, llvmpipe), 5 s each: 309 frames with the page visible and streaming, 0 with no audio, 0 on the Graphic EQ page, 0 minimised, 0 after the audio stopped.
+- Cost per quantum of 1024 frames: 20.1 µs (2 channels) and 53.2 µs (8 channels) active, under 0.1 µs bypassed (`docs/performance.md`).
+
+## M11: noise gate (S), input pipeline
+The first plugin whose decision has memory, and the first on the dynamics core's detector and ballistics for something other than a curve. It keeps room noise out of calls: the signal is attenuated by *Range* (default −40 dB, not a mute) while nobody speaks.
+
+- **Signal path** per channel group: the detector takes the largest magnitude over the group's channels (the LFE left out), through a 2nd-order high-pass in the sidechain (default 80 Hz) that shapes only what the detector sees. A state machine compares it with two thresholds. The gate opens when the level reaches *Threshold*. It stays open while the level is at or above *Threshold − Hysteresis*, and it closes *Hold* after the last sample that was. The gain moves towards 0 dB (open) or *Range* (closed) with *Attack* when rising and *Release* when falling, as one-pole smoothing in dB, like the rest of the core (D82). The same gain reaches every channel of the group.
+- **Levels** are peak levels in dBFS: a sine of amplitude *A* reads 20·log10 *A*, after the sidechain filter. The meter shows the same quantity, so the threshold marker and the bar agree.
+- **Latency:** none. There is no lookahead, so the first milliseconds of a word pass at the attenuation the gate has while it opens (Attack sets how many).
+- **Meters:** the input level seen by the detector (peak over the quantum, dB) and the gain applied (dB, zero or below).
+- **UI:** a threshold slider drawn over a live input-level meter, with the close threshold shown beside it, so the user sees where voice and room noise sit. Under *Advanced*: Hysteresis, Hold, Release, Range (and Attack and Sidechain high-pass). The view is a Slint component with no timer; its meters follow D81.
+- **Pipeline:** input only, first in the default order, in front of the EQs (noise reduction will go in front of it, M15). Bypassed by default, so existing profiles sound the same. Bypassed, it does no work and the output is bit-identical to the input. Sections kept by the output pipeline's profiles, as for any plugin it does not run (D79).
+- **Dynamics core:** whether the gate needs a state machine or fits `Curve` and `Ballistics` is decided in D87.
+
+Acceptance criteria
+- Thresholds: for a 1 kHz sine, the gate opens at the threshold and stays shut below it, within 0.5 dB, at several thresholds. It closes at threshold − hysteresis within 0.5 dB, and between the two thresholds it keeps whichever state it had (checked in both directions).
+- Times: the delay from the last sample at or above the close threshold to the start of the fall is the hold time within 5 % (50, 100 and 500 ms); the release and attack time constants (63.2 % of the change) are within 5 %, at 44.1, 48 and 96 kHz.
+- Range: a closed gate attenuates by Range within 0.1 dB; the default is −40 dB and a range of 0 dB passes the signal unchanged.
+- Sidechain: a tone under the high-pass corner that is 6 dB over the threshold does not open the gate; the same tone opens it with the sidechain at its lowest corner.
+- Linking: a group opens as one when only one channel is loud; the LFE does not open it; with individual groups each channel gates on its own.
+- No chatter: on a clip of word-like bursts with a noise floor (amplitude-modulated, with dips inside each word), the gate changes state once per word, never twice within the hold time, offline and live on `oxitone_input`.
+- Bypassed, the output is bit-identical to the input and costs nothing. Switching bypass or moving any control keeps the largest sample step within the dry sine's slope. Regrouping keeps the gain the channels had.
+- No allocation on the audio thread over a run that changes every setting, regroups and toggles bypass (counting allocator).
+- The plugin is in the input pipeline's set and not in the output's; an output profile that carries its section keeps it and writes it back unchanged. The reported latency stays 0 (`pw-dump`).
+- Meters are one relaxed store per value. The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped, and frames only while the view is visible and audio flows.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best-of-N, 2 and 8 channels, open, closed, transitioning and bypassed) are recorded in `docs/performance.md`.
+
+Met by (M11; the test session is the one from M10, with the gate on `oxitone_input` fed by a null sink "mic" through the source "TestMic")
+- Thresholds: `tests/gate.rs` (open, close, between the thresholds, both directions). Live, a 0.5 dB staircase at threshold −40 dB, hysteresis 6 dB: first open at −40.0 dB going up, first close at −46.0 dB going down.
+- Times: `tests/gate.rs` at 44.1, 48, 96 kHz and hold 50, 100, 500 ms, within 5 %. Live (hold 100, release 150, attack 30 ms, four bursts): hold 100.0 ms, release 150.1 ms, attack 30.3 ms.
+- Range: −39.99 dB closed live (default −40 dB); range 0 passes unchanged (`tests/gate.rs`).
+- Sidechain and linking: `tests/gate.rs` (`the_sidechain_keeps_rumble_from_opening_the_gate`, `the_group_opens_as_one_and_the_lfe_does_not_open_it`, `separate_gates_work_on_their_own_channels`).
+- No chatter: offline, 1 + 2 per word transitions and none within the hold time; the negative control chatters. Live, the words clip (6 words, threshold −36 dB, hysteresis 6, hold 100, release 100 ms): 12 transitions, one open and one close per word, shortest gap 0.53 s. The same clip with hysteresis 0 and hold 5 ms: 36 transitions, shortest gap 23 ms, so the clip does test chatter.
+- Bypass, bit-exactness, clicks, regrouping, allocation: `tests/gate.rs`, `tests/noise_gate.rs`, `tests/noise_gate_no_alloc.rs`.
+- Pipeline: `tests/profiles.rs`. Latency: `pw-dump` ProcessLatency `rate` 0 on `oxitone_input_chain`.
+- Render counter (release, Xvfb, llvmpipe), 5 s each: 311 frames with the gate page visible and streaming; 0 with no audio, 0 on the Output page while streaming, 0 minimised while streaming, 0 after the audio stopped; 311 again once restored.
+- Cost per quantum of 1024 frames: 14.0 µs (2 channels) and 31.0 µs (8 channels) open; 0.02 µs bypassed (`docs/performance.md`).
+
+## M12: limiter (M), output pipeline
+A brickwall limiter at the end of the output chain, so boosts from the EQs, the bass enhancer and (later) auto gain cannot clip.
+
+- **Signal path** per channel group: the detector takes the largest magnitude over the group's channels and computes the gain reduction that keeps it under *Ceiling* (default −1 dB). A sliding-window maximum of that reduction over the lookahead, a release, and a moving average over the same window give a gain that reaches its value by the time the peak leaves the delay line, without stepping. An LFE is limited by a gain of its own, so that it never turns the other channels down and is still held under the ceiling.
+- **Lookahead:** Off, 2 ms (default) or 5 ms, one value for the whole plugin. It is latency, and the chain reports it. Off has zero latency: a fast attack, with a clamp at the ceiling as the last resort.
+- **Release:** exponential, or *Auto*, which recovers quickly from a single peak and slowly when peaks are dense.
+- **True peak:** optional, off by default. A 4× polyphase interpolator adds the values between samples to the detector. It needs a lookahead, and does not change the latency.
+- **Changes:** a settings change, a new grouping or bypass must not click, also when the latency changes with it.
+- **Meters:** input peak, gain reduction, output peak.
+- **UI:** *Ceiling* as the main control and the three meters; under *Advanced*: Lookahead, Release, Auto release, True peak.
+- **Pipeline:** output only (input in M16), last in the default order. Bypassed by default; the Music, Movie, Voice and Game built-ins switch it on (Game with lookahead Off), for new installs only. Bypassed, it does no work and adds no latency.
+- **Also:** the f32 stall of the shared gain ballistics (D89) is fixed in the dynamics core.
+
+Acceptance criteria
+- Ceiling: with lookahead on, random signals, full-scale square bursts and impulses never exceed the ceiling, at 44.1, 48, 96 and 192 kHz, and the computed gain alone does so (the clamp only absorbs rounding). With lookahead Off the output never exceeds it either.
+- True peak: with it on, the true peak of the output, measured by an independent meter (the `ebur128` crate), stays under the ceiling within 0.1 dB for band-limited material. Worst-case full-scale signals are measured and recorded.
+- Transparency: THD on a sine just below the ceiling is unchanged (the output is bit-identical to the delayed input).
+- Release: the time constant is within 5 % of the setting; auto release recovers faster from one peak than from a dense run.
+- Latency: reported equals measured (an impulse offline; `pw-dump` and `jack_iodelay` live), and follows lookahead and bypass changes.
+- Changing any control, regrouping and toggling bypass keeps the largest sample step within the sine's slope; no allocation on the audio thread over such a run (counting allocator).
+- The plugin is in the output pipeline's set only; an input profile that carries its section keeps it.
+- Live: a +12 dB EQ boost into the limiter keeps the peak measured at the sink at or under the ceiling.
+- Meters are one relaxed store per value. The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped.
+- The gain ballistics reach their target at long releases (a test that fails on the previous code).
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best of N, 2 and 8 channels) are recorded in `docs/performance.md`.
+
+Met by (M12; the test session of M11, with the profiles of a +12 dB bell at 1 kHz into the limiter)
+- Ceiling, transparency, release, true peak, changes and allocation: `crates/oxitone-dsp/tests/limiter.rs`, `the_gain_alone_keeps_every_sample_under_the_ceiling`, `crates/oxitone-core/tests/limiter.rs` and `limiter_no_alloc.rs`.
+- Live ceiling, at the monitor of the sink with its volume at 100 % (D92, Limits): +13.6 dBFS peak with the limiter bypassed; −1.00 dBFS or lower with lookahead Off, 2 ms, 5 ms and true peak, on a sine and on full-scale squares, noise and clicks.
+- Latency: `ProcessLatency` 0, 96 and 240 frames for Off, 2 ms and 5 ms, and 0 when bypassed; `jack_iodelay` round trips of 1024, 1120 and 1264 frames against 1024 bypassed.
+- Changes: switching lookahead while streaming kept the largest sample step at the sine's slope; bypass stayed within the slope of the unlimited signal.
+- Render counter and costs: `docs/performance.md`.
+- Ballistics stall: `a_long_release_reaches_its_target`.
+
+## M13: auto gain (M), output pipeline
+Level normalisation: quiet and loud material end up at a similar loudness. It sits in front of the limiter, which catches the peaks its boost raises.
+
+- **Measurement:** BS.1770 loudness per channel group, short-term (3 s of 100 ms blocks) with front channels weighted 1, side channels 1.41 and the LFE left out. Blocks under the silence threshold (−60 LUFS) do not enter the window. The crate is chosen by a counting-allocator check and a benchmark of `ebur128-stream` against `ebur128` (D98).
+- **Control:** every 100 ms the gain that brings the window's loudness to the target is computed, held to *Max boost* and a fixed maximum cut of 30 dB. The gain moves towards it at most at the *Speed* rate (Slow 1, Normal 3, Fast 6 dB/s) and is frozen while the input is under the silence threshold.
+- **Groups:** one analyser and gain per channel group. A group with nothing to measure (an LFE on its own) takes the gain of the first group that has.
+- **Volume:** OxiTone Output's volume is applied before the chain, so the measurement takes it out again (D104).
+- **Changes:** settings, groupings and bypass must not click and keep what was measured. A chain built anew (plugin order, sample rate) carries on from the gain in use.
+- **Meters:** input loudness (short-term) and applied gain.
+- **UI:** *Target* (Quiet −23, Normal −18, Loud −14 LUFS), *Max boost* (0–30 dB, default 12), *Speed*, and the two meters.
+- **Pipeline:** output only (input in M16), after the bass enhancer and before the limiter. Bypassed by default; the Movie built-in switches it on, for new installs only. No latency. Bypassed, it does no work and the output is bit-identical to the input.
+
+Acceptance criteria
+- Pink noise at −40, −23 and −10 LUFS comes out within ±0.5 LU of each target (boost limit permitting), no later than 3 s + |gain| / Speed + 0.5 s after it starts, measured by the `ebur128` crate's own short-term meter.
+- The gain never moves faster than the Speed rate and never exceeds Max boost or the maximum cut.
+- Turning OxiTone Output's volume down or up changes the level by that much: the gain stays within 0.5 dB.
+- Silence and noise under the threshold leave the gain exactly where it was; speech-like pauses do not move a settled gain by more than 0.5 dB.
+- The LFE does not influence the measurement; side channels are weighted 1.41; separate groups are normalised separately.
+- Changing any control, regrouping and toggling bypass keeps the largest sample step within the sine's slope. A replaced chain's gain is carried over.
+- No allocation on the audio thread over a run that changes every setting, regroups and toggles bypass (counting allocator).
+- The plugin is in the output pipeline's set only, in front of the limiter; an input profile that carries its section keeps it. Latency stays 0 (`pw-dump`).
+- Live: the loudness of a `pw-record` capture of the output, measured offline with `ebur128`, matches the target within ±0.5 LU.
+- The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best of N, 2 and 8 channels) are recorded in `docs/performance.md`.
+
+## M14: compressor (M), output pipeline
+Evens out loud and quiet passages ("night mode"). Feed-forward, on the core's `Dynamics` stage, with no latency.
+
+- **Signal path** per channel group: the detector takes the largest magnitude over the group's channels (the LFE left out) through a high-pass in the sidechain (default 80 Hz, so bass does not pump the level), then its peak or its mean square over 10 ms (*RMS*, default). The level goes through a soft-knee curve (*Threshold*, *Ratio*, *Knee*), the gain change is smoothed with *Attack* and *Release* in dB, and the same gain reaches every channel of the group.
+- **Make-up gain:** *Auto* (default) gives back what the static curve takes at −18 dBFS; otherwise the user sets it.
+- **Volume:** thresholds are levels of the material, so OxiTone Output's volume is taken out of the detected level (D104).
+- **Changes:** settings, groupings and bypass move the gain smoothly, without a crossfade or reset, which would pump.
+- **UI:** *Amount* (Light, Medium, Strong: threshold, ratio and knee) as the main control, the transfer curve with a live dot, a gain-reduction meter and, under *Advanced*, every parameter.
+- **Pipeline:** output only (input in M16), after auto gain and before the limiter (D105). Bypassed by default. The Movie and Voice built-ins switch it on at Medium, for new installs only. No latency. Bypassed and settled, it does no work and the output is bit-identical to the input.
+
+Acceptance criteria
+- The static curve matches theory within 0.1 dB, with hard and soft knee, for both detectors.
+- Attack and release time constants are within 5 % on tone bursts of constant magnitude with the peak detector (the RMS window adds its own 10 ms).
+- A step change of the sidechain high-pass, and every other control change, regrouping and bypass toggle, keeps the largest sample step within the sine's slope. Switching on does not raise a loud signal by more than 1 dB over its settled level.
+- Auto make-up leaves a −18 dBFS signal at −18 dBFS within 0.1 dB.
+- Volume ahead of the chain at 100 %, −18 and −36 dB gives the same gain reduction and make-up within 0.1 dB.
+- The LFE does not influence detection and receives its group's gain; groups are compressed separately.
+- No allocation on the audio thread over a run that changes every setting, regroups and toggles bypass (counting allocator).
+- The plugin is in the output pipeline's set only, between auto gain and the limiter; an input profile that carries its section keeps it. Latency stays 0.
+- Live: a tone through OxiTone Output measures the level the curve predicts, at more than one volume.
+- The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best of N, 2 and 8 channels) are recorded in `docs/performance.md`.
+
+Met by (M14; the test session of M13, with the compressor alone on the Flat output profile and a 1 kHz tone at −9 dBFS peak into OxiTone Output)
+
+- `oxitone-dsp/tests/compressor.rs`: the static curve for both detectors and knees, attack and release, the reference level, switching on, a group within a larger channel table, the bit-identical rest state and a non-finite sample.
+- `oxitone-core/tests/compressor.rs`, `compressor_no_alloc.rs` and `profiles.rs`: make-up, changes, regrouping and bypass without clicks, volume, LFE and groups, allocation, the pipeline's plugin set and order, and the built-ins.
+- Live: at *Medium* the sink monitor read −13.01, −31.08 and −54.95 dBFS peak at 100, 50 and 20 % volume (predicted −13.00, −31.07, −54.95) and −9.00 bypassed. Toggling bypass and *Amount* during a capture kept the sample step within the tone's slope, with a highest peak of −8.83 dBFS. `pw-dump` showed no added latency.
+- Render counter over 5 s: 312 frames with the view visible and streaming, 0 with the audio stopped, on another page, minimised or hidden.
+
+## M15: noise reduction (M), input pipeline
+Removes steady and intermittent noise (fans, air conditioning, typing) from a microphone with RNNoise, a small recurrent network.
+
+- **Engine:** an `oxitone-rnnoise-sys` crate builds RNNoise 0.2 statically with its model embedded and x86 run-time CPU detection (SSE4.1, AVX2). The model is chosen by comparing 0.2, the pre-0.2 model (commit `1cbdbcf1`) and `nnnoiseless` on speech mixed with keyboard and fan noise.
+- **Signal path:** one state per channel. A preallocated FIFO turns quanta of any size into RNNoise's 480-frame blocks. `rubato` resamplers are created only when the graph rate is not 48 kHz.
+- **Latency:** the whole delay (block, the network's overlap and lookahead, resamplers) is reported while the plugin is on, and 0 when bypassed.
+- **Strength:** a wet/dry mix of the denoised signal with the input delayed to match, default 100 %.
+- **Voice activity:** the network's speech probability is published as a meter.
+- **UI:** the plugin's bypass switch, *Strength* and a voice-activity bar.
+- **Pipeline:** input only, first in the default order, before the noise gate. Bypassed by default.
+
+Acceptance criteria
+- On speech mixed with fan noise, the noise floor between words drops by at least 20 dB and the speech level changes by at most 1 dB.
+- The reported latency equals the measured latency, at 48 kHz and at other rates.
+- Any quantum size gives the same output; settings and bypass changes make no click.
+- No allocation on the audio thread over a run that changes Strength, regroups and toggles bypass (counting allocator).
+- CPU per channel is recorded and the AVX2 kernels are confirmed to run.
+- The packages gain no new runtime dependency.
+- The plugin is in the input pipeline's set only, first; output profiles keep its section.
+- The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best of N, 2 and 8 channels) are recorded in `docs/performance.md`.
+
+Met by (M15; live on Xvfb, PipeWire 1.0.5 and WirePlumber 0.4.17, a virtual mono microphone and the release build)
+
+- `oxitone-rnnoise-sys/tests/rnnoise.rs`: no `malloc` while processing, and AVX2 picked on a CPU that has it.
+- `oxitone-dsp/tests/denoise.rs` and `denoise_no_alloc.rs`: latency at six rates, the noise floor, the dry signal at strength 0, any block size, channel independence, bad samples and allocation.
+- `oxitone-core/tests/noise_reduction.rs`, `noise_reduction_no_alloc.rs` and `profiles.rs`: switching and strength changes without clicks, latency, allocation, the pipeline's plugin set and order.
+- Live, speech with air-conditioner noise (the fan clip, D111) at 5 and 15 dB SNR into the microphone: the floor between words fell by 86 and 68 dB, and the speech level changed by −0.28 and −0.13 dB.
+- Live latency: 1440 frames reported and measured at 48 kHz; 1764 reported and 1763 measured at 44.1 kHz, where the network's filtering moves the correlation peak by a sample.
+- Packages: the same linked libraries as before.
+- Render counter over 5 s: 309 frames with the view visible and streaming, 0 with the audio stopped, on another page, minimised or hidden.
+
+## M16: mic auto gain and compressor (S), input pipeline
+A talker comes out of OxiTone Input at a steady loudness, whether close to the microphone or far from it. Reuses the auto gain (M13), compressor (M14) and limiter (M12).
+
+- **Pipeline:** the three plugins join the input chain after the equalizers, in that order, bypassed by default.
+- **Voice defaults**, used by the input pipeline for a plugin a profile holds no settings for:
+  - Auto gain: target −20 LUFS (a new *Voice* target), *Speed* Fast, and enough *Max boost* for a talker at −40 dBFS.
+  - Compressor: *Medium*, sidechain high-pass at 100 Hz.
+  - Limiter: ceiling −1 dB, lookahead 2 ms.
+- **Pauses:** auto gain holds its gain, and measures nothing, while the noise gate ahead of it is closed or the input is under the silence threshold.
+- **Built-in:** a new input profile, *Microphone*, with noise reduction, noise gate, auto gain, compressor and limiter on, for new installs only.
+- **Engine:** our own auto gain. webrtc-audio-processing's AGC2 is considered only if it falls short on speech, after asking.
+
+Acceptance criteria
+- A test talker (recorded speech) at −40 and −15 dBFS RMS comes out of OxiTone Input, with the *Microphone* profile, within ±1 LU of the target, measured by the `ebur128` crate's or `ffmpeg`'s integrated loudness once the gain has settled.
+- No pumping in pauses: with a settled gain, a pause moves it by at most 0.5 dB, with room noise above the silence threshold and the gate closed, and with no gate and noise under the threshold.
+- The input pipeline has the three plugins after the equalizers; output profiles and defaults do not change.
+- No allocation on the audio thread over a run of the input chain (counting allocator).
+- End-to-end CPU and latency of the full input chain (noise reduction, gate, auto gain, compressor, limiter) are recorded in `docs/performance.md`; the reported latency equals the measured one.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green.
+
+Met by (M16; live on Xvfb, PipeWire 1.0.5 and WirePlumber 0.4.17, a virtual mono microphone and the release build)
+
+- Talker: five LibriVox sentences from Debian's `pocketsphinx-testdata`, twice over with 1.5 s pauses and room noise at −55 dBFS. At −40 and −15 dBFS active RMS (−41 and −16 LUFS), OxiTone Input measured −20.6 and −20.3 LUFS integrated from 10 s on (`ffmpeg`'s `ebur128`), and −20.8 and −19.7 LUFS over the whole clip.
+- Pauses: offline through the same chain, the gain moved 0.00 dB over 15 s pauses with noise from −65 to −30 dBFS. `oxitone-core/tests/voice_chain.rs` covers the gate, the silence threshold and reopening, with the chain without a gate as the negative control.
+- Pipeline, defaults and built-ins: `tests/profiles.rs`, `presets.rs` and `plugin.rs`. Gated groups: `oxitone-dsp/tests/auto_gain.rs`. Allocation: `tests/voice_chain_no_alloc.rs`.
+- Latency: 1536 frames reported (`pw-dump`) and measured (chirp pulses recorded before and after the chain) at 48 kHz.
+- CPU: `docs/performance.md`.

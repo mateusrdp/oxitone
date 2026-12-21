@@ -52,7 +52,129 @@ The first version of the graphic EQ solve took 400 µs. Two changes brought it d
 
 ## Allocation
 
-`tests/no_alloc.rs` runs `process`, a transition, a full crossfade and retirement under a counting global allocator and asserts zero allocations.
+`tests/no_alloc.rs` runs `process`, a transition, a full crossfade and retirement under a counting global allocator and asserts zero allocations. `oxitone-core/tests/no_alloc.rs` does the same for a reorder: adopting the new chain, running both chains through the warm-up and crossfade, and retiring the old one.
+
+## Dynamics core
+
+`cargo test --release -p oxitone-dsp --test dynamics_timing -- --nocapture`. One group, a 1 kHz tone with a 4:1 compressor curve, quantum of 1024 frames at 48 kHz (budget 21 333 µs). Best of 3000 quanta, development container (±15 % between runs):
+
+| Configuration | 2 ch | 8 ch |
+|---|---:|---:|
+| Peak detector | 7.5 µs (0.035 %) | 8.4 µs (0.039 %) |
+| RMS + sidechain high-pass | 14.9 µs (0.070 %) | 32.2 µs (0.151 %) |
+| Peak + 2 ms lookahead | 14.4 µs (0.067 %) | 20.9 µs (0.098 %) |
+| RMS + high-pass + lookahead | 22.3 µs (0.104 %) | 41.8 µs (0.196 %) |
+
+The detector and the gain apply scale with channels, the gain computer and ballistics do not, so 8 channels cost 1.1 to 2.2 times stereo. Fast `log2` and `exp2` against `std`, best of 3000 blocks of 1024 values: 0.46 ns against 2.91 ns, and 0.55 ns against 2.32 ns per value (D82). The dynamics core allocates nothing (`tests/dynamics_no_alloc.rs`).
+
+## Bass enhancer
+
+`cargo test --release -p oxitone-core --test bass_timing -- --nocapture`. Default settings (Amount 50 %, Scope 120 Hz, Floor 30 Hz, Drive +6 dB), pink noise at −18 dBFS, quantum of 1024 frames at 48 kHz (budget 21 333 µs). Best of 3000 quanta, development container (±15 % between runs):
+
+| State | 2 ch | 8 ch |
+|---|---:|---:|
+| Bypassed (asleep) | under 0.1 µs | 0.1 µs |
+| Active | 20.1 µs (0.094 %) | 53.2 µs (0.249 %) |
+
+The compensation (D85) runs once per distinct setting on every edit, on the control side: 3.3 ms best of 5. It does not run on the audio thread. The processor allocates nothing (`tests/bass_no_alloc.rs`). Live, the release app with the bass page visible and streaming rendered 309 frames in 5 s, and none in the other states (the table in the next section).
+
+## Noise gate
+
+`cargo test --release -p oxitone-dsp --test gate_timing -- --nocapture`. Quantum of 1024 frames at 48 kHz (budget 21 333 µs), best of 3000, development container (±15 % between runs):
+
+| State | 2 ch | 8 ch |
+|---|---:|---:|
+| Open | 14.03 µs (0.066 %) | 30.98 µs (0.145 %) |
+| Closed | 14.56 µs (0.068 %) | 31.81 µs (0.149 %) |
+| Moving (opening and closing) | 14.05 µs (0.066 %) | 31.03 µs (0.145 %) |
+| Bypassed (asleep) | 0.02 µs | 0.03 µs |
+
+The cost is the detector, the sidechain filter and the per-sample state machine; the gain apply is skipped for a block that stays at unity. The gate allocates nothing (`tests/gate_no_alloc.rs`, `tests/noise_gate_no_alloc.rs`). Live, the release app with the gate page visible and streaming rendered 311 frames in 5 s, and none with no audio, on another page, minimised or after the audio stopped.
+
+## Limiter
+
+`cargo test --release -p oxitone-dsp --test limiter_timing -- --nocapture`. Quantum of 1024 frames at 48 kHz (budget 21 333 µs), best of 3000, development container (±15 % between runs), one channel group:
+
+| State | 2 ch | 8 ch |
+|---|---:|---:|
+| Idle (nothing over the ceiling) | 3.34 µs (0.016 %) | 11.72 µs (0.055 %) |
+| Limiting, 2 ms | 18.43 µs (0.086 %) | 27.99 µs (0.131 %) |
+| Limiting, lookahead Off | 18.69 µs (0.088 %) | 21.77 µs (0.102 %) |
+| Limiting, auto release | 20.93 µs (0.098 %) | 31.38 µs (0.147 %) |
+| Limiting, true peak | 26.04 µs (0.122 %) | 60.29 µs (0.283 %) |
+| Bypassed | 0.02 µs | 0.03 µs |
+
+The gain computer runs once per channel group, so separate groups and an LFE each add about the 2-channel cost. The idle path took 15.90 and 23.86 µs before it skipped the gain computer. The limiter allocates nothing on the audio thread (`tests/limiter_no_alloc.rs`). During the 10 ms change-over (plus the warm-up of one lookahead) two limiters run. Live, the release app with the limiter page visible and streaming rendered 307 frames in 5 s, and none with no audio, on another page, minimised or after the audio stopped.
+
+## Auto gain
+
+`cargo test --release -p oxitone-dsp --test auto_gain_timing -- --nocapture`. Quantum of 1024 frames at 48 kHz (budget 21 333 µs), best of 3000, development container (±15 % between runs), one channel group. *Block end* is a quantum in which a 100 ms loudness block completes (about one in five).
+
+| State | 2 ch | 8 ch | 2 ch, block end | 8 ch, block end |
+|---|---:|---:|---:|---:|
+| Unity gain | 8.62 µs (0.040 %) | 33.73 µs (0.158 %) | 14.59 µs | 56.55 µs |
+| Steady gain | 8.51 µs (0.040 %) | 33.79 µs (0.158 %) | 14.28 µs | 56.66 µs |
+| Ramping | 9.30 µs (0.044 %) | 34.05 µs (0.160 %) | 15.72 µs | 56.82 µs |
+| Bypassed | 0.02 µs | 0.04 µs | 0.03 µs | 0.04 µs |
+
+Nearly all of it is the K-weighting filter of the loudness crate; separate groups split the channels between analysers. It allocates nothing on the audio thread (`tests/auto_gain_no_alloc.rs` in `oxitone-dsp` and `oxitone-core`). Live, the release app with the auto gain page visible and streaming rendered 311 frames in 5 s, and none with the audio stopped, on another page, minimised or hidden.
+
+### Loudness crates
+
+Measured for D98 with a counting allocator (neither allocates), 1024-frame quanta, best of 3000, every channel measured. *Add* feeds a quantum, *query* reads the loudness.
+
+| Rate, channels | `ebur128` S: add / query | `ebur128` M + 100 ms: add / query | `ebur128-stream`: add / query |
+|---|---:|---:|---:|
+| 48 kHz, 2 ch | 9.05 / 192 µs | 8.30 / 6.2 µs | 10.11 / 0.09 µs |
+| 48 kHz, 8 ch | 36.3 / 777 µs | 36.3 / 22.4 µs | 30.2 / 0.09 µs |
+| 192 kHz, 2 ch | 8.34 / 768 µs | 9.05 / 22.6 µs | 10.15 / 0.09 µs |
+| 192 kHz, 8 ch | 34.6 / 3180 µs | 33.1 / 90.3 µs | 30.1 / 0.09 µs |
+
+A query runs once per 100 ms block.
+
+## Compressor
+
+`cargo test --release -p oxitone-core --test compressor_timing -- --nocapture`. The plugin's processor at *Medium*, one group, quantum of 1024 frames at 48 kHz (budget 21 333 µs), best of 3000, development container (±15 % between runs):
+
+| State | 2 ch | 8 ch |
+|---|---:|---:|
+| Compressing | 18.37 µs (0.086 %) | 32.59 µs (0.153 %) |
+| Under the threshold | 16.88 µs (0.079 %) | 31.38 µs (0.147 %) |
+| Peak detector, compressing | 16.51 µs (0.077 %) | 30.90 µs (0.145 %) |
+| Bypassed and settled | 0.04 µs | 0.05 µs |
+
+The cost does not depend on whether the level is over the threshold. Separate groups each add a gain computer. The compressor allocates nothing on the audio thread (`tests/compressor_no_alloc.rs`). Live, the release app with the compressor page visible and streaming rendered 312 frames in 5 s, and none with the audio stopped, on another page, minimised or hidden.
+
+## Noise reduction
+
+`cargo test --release -p oxitone-core --test noise_reduction_timing -- --nocapture`. The plugin's processor at 100 % strength on pink noise, quantum of 1024 frames, 3000 rounds, development container with AVX2 (±15 % between runs). A quantum holds two or three 10 ms frames, so the best is a quantum with two and the mean is what the filter costs.
+
+| Rate, state | 2 ch best | 2 ch mean | 8 ch best | 8 ch mean |
+|---|---:|---:|---:|---:|
+| 48 kHz | 245 µs | 305 µs (1.43 %) | 1062 µs | 1275 µs (5.98 %) |
+| 44.1 kHz, resampled | 272 µs | 369 µs (1.59 %) | 1166 µs | 1590 µs (6.85 %) |
+| 96 kHz, resampled | 137 µs | 170 µs (1.59 %) | 553 µs | 701 µs (6.57 %) |
+| Bypassed | 0.03 µs | 0.03 µs | 0.04 µs | 0.04 µs |
+
+That is about 0.7 % of a core per channel at 48 kHz. The AVX2 kernels are picked at run time (`oxitone-rnnoise-sys/tests/rnnoise.rs`); on SSE2 alone a frame takes 1.5 times as long (D111). Building the processor, on the control side, takes 0.4–0.7 ms for 2 channels and 1.8–2.9 ms for 8. The delay is 30 ms at 48 kHz. Nothing allocates on the audio thread.
+
+## Meters
+
+The audio thread's cost is one relaxed `AtomicU32` store per published value per quantum (D81). Checked on the release build in Xvfb (llvmpipe, no GPU), a stereo tone through the test probe:
+
+| State | Frames rendered in 5 s | App CPU (10 s, one core) |
+|---|---:|---:|
+| No audio, meter page shown | 0 | 0.1 % |
+| Streaming, another page shown | 0 | 0.1 % |
+| Streaming, meter page shown | 310 (62 fps) | 79 % |
+| Streaming, window minimised | 0 | 0.2 % |
+| Audio stopped, meter page shown | 0 | not measured |
+
+The 79 % is software rendering: FemtoVG on llvmpipe repaints the whole 1180 × 800 window at 62 fps. It is an upper bound for a page with meters, which on a GPU costs far less, but it has not been measured on one.
+
+## Reordering plugins
+
+A new plugin order costs one chain build on the control side (0.2–0.6 ms, above). On the audio thread both chains run for 110 ms (100 ms warm-up, 10 ms crossfade), so the chain's cost roughly doubles for that time, plus copying the input to scratch buffers. The scratch buffers, channels × 8192 samples of `f32` (64 KiB at stereo, 256 KiB at 8 channels), are allocated with the new chain on the control side and freed with the old one, so nothing stays allocated between reorders (D76).
 
 ## UI
 
@@ -129,3 +251,24 @@ M7, the AppImage on `debian:sid` (its libpipewire 1.6 against the test session's
 | main (`AppRun`), `oxitone-pw`, `oxitone-saver`, `oxitone-signals`, `oxitone-tray-host`, zbus, `async-io`, `blocking-1`, Mesa `llvmpipe` | 0 ms |
 
 Packaging changes nothing at run time: the AppImage runs the same binary from its mount (or, with `APPIMAGE_EXTRACT_AND_RUN`, from an extracted copy). Package sizes: `.deb` 7.1 MB, `.rpm` 7.7 MB, AppImage 10.2 MB (zstd squashfs plus the runtime).
+
+## The input chain (M16)
+
+The *Microphone* built-in: noise reduction, noise gate, a flat graphic EQ, auto gain, compressor and limiter (2 ms lookahead).
+
+Per quantum of 1024 frames at 48 kHz (budget 21 333 µs), pink noise at −20 dBFS, mean and best of 3000 (`cargo test --release -p oxitone-core --test voice_chain_timing -- --nocapture`):
+
+| Channels | Mean | Best | Share of budget |
+|---:|---:|---:|---:|
+| 1 | 238 µs | 155 µs | 1.1 % |
+| 2 | 488 µs | 288 µs | 2.3 % |
+
+End to end, the release build with its window hidden, a mono virtual microphone playing speech and `pw-record` on OxiTone Input, CPU time of every thread over 30 s from `/proc`:
+
+| Profile | `pw-data-loop` | All other threads |
+|---|---:|---:|
+| *Microphone* | 600 ms (2.00 %) | 0 ms |
+| *Flat* | 30 ms (0.10 %) | 0 ms |
+
+Latency the chain adds at 48 kHz: **1536 frames (32 ms)**, reported and measured. Noise reduction is 1440 of them and the limiter's lookahead 96; the other plugins add none.
+

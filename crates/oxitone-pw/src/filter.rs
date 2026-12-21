@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use libspa_sys as spa_sys;
-use oxitone_core::{Chain, ChannelLayout, StateReceiver, StateSender, handover};
+use oxitone_core::{Chain, ChannelLayout, SliceTable, StateReceiver, StateSender, handover};
 use oxitone_dsp::denormals::enable_flush_to_zero;
 use pipewire::core::CoreRc;
 use pipewire::properties::properties;
@@ -168,7 +168,7 @@ impl DspFilter {
             }
         }
 
-        let latency = process_latency_pod()?;
+        let latency = process_latency_pod(0)?;
         let mut params = [Pod::from_bytes(&latency)
             .ok_or(Error::Create("latency param"))?
             .as_raw_ptr()
@@ -200,6 +200,31 @@ impl DspFilter {
         (id != pw_sys::PW_ID_ANY).then_some(id)
     }
 
+    /// Announces a new processing latency of `frames` samples. Runs on the
+    /// PipeWire main loop, where the filter lives, and never on the audio
+    /// thread: the update goes through the server.
+    pub fn set_latency(&self, frames: u32) -> Result<(), Error> {
+        let latency = process_latency_pod(frames)?;
+        let mut params = [Pod::from_bytes(&latency)
+            .ok_or(Error::Create("latency param"))?
+            .as_raw_ptr()
+            .cast_const()];
+        // SAFETY: `raw` is live and `params` points to one valid POD for the
+        // duration of the call; a null port data means a filter param.
+        let res = unsafe {
+            pw_sys::pw_filter_update_params(
+                self.raw.as_ptr(),
+                ptr::null_mut(),
+                params.as_mut_ptr(),
+                params.len() as u32,
+            )
+        };
+        if res < 0 {
+            return Err(Error::Connect(res));
+        }
+        Ok(())
+    }
+
     /// Sample rate of the graph as last seen by the process callback, or
     /// `None` if it has not run yet.
     pub fn observed_rate(&self) -> Option<u32> {
@@ -224,8 +249,9 @@ fn zeroed_hook() -> Box<spa_sys::spa_hook> {
     Box::new(unsafe { std::mem::zeroed() })
 }
 
-/// Zero processing latency: the chain consists of IIR filters only.
-fn process_latency_pod() -> Result<Vec<u8>, Error> {
+/// The node's ProcessLatency param: `frames` samples of delay, which the
+/// graph adds up along the path (`jack_iodelay` and `pw-dump` show it).
+fn process_latency_pod(frames: u32) -> Result<Vec<u8>, Error> {
     let object = Value::Object(Object {
         type_: spa_sys::SPA_TYPE_OBJECT_ParamProcessLatency,
         id: spa_sys::SPA_PARAM_ProcessLatency,
@@ -234,7 +260,10 @@ fn process_latency_pod() -> Result<Vec<u8>, Error> {
                 spa_sys::SPA_PARAM_PROCESS_LATENCY_quantum,
                 Value::Float(0.0),
             ),
-            Property::new(spa_sys::SPA_PARAM_PROCESS_LATENCY_rate, Value::Int(0)),
+            Property::new(
+                spa_sys::SPA_PARAM_PROCESS_LATENCY_rate,
+                Value::Int(i32::try_from(frames).unwrap_or(i32::MAX)),
+            ),
             Property::new(spa_sys::SPA_PARAM_PROCESS_LATENCY_ns, Value::Long(0)),
         ],
     });
@@ -264,7 +293,15 @@ impl RtData {
     /// it was given.
     unsafe fn process(&mut self, position: *const spa_sys::spa_io_position) {
         enable_flush_to_zero();
-        self.updates.swap_latest(&mut self.chain);
+        // Take a new chain only when the replaced one can be retired, since
+        // a chain that declines to crossfade hands it straight back.
+        if self.updates.can_retire() {
+            if let Some(next) = self.updates.try_recv() {
+                let previous = std::mem::replace(&mut self.chain, next);
+                let declined = self.chain.adopt(previous);
+                self.updates.retire_with(|| declined);
+            }
+        }
         // SAFETY: PipeWire passes a valid position (or null) for this cycle.
         let Some(position) = (unsafe { position.as_ref() }) else {
             return;
@@ -304,38 +341,9 @@ impl RtData {
             self.chain.process(&mut buffers);
         }
         self.slices.put_back(buffers);
+        let chain = &mut self.chain;
+        self.updates.retire_with(|| chain.take_finished());
     }
-}
-
-/// Reusable storage for the per-cycle table of channel slices, so the
-/// process callback never allocates.
-struct SliceTable {
-    storage: Vec<&'static mut [f32]>,
-}
-
-impl SliceTable {
-    fn with_capacity(channels: usize) -> Self {
-        SliceTable {
-            storage: Vec::with_capacity(channels),
-        }
-    }
-
-    fn take<'a>(&mut self) -> Vec<&'a mut [f32]> {
-        recycle(std::mem::take(&mut self.storage))
-    }
-
-    fn put_back(&mut self, table: Vec<&mut [f32]>) {
-        self.storage = recycle(table);
-    }
-}
-
-/// Reuses an emptied vector's allocation for a different slice lifetime.
-fn recycle<'b>(mut v: Vec<&mut [f32]>) -> Vec<&'b mut [f32]> {
-    v.clear();
-    let mut v = std::mem::ManuallyDrop::new(v);
-    // SAFETY: the vector is empty and both element types differ only in
-    // lifetime, so size, alignment and allocation are identical.
-    unsafe { Vec::from_raw_parts(v.as_mut_ptr().cast(), 0, v.capacity()) }
 }
 
 unsafe extern "C" fn on_state_changed(
