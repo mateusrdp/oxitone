@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use oxitone_core::groups::{ALL, ChannelGroups};
-use oxitone_core::plugins::{BassEnhancer, GraphicEq, ParametricEq};
+use oxitone_core::plugins::{BassEnhancer, GateSettings, GraphicEq, NoiseGate, ParametricEq};
 use oxitone_core::presets::builtin_names;
 use oxitone_core::store::validate_name;
 use oxitone_core::{
@@ -600,7 +600,10 @@ fn the_bass_enhancer_runs_on_the_output_only_and_input_profiles_keep_its_section
             .collect()
     };
     assert_eq!(ids(PipelineKind::Output), [GRAPHIC, PARAMETRIC, bass]);
-    assert_eq!(ids(PipelineKind::Input), [GRAPHIC, PARAMETRIC]);
+    assert_eq!(
+        ids(PipelineKind::Input),
+        [NoiseGate::INFO.id, GRAPHIC, PARAMETRIC]
+    );
 
     // Off until a profile turns it on, so profiles from before sound the same.
     let plugin = registry.get(bass).unwrap();
@@ -624,8 +627,42 @@ fn the_bass_enhancer_runs_on_the_output_only_and_input_profiles_keep_its_section
     assert_eq!(json["plugins"][bass]["bypass"], json!(false));
     assert_eq!(
         ids_in(&back, &registry, PipelineKind::Input),
+        [NoiseGate::INFO.id, GRAPHIC, PARAMETRIC]
+    );
+}
+
+#[test]
+fn the_noise_gate_runs_on_the_input_first_and_output_profiles_keep_its_section() {
+    let registry = Registry::builtin();
+    let gate = NoiseGate::INFO.id;
+    let index = registry.index_of(gate).unwrap();
+    assert!(registry.runs_in(PipelineKind::Input, index));
+    assert!(!registry.runs_in(PipelineKind::Output, index));
+    let profile = Profile::flat();
+    assert_eq!(
+        ids_in(&profile, &registry, PipelineKind::Output)[..2],
         [GRAPHIC, PARAMETRIC]
     );
+    assert!(!ids_in(&profile, &registry, PipelineKind::Output).contains(&gate));
+    assert!(profile.is_bypassed(registry.get(gate).unwrap()));
+
+    // A profile edited on the input keeps its section when it is used as an
+    // output profile, and writes it back unchanged.
+    let mut profile = Profile::flat();
+    let settings = GateSettings {
+        threshold_db: -35.0,
+        hold_ms: 300.0,
+        ..GateSettings::default()
+    };
+    profile
+        .set_group_settings(&registry, gate, ALL, Box::new(settings))
+        .unwrap();
+    profile.set_bypassed(&registry, gate, false).unwrap();
+    let json = profile.to_json().unwrap();
+    let back = Profile::from_json(&registry, json.clone()).unwrap();
+    assert_eq!(back.to_json().unwrap(), json);
+    assert_eq!(json["plugins"][gate]["bypass"], json!(false));
+    assert!(!ids_in(&back, &registry, PipelineKind::Output).contains(&gate));
 }
 
 fn ids_in(profile: &Profile, registry: &Registry, kind: PipelineKind) -> Vec<&'static str> {

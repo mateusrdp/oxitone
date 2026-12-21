@@ -6,6 +6,7 @@ mod bass_enhancer;
 mod graphic_eq;
 #[cfg(any(test, feature = "test-plugins"))]
 pub mod latency_probe;
+mod noise_gate;
 mod parametric_eq;
 
 pub use bass_enhancer::{
@@ -14,6 +15,12 @@ pub use bass_enhancer::{
 pub use graphic_eq::GraphicEq;
 #[cfg(any(test, feature = "test-plugins"))]
 pub use latency_probe::{LatencyProbe, LatencyProbeSettings};
+pub use noise_gate::{
+    GateProcessor, GateSettings, MAX_ATTACK_MS, MAX_HOLD_MS, MAX_HYSTERESIS_DB, MAX_RANGE_DB,
+    MAX_RELEASE_MS, MAX_SIDECHAIN_HZ, MAX_THRESHOLD_DB, METER_GAIN, METER_LEVEL, MIN_ATTACK_MS,
+    MIN_HOLD_MS, MIN_HYSTERESIS_DB, MIN_RANGE_DB, MIN_RELEASE_MS, MIN_SIDECHAIN_HZ,
+    MIN_THRESHOLD_DB, NoiseGate,
+};
 pub use parametric_eq::ParametricEq;
 
 use crate::plugin::{Biquad, BiquadPlugin, Registry};
@@ -23,9 +30,12 @@ pub fn register_builtin(registry: &mut Registry) {
     registry.register(Biquad::<GraphicEq>::new());
     registry.register(Biquad::<ParametricEq>::new());
     registry.register(BassEnhancer);
+    registry.register(NoiseGate);
     // Default chain order per pipeline. The planned plugins slot in as in
-    // `claude/plan-dynamics-and-voice.md`; the input chain will lead with
-    // noise reduction and the gate.
+    // `claude/plan-dynamics-and-voice.md`. The input chain starts with the
+    // gate (noise reduction will go in front of it), so that what comes
+    // after never amplifies room noise.
+    registry.place(PipelineKind::Input, NoiseGate::INFO.id);
     for kind in PipelineKind::ALL {
         registry.place(kind, GraphicEq::INFO.id);
         registry.place(kind, ParametricEq::INFO.id);

@@ -16,7 +16,8 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M8 | done (verified with unit tests and under Xvfb with a null sink; checking the drag on a real desktop and with a touchpad still open) |
 | M9 | done: foundations for non-EQ plugins |
 | M10 | done: bass enhancer (PR into develop) |
-| M11–M16 | planned: noise gate, limiter, auto gain, compressor, noise reduction, mic auto gain and compressor |
+| M11 | done: noise gate (PR into develop, stacked on PR #35) |
+| M12–M16 | planned: limiter, auto gain, compressor, noise reduction, mic auto gain and compressor |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -203,3 +204,38 @@ Met by (M10)
 - Pipeline: `tests/profiles.rs`. Latency: `pw-dump` shows ProcessLatency 0 on `oxitone_output_chain`.
 - Render counter (release, Xvfb, llvmpipe), 5 s each: 309 frames with the page visible and streaming, 0 with no audio, 0 on the Graphic EQ page, 0 minimised, 0 after the audio stopped.
 - Cost per quantum of 1024 frames: 20.1 µs (2 channels) and 53.2 µs (8 channels) active, under 0.1 µs bypassed (`docs/performance.md`).
+
+## M11: noise gate (S), input pipeline
+The first plugin whose decision has memory, and the first on the dynamics core's detector and ballistics for something other than a curve. It keeps room noise out of calls: the signal is attenuated by *Range* (default −40 dB, not a mute) while nobody speaks.
+
+- **Signal path** per channel group: the detector takes the largest magnitude over the group's channels (the LFE left out), through a 2nd-order high-pass in the sidechain (default 80 Hz) that shapes only what the detector sees. A state machine compares it with two thresholds. The gate opens when the level reaches *Threshold*. It stays open while the level is at or above *Threshold − Hysteresis*, and it closes *Hold* after the last sample that was. The gain moves towards 0 dB (open) or *Range* (closed) with *Attack* when rising and *Release* when falling, as one-pole smoothing in dB, like the rest of the core (D82). The same gain reaches every channel of the group.
+- **Levels** are peak levels in dBFS: a sine of amplitude *A* reads 20·log10 *A*, after the sidechain filter. The meter shows the same quantity, so the threshold marker and the bar agree.
+- **Latency:** none. There is no lookahead, so the first milliseconds of a word pass at the attenuation the gate has while it opens (Attack sets how many).
+- **Meters:** the input level seen by the detector (peak over the quantum, dB) and the gain applied (dB, zero or below).
+- **UI:** a threshold slider drawn over a live input-level meter, with the close threshold shown beside it, so the user sees where voice and room noise sit. Under *Advanced*: Hysteresis, Hold, Release, Range (and Attack and Sidechain high-pass). The view is a Slint component with no timer; its meters follow D81.
+- **Pipeline:** input only, first in the default order, in front of the EQs (noise reduction will go in front of it, M15). Bypassed by default, so existing profiles sound the same. Bypassed, it does no work and the output is bit-identical to the input. Sections kept by the output pipeline's profiles, as for any plugin it does not run (D79).
+- **Dynamics core:** whether the gate needs a state machine or fits `Curve` and `Ballistics` is decided in D87.
+
+Acceptance criteria
+- Thresholds: for a 1 kHz sine, the gate opens at the threshold and stays shut below it, within 0.5 dB, at several thresholds. It closes at threshold − hysteresis within 0.5 dB, and between the two thresholds it keeps whichever state it had (checked in both directions).
+- Times: the delay from the last sample at or above the close threshold to the start of the fall is the hold time within 5 % (50, 100 and 500 ms); the release and attack time constants (63.2 % of the change) are within 5 %, at 44.1, 48 and 96 kHz.
+- Range: a closed gate attenuates by Range within 0.1 dB; the default is −40 dB and a range of 0 dB passes the signal unchanged.
+- Sidechain: a tone under the high-pass corner that is 6 dB over the threshold does not open the gate; the same tone opens it with the sidechain at its lowest corner.
+- Linking: a group opens as one when only one channel is loud; the LFE does not open it; with individual groups each channel gates on its own.
+- No chatter: on a clip of word-like bursts with a noise floor (amplitude-modulated, with dips inside each word), the gate changes state once per word, never twice within the hold time, offline and live on `oxitone_input`.
+- Bypassed, the output is bit-identical to the input and costs nothing. Switching bypass or moving any control keeps the largest sample step within the dry sine's slope. Regrouping keeps the gain the channels had.
+- No allocation on the audio thread over a run that changes every setting, regroups and toggles bypass (counting allocator).
+- The plugin is in the input pipeline's set and not in the output's; an output profile that carries its section keeps it and writes it back unchanged. The reported latency stays 0 (`pw-dump`).
+- Meters are one relaxed store per value. The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped, and frames only while the view is visible and audio flows.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best-of-N, 2 and 8 channels, open, closed, transitioning and bypassed) are recorded in `docs/performance.md`.
+
+Met by (M11; the test session is the one from M10, with the gate on `oxitone_input` fed by a null sink "mic" through the source "TestMic")
+- Thresholds: `tests/gate.rs` (open, close, between the thresholds, both directions). Live, a 0.5 dB staircase at threshold −40 dB, hysteresis 6 dB: first open at −40.0 dB going up, first close at −46.0 dB going down.
+- Times: `tests/gate.rs` at 44.1, 48, 96 kHz and hold 50, 100, 500 ms, within 5 %. Live (hold 100, release 150, attack 30 ms, four bursts): hold 100.0 ms, release 150.1 ms, attack 30.3 ms.
+- Range: −39.99 dB closed live (default −40 dB); range 0 passes unchanged (`tests/gate.rs`).
+- Sidechain and linking: `tests/gate.rs` (`the_sidechain_keeps_rumble_from_opening_the_gate`, `the_group_opens_as_one_and_the_lfe_does_not_open_it`, `separate_gates_work_on_their_own_channels`).
+- No chatter: offline, 1 + 2 per word transitions and none within the hold time; the negative control chatters. Live, the words clip (6 words, threshold −36 dB, hysteresis 6, hold 100, release 100 ms): 12 transitions, one open and one close per word, shortest gap 0.53 s. The same clip with hysteresis 0 and hold 5 ms: 36 transitions, shortest gap 23 ms, so the clip does test chatter.
+- Bypass, bit-exactness, clicks, regrouping, allocation: `tests/gate.rs`, `tests/noise_gate.rs`, `tests/noise_gate_no_alloc.rs`.
+- Pipeline: `tests/profiles.rs`. Latency: `pw-dump` ProcessLatency `rate` 0 on `oxitone_input_chain`.
+- Render counter (release, Xvfb, llvmpipe), 5 s each: 311 frames with the gate page visible and streaming; 0 with no audio, 0 on the Output page while streaming, 0 minimised while streaming, 0 after the audio stopped; 311 again once restored.
+- Cost per quantum of 1024 frames: 14.0 µs (2 channels) and 31.0 µs (8 channels) open; 0.02 µs bypassed (`docs/performance.md`).

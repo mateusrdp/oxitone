@@ -10,12 +10,17 @@
 //! Settings are plain numbers: [`Dynamics::set_params`] allocates nothing and
 //! keeps the envelope state, so a parameter change moves the curve and the
 //! time constants without a crossfade, which would pump.
+//!
+//! The noise gate is the one stage that does not fit a curve: its decision
+//! has memory. [`Gate`] replaces the gain computer with a state machine and
+//! shares the rest (D87).
 
 pub mod ballistics;
 pub mod curve;
 pub mod delay;
 pub mod detector;
 pub mod fastmath;
+pub mod gate;
 pub mod window;
 
 use multiversion::multiversion;
@@ -24,6 +29,7 @@ pub use ballistics::{AttackOn, Ballistics};
 pub use curve::{Curve, CurveKind};
 pub use delay::LookaheadDelay;
 pub use detector::{DetectorMode, HighPass};
+pub use gate::{Gate, GateParams};
 pub use window::SlidingMax;
 
 use detector::HighPassState;
