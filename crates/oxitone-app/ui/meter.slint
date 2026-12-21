@@ -2,14 +2,19 @@ import { Live } from "live.slint";
 
 // Horizontal bar for one meter slot, in dB. A level fills from the left
 // over `span` dB below zero; a gain reduction (at or below zero) fills from
-// the right edge, so it grows towards the left.
+// the right edge, so it grows towards the left; a gain of either sign fills
+// from the centre, over `span` dB each way.
 export component MeterStrip inherits Rectangle {
     in property <int> slot;
     in property <string> label;
     in property <float> span: 60;
     in property <bool> reduction;
-    property <float> value: Live.streaming ? Live.read(slot, animation-tick()) : (reduction ? 0 : -span);
-    property <float> fraction: Math.clamp(reduction ? -value / span : (value + span) / span, 0, 1);
+    in property <bool> bipolar;
+    in property <string> unit: "dB";
+    property <float> value: Live.streaming ? Live.read(slot, animation-tick()) : (reduction || bipolar ? 0 : -span);
+    // Signed for a bipolar strip.
+    property <float> fraction: bipolar ? Math.clamp(value / span, -1, 1)
+        : Math.clamp(reduction ? -value / span : (value + span) / span, 0, 1);
 
     min-height: 18px;
     background: #16181d;
@@ -17,14 +22,15 @@ export component MeterStrip inherits Rectangle {
     clip: true;
 
     Rectangle {
-        x: root.reduction ? root.width * (1 - root.fraction) : 0px;
-        width: root.width * root.fraction;
-        background: root.reduction ? #e0a030 : #4f9dff;
+        x: root.bipolar ? root.width * (1 + Math.min(root.fraction, 0)) / 2
+            : root.reduction ? root.width * (1 - root.fraction) : 0px;
+        width: root.bipolar ? root.width * Math.abs(root.fraction) / 2 : root.width * root.fraction;
+        background: root.reduction || root.fraction < 0 ? #e0a030 : #4f9dff;
     }
 
     Text {
         x: 6px;
-        text: root.label + "  " + Math.round(root.value * 10) / 10 + " dB";
+        text: root.label + "  " + Math.round(root.value * 10) / 10 + " " + root.unit;
         font-size: 10px;
         vertical-alignment: center;
         // Fixed: the bar is dark in both themes.
