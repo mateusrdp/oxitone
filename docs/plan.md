@@ -363,3 +363,13 @@ Acceptance criteria
 - The plugin is in the input pipeline's set only, first; output profiles keep its section.
 - The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped.
 - All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best of N, 2 and 8 channels) are recorded in `docs/performance.md`.
+
+Met by (M15; live on Xvfb, PipeWire 1.0.5 and WirePlumber 0.4.17, a virtual mono microphone and the release build)
+
+- `oxitone-rnnoise-sys/tests/rnnoise.rs`: no `malloc` while processing, and AVX2 picked on a CPU that has it.
+- `oxitone-dsp/tests/denoise.rs` and `denoise_no_alloc.rs`: latency at six rates, the noise floor, the dry signal at strength 0, any block size, channel independence, bad samples and allocation.
+- `oxitone-core/tests/noise_reduction.rs`, `noise_reduction_no_alloc.rs` and `profiles.rs`: switching and strength changes without clicks, latency, allocation, the pipeline's plugin set and order.
+- Live, speech with air-conditioner noise (the fan clip, D111) at 5 and 15 dB SNR into the microphone: the floor between words fell by 86 and 68 dB, and the speech level changed by −0.28 and −0.13 dB.
+- Live latency: 1440 frames reported and measured at 48 kHz; 1764 reported and 1763 measured at 44.1 kHz, where the network's filtering moves the correlation peak by a sample.
+- Packages: the same linked libraries as before.
+- Render counter over 5 s: 309 frames with the view visible and streaming, 0 with the audio stopped, on another page, minimised or hidden.

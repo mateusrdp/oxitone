@@ -17,6 +17,7 @@ Done:
 - Click-free parameter changes through a 10 ms crossfade.
 - PipeWire output pipeline: apps → virtual sink "OxiTone Output" → one N-channel `pw_filter` running Graphic EQ → Parametric EQ → the active device. It handles any channel layout the device exposes and follows device changes, hotplug and unplugged jacks.
 - PipeWire input pipeline (off until turned on): the capture device → its own chain → virtual source "OxiTone Input", which becomes the default source so apps record the processed microphone. Neither pipeline ever uses OxiTone's own nodes or a sink monitor as its device, so they cannot feed each other.
+- Noise reduction for the microphone with RNNoise 0.2, built in and off until turned on.
 - A plugin registry: a new plugin needs only its implementation plus one registration line. Each plugin can be bypassed without clicks, and the plugins can be dragged into any order (saved per profile, switched without clicks).
 - Channel groups: settings are linked across all channels by default and can be split by speaker role (front, centre, LFE, surrounds, rears) or into individual channels.
 - Profiles per pipeline, stored as versioned JSON, with the built-ins Flat, Music, Movie, Game and Voice. Each built-in has the same curve for the graphic and the parametric EQ and is level-matched, so it changes the tone but not the loudness; the graphic EQ runs by default and the parametric EQ is bypassed. The output built-ins other than Flat also run the limiter, Movie also runs auto gain, and Movie and Voice the compressor. Writes are atomic and debounced.
@@ -147,3 +148,5 @@ Design documents:
 ## Licence
 
 GPL-3.0-or-later. See [`LICENSE`](LICENSE).
+
+The built-in RNNoise is under the BSD 3-clause licence ([`COPYING`](crates/oxitone-rnnoise-sys/rnnoise/COPYING)).

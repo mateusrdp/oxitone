@@ -747,3 +747,39 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Decision:** both switch it on at *Medium*; the other built-ins leave it bypassed.
 - **Alternatives:** every built-in (it narrows the dynamics of music unasked).
 - **Consequence:** built-ins are written once (D63), so this reaches new installs only.
+
+## D111: noise reduction runs RNNoise 0.2
+- **Decision:** RNNoise 0.2 with its embedded model, always at full network size.
+- **Alternatives:** the last pre-0.2 code and model (commit `1cbdbcf1`, named upstream as better on keyboards); `nnnoiseless` 0.5, a Rust port of the old model.
+- **Reason:** measured on six sentences with 2 s gaps mixed with an air conditioner (MS-SNSD; no recording labelled as a fan was reachable, and it is 16 kHz), keyboard typing (ESC-50) and typing (MS-SNSD), at 15, 5 and −5 dB SNR. 0.2 lowered the noise between words by 8 to 77 dB against 6 to 47 dB for the others, kept the speech level within 1.2 dB against up to 2.4 dB, and scored the same or higher SI-SDR on all nine mixes. The keyboard regression reported upstream did not show on these clips.
+- **Cost:** per 10 ms frame and channel, 68–72 µs with AVX2 (108 µs on SSE2), against 107–114 µs for the old code and 44–45 µs for `nnnoiseless`. Its built-in delay is 20 ms, against 10 ms.
+
+## D112: RNNoise is built from vendored sources
+- **Decision:** `oxitone-rnnoise-sys` compiles the sources of the official 0.2 release tarball, model included, into a static library with hand-written bindings. The SSE4.1 and AVX2 kernels are built with their own flags and picked at run time.
+- **Alternatives:** a system `librnnoise` (not packaged by every target, and often the old model); downloading the tarball at build time (builds would need the network); `bindgen` (six functions do not need it).
+- **Reason:** no new runtime dependency, reproducible offline builds, and one binary for every x86-64 CPU. The repository grows by 5 MB. RNNoise's BSD licence ships with each package.
+
+## D113: fixed blocks of 10 ms, resampled only off 48 kHz
+- **Decision:** samples are gathered into blocks of the shortest duration that is a whole number of frames at both rates (10 ms; more for rates such as 22 050 Hz) and played one block later. Away from 48 kHz, `rubato`'s FFT resamplers convert each block up and back.
+- **Alternatives:** processing a frame as soon as a quantum completes it (the delay then depends on the quantum, so it cannot be reported before audio runs); sinc resamplers (slower for the same ratios).
+- **Reason:** the delay is constant for any quantum: 1440 frames at 48 kHz (block 480 plus the network's 960), 1764 at 44.1 kHz. The cost is one block of extra delay when the quantum is a multiple of 480.
+- **Consequence:** the workspace's minimum Rust version is 1.87, which `rubato` 5 needs (it was 1.85).
+
+## D114: Strength mixes with a delayed copy at 48 kHz
+- **Decision:** each channel keeps its last two input frames and mixes them with the network's output, ramping a Strength change over one frame.
+- **Alternatives:** mixing at the device rate (needs a second delay line and lines up less exactly with the resamplers); the network's internal gain floor (not exposed).
+- **Reason:** dry and wet line up to the sample, so intermediate strengths do not comb.
+
+## D115: noise reduction sleeps while bypassed and warms up when switched on
+- **Decision:** bypassed, the plugin does no work and reports no latency. Switching on runs it unheard for twice its delay, then crossfades over 10 ms; switching off crossfades to the undelayed input. The states live as long as the chain, so edits keep what the network has learnt.
+- **Alternatives:** running it while bypassed (about 1.5 % of a core for stereo, for nothing); crossfading at once (the first 30 ms would be silence).
+- **Consequence:** every input chain builds the states, even bypassed (0.4–0.7 ms stereo, on the control side).
+
+## D116: voice activity is only a meter
+- **Decision:** the highest speech probability over the channels in the last block is shown in the plugin's view. Nothing else reads it.
+- **Alternatives:** feeding the noise gate or the microphone auto gain from it through a side channel between processors.
+- **Reason:** the plan asks for that only if a listening test shows a gain over level detection, and there has been none.
+
+## D117: noise reduction is first in the input chain
+- **Decision:** input only, before the noise gate, bypassed by default, with one setting, *Strength*, at 100 %.
+- **Reason:** the gate, equalizers and later dynamics then work on a clean signal. Output profiles keep its section unchanged.
