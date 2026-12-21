@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/oxitone-dsp", "crates/oxitone-core", "crates/oxitone-pw", "crates/oxitone-app"]
+members = ["crates/oxitone-rnnoise-sys", "crates/oxitone-dsp", "crates/oxitone-core", "crates/oxitone-pw", "crates/oxitone-app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ repository = "https://github.com/mateusrdp/oxitone"
 rust-version = "1.85"
 
 [workspace.dependencies]
+oxitone-rnnoise-sys = { path = "crates/oxitone-rnnoise-sys" }
 oxitone-dsp = { path = "crates/oxitone-dsp" }
 oxitone-core = { path = "crates/oxitone-core" }
 oxitone-pw = { path = "crates/oxitone-pw" }
