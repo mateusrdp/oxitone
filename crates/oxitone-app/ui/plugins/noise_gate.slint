@@ -1,5 +1,6 @@
-import { CheckBox, Slider, Palette } from "std-widgets.slint";
+import { CheckBox } from "std-widgets.slint";
 import { MeterStrip } from "../meter.slint";
+import { ParamRow } from "../param_row.slint";
 import { Live } from "../live.slint";
 
 export global NoiseGateUi {
@@ -182,47 +183,6 @@ component ThresholdMeter inherits Rectangle {
     }
 }
 
-component ParamRow inherits HorizontalLayout {
-    in property <string> label;
-    in property <string> value-text;
-    in property <float> minimum;
-    in property <float> maximum;
-    in property <float> step: 1;
-    in-out property <float> value;
-    callback changed(float);
-
-    spacing: 8px;
-
-    Text {
-        width: 110px;
-        text: root.label;
-        vertical-alignment: center;
-        color: Palette.foreground;
-    }
-
-    Slider {
-        horizontal-stretch: 1;
-        minimum: root.minimum;
-        maximum: root.maximum;
-        step: root.step;
-        value <=> root.value;
-        changed(v) => {
-            root.changed(v);
-        }
-        released => {
-            NoiseGateUi.checkpoint();
-        }
-    }
-
-    Text {
-        width: 80px;
-        text: root.value-text;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-        color: Palette.foreground;
-    }
-}
-
 export component View inherits VerticalLayout {
     spacing: 10px;
     alignment: start;
@@ -258,6 +218,9 @@ export component View inherits VerticalLayout {
         spacing: 6px;
 
         ParamRow {
+            released => {
+                NoiseGateUi.checkpoint();
+            }
             label: "Hysteresis";
             minimum: NoiseGateUi.min-hysteresis;
             maximum: NoiseGateUi.max-hysteresis;
@@ -270,6 +233,9 @@ export component View inherits VerticalLayout {
         }
 
         ParamRow {
+            released => {
+                NoiseGateUi.checkpoint();
+            }
             label: "Attack";
             minimum: NoiseGateUi.min-attack;
             maximum: NoiseGateUi.max-attack;
@@ -282,6 +248,9 @@ export component View inherits VerticalLayout {
         }
 
         ParamRow {
+            released => {
+                NoiseGateUi.checkpoint();
+            }
             label: "Hold";
             minimum: NoiseGateUi.min-hold;
             maximum: NoiseGateUi.max-hold;
@@ -294,6 +263,9 @@ export component View inherits VerticalLayout {
         }
 
         ParamRow {
+            released => {
+                NoiseGateUi.checkpoint();
+            }
             label: "Release";
             minimum: NoiseGateUi.min-release;
             maximum: NoiseGateUi.max-release;
@@ -306,6 +278,9 @@ export component View inherits VerticalLayout {
         }
 
         ParamRow {
+            released => {
+                NoiseGateUi.checkpoint();
+            }
             label: "Range";
             minimum: NoiseGateUi.min-range;
             maximum: NoiseGateUi.max-range;
@@ -318,6 +293,9 @@ export component View inherits VerticalLayout {
         }
 
         ParamRow {
+            released => {
+                NoiseGateUi.checkpoint();
+            }
             label: "Sidechain high-pass";
             minimum: NoiseGateUi.min-sidechain;
             maximum: NoiseGateUi.max-sidechain;
