@@ -13,6 +13,7 @@
 //! persistence and host stay unchanged.
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::marker::PhantomData;
 
@@ -349,6 +350,9 @@ pub struct Registry {
     plugins: Vec<Box<dyn Plugin>>,
     /// Catalogue indices per pipeline, in default chain order.
     defaults: [Vec<usize>; 2],
+    /// Settings a pipeline starts a plugin from, where they differ from the
+    /// plugin's own defaults.
+    pipeline_settings: [BTreeMap<&'static str, Box<dyn PluginSettings>>; 2],
 }
 
 impl Registry {
@@ -386,6 +390,36 @@ impl Registry {
         let order = &mut self.defaults[kind.index()];
         assert!(!order.contains(&index), "plugin {id} placed twice");
         order.push(index);
+    }
+
+    /// Makes `settings` the defaults of plugin `id` in pipeline `kind`.
+    ///
+    /// # Panics
+    /// If the plugin is not registered or the settings are not its own.
+    pub fn set_default_settings(
+        &mut self,
+        kind: PipelineKind,
+        id: &str,
+        settings: impl PluginSettings,
+    ) {
+        let plugin = self
+            .get(id)
+            .unwrap_or_else(|| panic!("plugin {id} is not registered"));
+        assert!(plugin.accepts(&settings), "foreign settings for {id}");
+        let id = plugin.info().id;
+        self.pipeline_settings[kind.index()].insert(id, Box::new(settings));
+    }
+
+    /// The settings `plugin` has in pipeline `kind` where a profile holds
+    /// none.
+    pub fn default_settings(
+        &self,
+        kind: PipelineKind,
+        plugin: &dyn Plugin,
+    ) -> Box<dyn PluginSettings> {
+        self.pipeline_settings[kind.index()]
+            .get(plugin.info().id)
+            .map_or_else(|| plugin.default_settings(), |s| s.clone_box())
     }
 
     pub fn get(&self, id: &str) -> Option<&dyn Plugin> {
@@ -426,7 +460,9 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::{GraphicEq, NoiseGate, NoiseReduction, ParametricEq};
+    use crate::plugins::{
+        AutoGain, Compressor, GraphicEq, Limiter, NoiseGate, NoiseReduction, ParametricEq,
+    };
     use oxitone_dsp::{GraphicSettings, ParametricSettings};
 
     #[test]
@@ -439,9 +475,13 @@ mod tests {
         // the equalizers.
         let reduction = registry.index_of(NoiseReduction::INFO.id).unwrap();
         let gate = registry.index_of(NoiseGate::INFO.id).unwrap();
+        // The dynamics that follow the equalizers come last.
+        let [auto_gain, compressor, limiter] =
+            [AutoGain::INFO.id, Compressor::INFO.id, Limiter::INFO.id]
+                .map(|id| registry.index_of(id).unwrap());
         assert_eq!(
-            &registry.default_order(PipelineKind::Input)[..4],
-            [reduction, gate, 0, 1]
+            registry.default_order(PipelineKind::Input),
+            [reduction, gate, 0, 1, auto_gain, compressor, limiter]
         );
     }
 

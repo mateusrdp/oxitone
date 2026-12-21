@@ -287,4 +287,15 @@ impl Processor for GateProcessor {
         self.meters.set(METER_LEVEL, level);
         self.meters.set(METER_GAIN, gain);
     }
+
+    fn gated_channels(&self) -> u64 {
+        self.gates
+            .iter()
+            .filter(|g| g.was_closed())
+            .flat_map(|g| g.members())
+            // A layout past 64 channels falls back to the silence threshold
+            // on the channels that have no bit.
+            .filter(|&&c| c < u64::BITS as usize)
+            .fold(0, |mask, &c| mask | 1 << c)
+    }
 }

@@ -39,17 +39,20 @@ pub const MAX_BOOST_DB: f64 = 30.0;
 #[serde(rename_all = "lowercase")]
 pub enum Target {
     Quiet,
+    /// Speech from a microphone.
+    Voice,
     #[default]
     Normal,
     Loud,
 }
 
 impl Target {
-    pub const ALL: [Target; 3] = [Target::Quiet, Target::Normal, Target::Loud];
+    pub const ALL: [Target; 4] = [Target::Quiet, Target::Voice, Target::Normal, Target::Loud];
 
     pub fn lufs(self) -> f32 {
         match self {
             Target::Quiet => -23.0,
+            Target::Voice => -20.0,
             Target::Normal => -18.0,
             Target::Loud => -14.0,
         }
@@ -187,6 +190,7 @@ impl Plugin for AutoGain {
             engine,
             updates,
             volume,
+            gated: 0,
             meters,
         };
         (Box::new(processor), Box::new(control))
@@ -267,6 +271,8 @@ pub struct AutoGainProcessor {
     engine: Box<Engine>,
     updates: StateReceiver<Engine>,
     volume: Arc<AtomicU32>,
+    /// Channels gated ahead of this block.
+    gated: u64,
     meters: MeterWriter,
 }
 
@@ -308,11 +314,16 @@ impl Processor for AutoGainProcessor {
         }
         self.engine
             .set_volume(f32::from_bits(self.volume.load(Ordering::Relaxed)));
+        self.engine.set_gated(self.gated);
         self.engine.process(buffers);
         if self.engine.is_enabled() {
             self.publish(self.engine.levels(), true);
         } else {
             self.publish(off, false);
         }
+    }
+
+    fn set_gated_channels(&mut self, channels: u64) {
+        self.gated = channels;
     }
 }

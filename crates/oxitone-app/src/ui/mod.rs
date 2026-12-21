@@ -149,6 +149,9 @@ pub fn run(
 /// What the UI keeps per pipeline. The two never share state, so curves,
 /// views and edits cannot mix their settings.
 struct PipelineModel {
+    kind: PipelineKind,
+    /// For the plugins' defaults in this pipeline.
+    registry: Arc<Registry>,
     profiles: Vec<String>,
     profile_name: String,
     profile: Profile,
@@ -168,8 +171,10 @@ struct PipelineModel {
 }
 
 impl PipelineModel {
-    fn new(start: PipelineStart, selected_plugin: usize) -> Self {
+    fn new(start: PipelineStart, registry: &Arc<Registry>, kind: PipelineKind) -> Self {
         let mut model = PipelineModel {
+            kind,
+            registry: registry.clone(),
             profiles: start.profiles,
             profile_name: start.profile_name,
             profile: start.profile,
@@ -181,7 +186,7 @@ impl PipelineModel {
             group: 0,
             devices: Vec::new(),
             device_status: String::new(),
-            selected_plugin,
+            selected_plugin: first_plugin(registry, kind),
             rate: DEFAULT_RATE,
             streaming: false,
             history: History::default(),
@@ -214,7 +219,10 @@ impl PipelineModel {
                 .copied()
                 .flatten()
         };
-        resolved.map_or_else(|| plugin.default_settings(), |s| s.clone_box())
+        resolved.map_or_else(
+            || self.registry.default_settings(self.kind, plugin),
+            |s| s.clone_box(),
+        )
     }
 
     /// Settings of `plugin` for the edited group.
@@ -307,14 +315,8 @@ impl App {
         let model = Model {
             state: context.state,
             tab: PipelineKind::Output,
-            output: PipelineModel::new(
-                context.output,
-                first_plugin(&context.registry, PipelineKind::Output),
-            ),
-            input: PipelineModel::new(
-                context.input,
-                first_plugin(&context.registry, PipelineKind::Input),
-            ),
+            output: PipelineModel::new(context.output, &context.registry, PipelineKind::Output),
+            input: PipelineModel::new(context.input, &context.registry, PipelineKind::Input),
             tray_host: context.tray_host,
             tray_seen_this_run: false,
         };

@@ -783,3 +783,31 @@ Each entry records the decision, the alternatives considered and the reason.
 ## D117: noise reduction is first in the input chain
 - **Decision:** input only, before the noise gate, bypassed by default, with one setting, *Strength*, at 100 %.
 - **Reason:** the gate, equalizers and later dynamics then work on a clean signal. Output profiles keep its section unchanged.
+
+## D118: a pipeline can have its own defaults for a plugin
+- **Decision:** the input chain runs auto gain, the compressor and the limiter after the equalizers. `Registry::set_default_settings` gives a pipeline its own starting values for a plugin, which the controller and the views use wherever a profile holds none.
+- **Alternatives:** writing the voice values into the *Microphone* profile only (enabling a plugin in any other input profile would then start from the output's values); separate "mic" plugins (duplicate code, and two ids for one effect).
+- **Reason:** one plugin and one settings type, with the difference in one place in the registry.
+- **Consequence:** a settings section that leaves fields out still fills them from the plugin's own defaults. OxiTone always writes every field.
+
+## D119: voice defaults
+- **Decision:** auto gain: a new *Voice* target of −20 LUFS, *Max boost* 24 dB, *Fast*. Compressor: *Medium* with the sidechain high-pass at 100 Hz. Limiter: its own defaults (−1 dB, 2 ms).
+- **Alternatives:** *Normal* (−18 LUFS) with no new target (2 LU over what was asked for); the output's 12 dB *Max boost* (a talker at −40 dBFS needs about 21 dB).
+- **Reason:** measured with recorded speech, see the M16 results in `docs/plan.md`.
+- **Consequence:** older builds do not know the *Voice* target; they keep the section unchanged and use their defaults.
+
+## D120: the gate tells the chain which channels it holds closed
+- **Decision:** `Processor::gated_channels` returns one bit per channel closed at any time during the block, and `Chain` passes the collected bits to each later processor. Auto gain holds a group whose measured channels are all gated, and measures only blocks heard with the gate open throughout.
+- **Alternatives:** the silence threshold alone (a gate with a shallow range leaves room noise above −60 LUFS, which auto gain then turns up by over 17 dB); shared atomics between the two plugins (needs wiring at build time and says nothing about chain order).
+- **Reason:** no allocation, no shared state, and only plugins behind the gate hear of it, whatever the order.
+- **Consequence:** channels past the 64th rely on the silence threshold. Noise reduction's voice activity is still not used (D116).
+
+## D121: the Microphone built-in
+- **Decision:** an input-only built-in with noise reduction, the gate, auto gain, the compressor and the limiter on, at the input defaults, and a flat graphic EQ.
+- **Alternatives:** switching these on in the input pipeline's *Voice* built-in (it would no longer match the output's, and it carries a tone curve).
+- **Consequence:** built-ins are written once (D63), so only new installs get it.
+
+## D122: our auto gain stays; no AGC2
+- **Decision:** `webrtc-audio-processing` is not added.
+- **Reason:** recorded speech at −40 and −15 dBFS came out at −20.6 and −20.3 LUFS against a −20 LUFS target, and the gain did not move in pauses, so there is no shortfall for it to make up. The compressor's automatic make-up (+1.3 dB at the target) stays within the tolerance.
+- **Consequence:** not judged by ear on a real microphone.

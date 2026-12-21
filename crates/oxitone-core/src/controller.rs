@@ -19,7 +19,8 @@ pub struct ChainController {
     kind: PipelineKind,
     /// Where the chain's processors publish what the UI shows.
     meters: Arc<Meters>,
-    /// Each registered plugin's defaults, used by groups without settings.
+    /// Each registered plugin's defaults in this pipeline, used by groups
+    /// without settings.
     defaults: Vec<Box<dyn PluginSettings>>,
     profile: Profile,
     active: Option<Active>,
@@ -54,7 +55,10 @@ impl ChainController {
         meters: Arc<Meters>,
         profile: Profile,
     ) -> Self {
-        let defaults = registry.iter().map(|p| p.default_settings()).collect();
+        let defaults = registry
+            .iter()
+            .map(|p| registry.default_settings(kind, p))
+            .collect();
         ChainController {
             registry,
             kind,

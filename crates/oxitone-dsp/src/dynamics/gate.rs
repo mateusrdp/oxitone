@@ -85,6 +85,8 @@ pub struct Gate {
     idle: bool,
     /// Largest detector magnitude of the last `process` call.
     peak: f32,
+    /// Whether any sample of the last `process` call found the gate closed.
+    closed: bool,
     magnitude: [f32; BLOCK],
     gain: [f32; BLOCK],
 }
@@ -117,6 +119,7 @@ impl Gate {
             envelope: Envelope::default(),
             idle: true,
             peak: 0.0,
+            closed: false,
             magnitude: [0.0; BLOCK],
             gain: [0.0; BLOCK],
         };
@@ -193,6 +196,11 @@ impl Gate {
         power_to_db(self.peak * self.peak)
     }
 
+    /// Whether the gate was closed at any time during the last call.
+    pub fn was_closed(&self) -> bool {
+        self.closed
+    }
+
     /// Whether the gate has nothing to do: it lets everything through and
     /// has been told to.
     pub fn is_idle(&self) -> bool {
@@ -203,6 +211,7 @@ impl Gate {
     pub fn process(&mut self, buffers: &mut [&mut [f32]]) {
         debug_assert_eq!(buffers.len(), self.highpass_state.len());
         self.peak = 0.0;
+        self.closed = false;
         if buffers.len() != self.highpass_state.len() {
             return;
         }
@@ -262,6 +271,7 @@ impl Gate {
                 self.open = true;
                 self.hold_left = self.hold_frames;
             }
+            self.closed |= !self.open;
             let goal = if self.open { 0.0 } else { closed_db };
             let gain_db = envelope.step(&self.ballistics, goal);
             unity &= gain_db == 0.0;

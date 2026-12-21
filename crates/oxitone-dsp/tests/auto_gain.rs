@@ -329,3 +329,22 @@ fn a_volume_ahead_of_the_input_is_kept() {
         assert!((out + 18.0).abs() <= 0.5, "{out:.2} at volume {volume}");
     }
 }
+
+#[test]
+fn a_gated_group_holds_its_gain_and_measures_nothing() {
+    let mut engine = stereo(params(-18.0));
+    run(&mut engine, &mut pink(2, 10.0, -30.0));
+    let settled = engine.levels();
+
+    engine.set_gated(0b11);
+    run(&mut engine, &mut pink(2, 10.0, -45.0));
+    let held = engine.levels();
+    assert_eq!(held.gain_db, settled.gain_db);
+    // Only the block that was complete before the gate closed still counts.
+    assert!((held.loudness_lufs - settled.loudness_lufs).abs() < 0.2);
+
+    // One channel still open: the group is heard, and follows.
+    engine.set_gated(0b01);
+    run(&mut engine, &mut pink(2, 10.0, -36.0));
+    assert!((engine.levels().gain_db - settled.gain_db - 6.0).abs() < 0.7);
+}

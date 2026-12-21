@@ -20,6 +20,8 @@ On the first start OxiTone creates these profiles for each pipeline:
 
 Each built-in profile has the same curve in the graphic and the parametric EQ. The graphic EQ is on and the parametric EQ is bypassed, so you can switch between them to compare, or start editing from either. On the Output tab, all but Flat also have the [limiter](limiter.md) on, and Movie has [auto gain](auto-gain.md) on. The curves are level-matched: they change the tonal balance without making audio louder or quieter overall.
 
+The Input tab also has **Microphone**, which keeps the tone of your voice and turns on [noise reduction](noise-reduction.md), the [noise gate](noise-gate.md), [auto gain](auto-gain.md), the [compressor](compressor.md) and the [limiter](limiter.md). It is created on new installations only; on an existing one, switch those plugins on in an input profile.
+
 After the first start the built-in profiles are ordinary profiles: you can edit, rename or delete them, and a deleted one does not come back.
 
 ## Switching profiles
