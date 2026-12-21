@@ -36,7 +36,7 @@ A pipeline that is off never changes the system default.
 
 ## Latency and processing
 
-The equalizers add no latency: they are IIR filters processed in place within PipeWire's cycle. Changes to settings fade in over 10 ms, so moving a slider or switching a profile does not click.
+The equalizers add no latency: they are IIR filters processed in place within PipeWire's cycle. [Noise reduction](noise-reduction.md) and the [limiter](limiter.md) delay the sound while they are on, and OxiTone reports that delay to PipeWire. Changes to settings fade in over 10 ms, so moving a slider or switching a profile does not click.
 
 The two pipelines can never feed each other: neither uses OxiTone's own nodes or a sink monitor as its device.
 

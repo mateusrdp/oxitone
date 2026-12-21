@@ -145,6 +145,19 @@ A query runs once per 100 ms block.
 
 The cost does not depend on whether the level is over the threshold. Separate groups each add a gain computer. The compressor allocates nothing on the audio thread (`tests/compressor_no_alloc.rs`). Live, the release app with the compressor page visible and streaming rendered 312 frames in 5 s, and none with the audio stopped, on another page, minimised or hidden.
 
+## Noise reduction
+
+`cargo test --release -p oxitone-core --test noise_reduction_timing -- --nocapture`. The plugin's processor at 100 % strength on pink noise, quantum of 1024 frames, 3000 rounds, development container with AVX2 (±15 % between runs). A quantum holds two or three 10 ms frames, so the best is a quantum with two and the mean is what the filter costs.
+
+| Rate, state | 2 ch best | 2 ch mean | 8 ch best | 8 ch mean |
+|---|---:|---:|---:|---:|
+| 48 kHz | 245 µs | 305 µs (1.43 %) | 1062 µs | 1275 µs (5.98 %) |
+| 44.1 kHz, resampled | 272 µs | 369 µs (1.59 %) | 1166 µs | 1590 µs (6.85 %) |
+| 96 kHz, resampled | 137 µs | 170 µs (1.59 %) | 553 µs | 701 µs (6.57 %) |
+| Bypassed | 0.03 µs | 0.03 µs | 0.04 µs | 0.04 µs |
+
+That is about 0.7 % of a core per channel at 48 kHz. The AVX2 kernels are picked at run time (`oxitone-rnnoise-sys/tests/rnnoise.rs`); on SSE2 alone a frame takes 1.5 times as long (D111). Building the processor, on the control side, takes 0.4–0.7 ms for 2 channels and 1.8–2.9 ms for 8. The delay is 30 ms at 48 kHz. Nothing allocates on the audio thread.
+
 ## Meters
 
 The audio thread's cost is one relaxed `AtomicU32` store per published value per quantum (D81). Checked on the release build in Xvfb (llvmpipe, no GPU), a stereo tone through the test probe:

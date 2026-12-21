@@ -11,6 +11,7 @@ mod graphic_eq;
 mod latency_probe;
 mod limiter;
 mod noise_gate;
+mod noise_reduction;
 mod parametric_eq;
 
 use std::rc::Weak;
@@ -49,6 +50,7 @@ pub fn all() -> Vec<Box<dyn PluginUi>> {
         Box::new(graphic_eq::GraphicEqView),
         Box::new(limiter::LimiterView),
         Box::new(noise_gate::NoiseGateView),
+        Box::new(noise_reduction::NoiseReductionView),
         Box::new(parametric_eq::ParametricEqView::default()),
         #[cfg(feature = "test-plugins")]
         Box::new(latency_probe::LatencyProbeView),

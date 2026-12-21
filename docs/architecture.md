@@ -18,11 +18,12 @@ Everything is event-driven. The main loop wakes only for PipeWire events and com
 ## Crates
 
 ```
-oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp
+oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp ──► oxitone-rnnoise-sys
      └──────────────────────────────┘
 ```
 
-- **`oxitone-dsp`** holds the pure DSP. It covers RBJ biquad design, the analytic response used for curves, the K-weighted loudness change used to level-match the built-in curves, the SIMD multichannel `BiquadBank`, the graphic EQ solver with band-interaction compensation, the parametric EQ, and the dynamics core (detector, curve, ballistics, sliding maximum, lookahead, fast log2/exp2) shared by the noise gate (a state machine on the same detector, D87), the limiter (D92) and the compressor, the bass enhancer's design, shaper and mixer, the auto gain engine, a seeded pink noise source, and a time-domain K-weighting. It has no I/O, and its processing path never allocates.
+- **`oxitone-dsp`** holds the pure DSP. It covers RBJ biquad design, the analytic response used for curves, the K-weighted loudness change used to level-match the built-in curves, the SIMD multichannel `BiquadBank`, the graphic EQ solver with band-interaction compensation, the parametric EQ, and the dynamics core (detector, curve, ballistics, sliding maximum, lookahead, fast log2/exp2) shared by the noise gate (a state machine on the same detector, D87), the limiter (D92) and the compressor, the bass enhancer's design, shaper and mixer, the auto gain engine, noise reduction (`denoise`: framing, resampling and mix around RNNoise), a seeded pink noise source, and a time-domain K-weighting. It has no I/O, and its processing path never allocates.
+- **`oxitone-rnnoise-sys`** builds RNNoise 0.2 and its model from vendored sources, with run-time SSE4.1 and AVX2 kernels (D112).
 - **`oxitone-core`** holds the host-independent model. It contains no PipeWire or UI code:
   - `ChannelLayout` and channel groups;
   - the `Processor` trait and `Chain`, and the lock-free `handover`;
@@ -95,6 +96,7 @@ BiquadPlugin (typed) ──Biquad<P>──► Plugin
 - **Limiter** (D92–D95). `Limiter` implements `Plugin` directly. The control side builds a whole `dynamics::Limiter` on every `apply`, with a gain per channel group and one for an LFE; `LimiterProcessor` warms the new one up and crossfades to it, so a change of lookahead does not click. It reports its lookahead as latency, runs in the output pipeline only, last in the default order, and publishes three meter slots: input peak, gain reduction and output peak.
 - **Auto gain** (D98–D103). `AutoGain` implements `Plugin` directly, over `oxitone_dsp::auto_gain`: an `ebur128` analyser and a rate-limited gain per channel group. The control side builds a new engine on every `apply`; `AutoGainProcessor` lets it `inherit` the gain and window and returns the old one. It runs in the output pipeline only, before the compressor and limiter, has no latency, and publishes input loudness, gain and a carry flag, from which a rebuilt chain resumes. `PluginControl::set_source_volume` gives it OxiTone Output's volume, which it takes out of the measurement (D104).
 - **Compressor** (D105–D109). `Compressor` implements `Plugin` directly, with one `dynamics::Dynamics` stage per channel group. The control side builds new stages on every `apply`; `CompressorProcessor` lets them `inherit` the old state and returns the old ones, without a crossfade. The volume from `set_source_volume` is the detector's reference level. It runs in the output pipeline only, between auto gain and the limiter, has no latency, and publishes detected level, gain reduction and total gain of the first group.
+- **Noise reduction** (D111–D117). `NoiseReduction` implements `Plugin` directly, over `oxitone_dsp::denoise`: one RNNoise state per channel behind a 10 ms block buffer, resampled when the rate is not 48 kHz. The states live as long as the processor; the control side only hands over parameters. It runs in the input pipeline only, first, reports its delay as latency while on, does no work while bypassed, and publishes voice activity.
 - **Curves.** `Plugin::response(rate)` optionally returns a `ResponseModel` that turns settings into biquad stages for drawing. `Biquad<P>` provides it for every biquad plugin.
 - **Bypass** hands a bank an empty state. The bank crossfades to it and then skips processing.
 

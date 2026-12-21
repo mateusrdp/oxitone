@@ -63,6 +63,8 @@ latency."""
 assets = [
     ["target/release/oxitone", "usr/bin/", "755"],
     ["../../README.md", "usr/share/doc/oxitone/README.md", "644"],
+    # RNNoise is linked in; its BSD licence asks for the notice to come along.
+    ["../oxitone-rnnoise-sys/rnnoise/COPYING", "usr/share/doc/oxitone/COPYING.rnnoise", "644"],
     ["../../data/io.github.oxitone.OxiTone.desktop", "usr/share/applications/", "644"],
     ["../../data/io.github.oxitone.OxiTone.metainfo.xml", "usr/share/metainfo/", "644"],
     ["../../data/io.github.oxitone.OxiTone.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
@@ -86,6 +88,7 @@ assets = [
     { source = "target/release/oxitone", dest = "/usr/bin/oxitone", mode = "755" },
     { source = "../../README.md", dest = "/usr/share/doc/oxitone/README.md", mode = "644", doc = true },
     { source = "../../LICENSE", dest = "/usr/share/licenses/oxitone/LICENSE", mode = "644" },
+    { source = "../oxitone-rnnoise-sys/rnnoise/COPYING", dest = "/usr/share/licenses/oxitone/COPYING.rnnoise", mode = "644" },
     { source = "../../data/io.github.oxitone.OxiTone.desktop", dest = "/usr/share/applications/", mode = "644" },
     { source = "../../data/io.github.oxitone.OxiTone.metainfo.xml", dest = "/usr/share/metainfo/", mode = "644" },
     { source = "../../data/io.github.oxitone.OxiTone.svg", dest = "/usr/share/icons/hicolor/scalable/apps/", mode = "644" },

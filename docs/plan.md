@@ -20,7 +20,8 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M12 | done: limiter (PR into develop, stacked on PR #36) |
 | M13 | done: auto gain (PR into develop, stacked on PR #37) |
 | M14 | done: compressor (PR into develop, stacked on PR #38) |
-| M15–M16 | planned: noise reduction, mic auto gain and compressor |
+| M15 | noise reduction (PR into develop, stacked on PR #39) |
+| M16 | planned: mic auto gain and compressor |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -340,3 +341,35 @@ Met by (M14; the test session of M13, with the compressor alone on the Flat outp
 - `oxitone-core/tests/compressor.rs`, `compressor_no_alloc.rs` and `profiles.rs`: make-up, changes, regrouping and bypass without clicks, volume, LFE and groups, allocation, the pipeline's plugin set and order, and the built-ins.
 - Live: at *Medium* the sink monitor read −13.01, −31.08 and −54.95 dBFS peak at 100, 50 and 20 % volume (predicted −13.00, −31.07, −54.95) and −9.00 bypassed. Toggling bypass and *Amount* during a capture kept the sample step within the tone's slope, with a highest peak of −8.83 dBFS. `pw-dump` showed no added latency.
 - Render counter over 5 s: 312 frames with the view visible and streaming, 0 with the audio stopped, on another page, minimised or hidden.
+
+## M15: noise reduction (M), input pipeline
+Removes steady and intermittent noise (fans, air conditioning, typing) from a microphone with RNNoise, a small recurrent network.
+
+- **Engine:** an `oxitone-rnnoise-sys` crate builds RNNoise 0.2 statically with its model embedded and x86 run-time CPU detection (SSE4.1, AVX2). The model is chosen by comparing 0.2, the pre-0.2 model (commit `1cbdbcf1`) and `nnnoiseless` on speech mixed with keyboard and fan noise.
+- **Signal path:** one state per channel. A preallocated FIFO turns quanta of any size into RNNoise's 480-frame blocks. `rubato` resamplers are created only when the graph rate is not 48 kHz.
+- **Latency:** the whole delay (block, the network's overlap and lookahead, resamplers) is reported while the plugin is on, and 0 when bypassed.
+- **Strength:** a wet/dry mix of the denoised signal with the input delayed to match, default 100 %.
+- **Voice activity:** the network's speech probability is published as a meter.
+- **UI:** the plugin's bypass switch, *Strength* and a voice-activity bar.
+- **Pipeline:** input only, first in the default order, before the noise gate. Bypassed by default.
+
+Acceptance criteria
+- On speech mixed with fan noise, the noise floor between words drops by at least 20 dB and the speech level changes by at most 1 dB.
+- The reported latency equals the measured latency, at 48 kHz and at other rates.
+- Any quantum size gives the same output; settings and bypass changes make no click.
+- No allocation on the audio thread over a run that changes Strength, regroups and toggles bypass (counting allocator).
+- CPU per channel is recorded and the AVX2 kernels are confirmed to run.
+- The packages gain no new runtime dependency.
+- The plugin is in the input pipeline's set only, first; output profiles keep its section.
+- The render counter shows 0 frames while the view is hidden, on another page, minimised, or while audio is stopped.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Per-quantum costs (best of N, 2 and 8 channels) are recorded in `docs/performance.md`.
+
+Met by (M15; live on Xvfb, PipeWire 1.0.5 and WirePlumber 0.4.17, a virtual mono microphone and the release build)
+
+- `oxitone-rnnoise-sys/tests/rnnoise.rs`: no `malloc` while processing, and AVX2 picked on a CPU that has it.
+- `oxitone-dsp/tests/denoise.rs` and `denoise_no_alloc.rs`: latency at six rates, the noise floor, the dry signal at strength 0, any block size, channel independence, bad samples and allocation.
+- `oxitone-core/tests/noise_reduction.rs`, `noise_reduction_no_alloc.rs` and `profiles.rs`: switching and strength changes without clicks, latency, allocation, the pipeline's plugin set and order.
+- Live, speech with air-conditioner noise (the fan clip, D111) at 5 and 15 dB SNR into the microphone: the floor between words fell by 86 and 68 dB, and the speech level changed by −0.28 and −0.13 dB.
+- Live latency: 1440 frames reported and measured at 48 kHz; 1764 reported and 1763 measured at 44.1 kHz, where the network's filtering moves the correlation peak by a sample.
+- Packages: the same linked libraries as before.
+- Render counter over 5 s: 309 frames with the view visible and streaming, 0 with the audio stopped, on another page, minimised or hidden.

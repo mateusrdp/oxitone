@@ -6,6 +6,7 @@ Each pipeline runs a chain of plugins, one after the other, from the top of the 
 
 - [Graphic EQ](graphic-eq.md)
 - [Parametric EQ](parametric-eq.md)
+- [Noise reduction](noise-reduction.md) (input only)
 - [Noise gate](noise-gate.md) (input only)
 - [Bass enhancer](bass-enhancer.md) (output only)
 - [Auto gain](auto-gain.md) (output only)
@@ -18,7 +19,7 @@ Click a plugin's name to show its controls and its response curve on the right.
 
 Drag a plugin up or down the list to change which one processes the audio first. The other plugins move aside while you drag, and the plugin drops into place when you let go. The change is smooth: there is no click or gap in the audio.
 
-The order is saved in the profile, so each profile can have its own, and it can be [undone](undo-redo.md). A new profile starts in the default order (on the output: Graphic EQ, Parametric EQ, Bass enhancer, Auto gain, Compressor, Limiter; on the input: Noise gate, Graphic EQ, Parametric EQ).
+The order is saved in the profile, so each profile can have its own, and it can be [undone](undo-redo.md). A new profile starts in the default order (on the output: Graphic EQ, Parametric EQ, Bass enhancer, Auto gain, Compressor, Limiter; on the input: Noise reduction, Noise gate, Graphic EQ, Parametric EQ).
 
 For the two equalizers the order makes no audible difference, because their effects simply add up. It matters for effects whose result depends on the level they receive, such as compressors and limiters.
 

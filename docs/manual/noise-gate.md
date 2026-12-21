@@ -2,7 +2,7 @@
 
 [Back to the manual](../manual.md)
 
-The noise gate turns your microphone down while you are not speaking, so fans, keyboards and room noise stay out of calls. It is on the Input tab only, at the top of the chain, and it is off until you switch it on.
+The noise gate turns your microphone down while you are not speaking, so fans, keyboards and room noise stay out of calls. It is on the Input tab only, after [noise reduction](noise-reduction.md), and it is off until you switch it on.
 
 ## Setting the threshold
 

@@ -6,8 +6,8 @@ use std::time::Duration;
 use oxitone_core::groups::{ALL, ChannelGroups};
 use oxitone_core::plugins::{
     Amount, AutoGain, AutoGainSettings, BassEnhancer, Compressor, CompressorSettings, Detector,
-    GateSettings, GraphicEq, Limiter, LimiterSettings, Lookahead, NoiseGate, ParametricEq, Speed,
-    Target,
+    GateSettings, GraphicEq, Limiter, LimiterSettings, Lookahead, NoiseGate, NoiseReduction,
+    NoiseReductionSettings, ParametricEq, Speed, Target,
 };
 use oxitone_core::presets::{builtin_names, builtin_profiles};
 use oxitone_core::store::validate_name;
@@ -617,7 +617,12 @@ fn the_bass_enhancer_runs_on_the_output_only_and_input_profiles_keep_its_section
     );
     assert_eq!(
         ids(PipelineKind::Input),
-        [NoiseGate::INFO.id, GRAPHIC, PARAMETRIC]
+        [
+            NoiseReduction::INFO.id,
+            NoiseGate::INFO.id,
+            GRAPHIC,
+            PARAMETRIC
+        ]
     );
 
     // Off until a profile turns it on, so profiles from before sound the same.
@@ -642,7 +647,12 @@ fn the_bass_enhancer_runs_on_the_output_only_and_input_profiles_keep_its_section
     assert_eq!(json["plugins"][bass]["bypass"], json!(false));
     assert_eq!(
         ids_in(&back, &registry, PipelineKind::Input),
-        [NoiseGate::INFO.id, GRAPHIC, PARAMETRIC]
+        [
+            NoiseReduction::INFO.id,
+            NoiseGate::INFO.id,
+            GRAPHIC,
+            PARAMETRIC
+        ]
     );
 }
 
@@ -822,4 +832,30 @@ fn the_movie_and_voice_built_ins_of_the_output_run_the_compressor_at_medium() {
             assert_eq!(Amount::of(&settings), Some(Amount::Medium));
         }
     }
+}
+
+#[test]
+fn noise_reduction_runs_on_the_input_first_and_output_profiles_keep_its_section() {
+    let registry = Registry::builtin();
+    let id = NoiseReduction::INFO.id;
+    let index = registry.index_of(id).unwrap();
+    assert_eq!(
+        registry.default_order(PipelineKind::Input).first(),
+        Some(&index)
+    );
+    assert!(!registry.runs_in(PipelineKind::Output, index));
+    let mut profile = Profile::default();
+    assert!(profile.is_bypassed(registry.get(id).unwrap()));
+
+    let settings = NoiseReductionSettings { strength: 0.5 };
+    profile
+        .set_group_settings(&registry, id, ALL, Box::new(settings))
+        .unwrap();
+    profile.set_bypassed(&registry, id, false).unwrap();
+    let back = Profile::from_json(&registry, profile.to_json().unwrap()).unwrap();
+    assert_eq!(
+        back.to_json().unwrap()["plugins"][id]["groups"][ALL]["strength"],
+        0.5
+    );
+    assert!(!ids_in(&back, &registry, PipelineKind::Output).contains(&id));
 }
