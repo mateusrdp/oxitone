@@ -24,7 +24,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M16 | mic auto gain and compressor (PR into develop, stacked on PR #40) |
 | M17 | done: stem removal is feasible, go (decisions D126 to D132) |
 | M18 | done: the streaming engine works (decisions D133 to D143) |
-| M19 | next: the stem removal plugin and its UI |
+| M19 | in progress: the stem removal plugin and its UI |
 | M20 | planned: groundwork for AMD and Intel GPUs, to be continued by someone who has one (decision D144) |
 
 ## M1: workspace and DSP core (M)
@@ -461,7 +461,40 @@ Met by
 - **For M19:** the app needs the crate's `[patch.crates-io]` lines (D133, D145) and `panic = "unwind"` (D143).
 
 ## M19: stem removal, plugin and UI (L), output pipeline
-Puts M18's engine into the output chain as a plugin with an amount per instrument, the settings of D132, and a way to get the model onto the user's machine. The details and acceptance criteria are written at its start.
+Removes vocals, drums, bass, guitar, piano or other from what is playing, for playing along. M18's engine becomes a plugin with an amount per instrument, the settings of D132, and a way to get the model onto the user's machine. Work for AMD cards is M20.
+
+Answers from the user
+- **Model:** a download button that checks the SHA-256. The model is never bundled, and the user is told about its unclear, probably non-commercial licence.
+- **ONNX Runtime:** bundled in the packages.
+- **More than two channels:** all of them are processed.
+- **Package size:** the engines stay in the one package. A separate one is looked into only if the size becomes an issue.
+
+Plugin
+- **Place:** output pipeline only, bypassed by default, first in the default order, because the model was trained on unprocessed music.
+- **Settings (D132):** an amount per stem from 0 to 100 %, engine, window (2, 3, 5 or 7.8 s), hop, lookahead, crossfade, shifts (1 to 4), and a calibrate button. Defaults are the engine crate's.
+- **One engine:** a host that outlives the chains owns the worker and the engine. Chains come and go around it, so that a new rate, layout or order never loads anything, and two chains during a reorder share one stream.
+- **Channel groups:** amounts belong to the group. Everything else is one value for the whole plugin.
+- **Surround:** channels are separated in pairs, one pass each, and the hop grows with their number. Every channel has the same delay.
+- **Bypass:** nothing loads at start-up or while bypassed (D130). Bypassing frees the engine and its memory. The delay is reported while the plugin is on and is 0 when bypassed.
+- **Panics:** the app unwinds, and a hook ends it for a panic on any thread that is not the engine's.
+
+UI
+- An amount per instrument, the engine settings, and the resulting delay in milliseconds, which follows the settings.
+- States: model missing, downloading, loading, settling, running, too slow (with the shortest hop that fits), failed (with the reason). The original plays in every state but running and too slow.
+- CUDA can be chosen only where the toolkit is found, with a note on its numeric difference (D126). AMD and Intel GPUs are described as untested (D144).
+- A page in `docs/manual`.
+
+Acceptance criteria
+- Live through PipeWire on the RTX 3080 Ti, with CUDA and with Vulkan: the measured delay equals the reported ProcessLatency, and 30 minutes pass without a late hop on an otherwise idle desktop.
+- Live on the CPU engine: the delay is measured, and late hops are recorded over 10 minutes.
+- Amounts, every setting, bypass, reordering, and a change of profile, device or rate all work while audio plays, without a click or a crash. The engine loads only when engine or window changes.
+- The app's start-up time and its memory use with the plugin bypassed do not change measurably against develop.
+- No allocation, lock or log on the audio thread, and no system call in the plugin except the `eventfd` write.
+- A missing model, a missing toolkit, a missing GPU, full card memory and a panicking engine each leave the original playing and show a reason.
+- Profiles round-trip the settings, and old profiles load unchanged.
+- The render counter shows 0 frames while the view is hidden, on another page or minimised, or while audio is stopped.
+- The `.deb`, `.rpm` and AppImage build and start on systems without CUDA, Vulkan or ONNX Runtime.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Dependabot reports nothing new.
 
 ## M20: stem removal on AMD and Intel GPUs, groundwork (S)
 The project has no such card (D144). This milestone builds what does not need one, on D144's assumptions, and leaves the rest as a list that a contributor can work through. It comes after M19, so that contributors can test in the app.
