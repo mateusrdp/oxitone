@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/oxitone-rnnoise-sys", "crates/oxitone-dsp", "crates/oxitone-core", "crates/oxitone-pw", "crates/oxitone-app"]
+# Has its own lock file and a higher minimum Rust version while it is only a study.
+exclude = ["crates/oxitone-stems"]
 
 [workspace.package]
 version = "0.1.0"
