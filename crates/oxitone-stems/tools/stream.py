@@ -5,12 +5,16 @@ H seconds that end L (the lookahead) before the window's end, crossfaded with
 the pass before. The result is compared with offline separation at the full
 window, per stem (SI-SDR) and for the audio that is left after removing a stem.
 
+The rows with the window `offline` compare offline separation with itself, with
+its windows starting 2 s earlier. Streaming cannot be expected to do better.
+
 The lookahead and the hop only decide which part of a pass is used, so one run
 per window serves all of them.
 """
 import argparse
 import csv
 import itertools
+import math
 from pathlib import Path
 
 import soundfile
@@ -21,7 +25,6 @@ import common
 
 RATE = common.SAMPLE_RATE
 CROSSFADE = int(0.05 * RATE)
-STEP = RATE // 4
 REMOVED = ["vocals", "guitar", "drums", "piano"]
 # A stem this far below the mix is silence, and its SI-SDR says nothing.
 SILENT_DB = -40.0
@@ -65,14 +68,15 @@ def main():
     parser.add_argument("--duration", type=float, default=30.0, help="seconds that are measured")
     parser.add_argument("--windows", type=float, nargs="+", default=[7.8, 5, 3, 2])
     parser.add_argument("--hops", type=seconds, nargs="+", default=[seconds(0.5)],
-                        help="multiples of 0.25 s")
+                        help="passes run at their greatest common divisor")
     parser.add_argument("--lookaheads", type=seconds, nargs="+",
                         default=[seconds(x) for x in (0.25, 0.5, 1)])
     parser.add_argument("--clips", action="store_true", help="also write what is left per removed stem")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    assert all(hop % STEP == 0 for hop in args.hops), "hops are multiples of 0.25 s"
+    step = math.gcd(*args.hops)
+    assert step > CROSSFADE, "hops must be longer than the crossfade"
 
     model = common.load(args.weights).to(args.device)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -102,6 +106,20 @@ def main():
             if args.clips:
                 write_clips(clips / "offline", mix, offline, span)
 
+            def report(label, stems):
+                got, want = stems[..., span], offline[..., span]
+                quality = [si_sdr(g, w) if l else None for g, w, l in zip(got, want, loud)]
+                left = [db((got[i] - want[i]).square().sum() / mix[:, span].square().sum())
+                        for i in map(common.SOURCES.index, REMOVED)]
+                row = [f"{v:.1f}" if v is not None else "" for v in quality + left]
+                table.writerow([path.stem, *label] + row)
+                file.flush()
+                print(path.stem, *label, *(v or "-" for v in row), flush=True)
+
+            early = torch.nn.functional.pad(mix, (2 * RATE, 0))
+            shifted = apply_model(model, early[None], shifts=0, overlap=0.5, device=args.device)[0].cpu()
+            report(("offline", "", ""), shifted[..., 2 * RATE:])
+
             for window in args.windows:
                 samples = min(seconds(window), lead)
                 model.use_train_segment = False
@@ -110,7 +128,7 @@ def main():
                            for h, l in itertools.product(args.hops, args.lookaheads)
                            if h + l + CROSSFADE <= samples]
                 history = torch.nn.functional.pad(mix, (samples, 0))
-                for end in range(STEP, mix.shape[1] + 1, STEP):
+                for end in range(step, mix.shape[1] + 1, step):
                     if not any(end % s.hop == 0 for s in streams):
                         continue
                     with torch.no_grad():
@@ -119,15 +137,8 @@ def main():
                         stream.add(stems, end)
 
                 for stream in streams:
-                    got, want = stream.stems[..., span], offline[..., span]
-                    quality = [si_sdr(g, w) if l else None for g, w, l in zip(got, want, loud)]
-                    left = [db((got[i] - want[i]).square().sum() / mix[:, span].square().sum())
-                            for i in map(common.SOURCES.index, REMOVED)]
                     hop, lookahead = stream.hop / RATE, stream.lookahead / RATE
-                    row = [f"{v:.1f}" if v is not None else "" for v in quality + left]
-                    table.writerow([path.stem, window, hop, lookahead] + row)
-                    file.flush()
-                    print(path.stem, window, hop, lookahead, *row, flush=True)
+                    report((window, hop, lookahead), stream.stems)
                     if args.clips:
                         write_clips(clips / f"w{window:g}_h{hop:g}_l{lookahead:g}", mix, stream.stems, span)
 
