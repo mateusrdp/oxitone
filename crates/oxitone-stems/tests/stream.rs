@@ -384,7 +384,9 @@ fn every_setting_changes_while_audio_plays_without_a_click() {
     for settings in changes {
         player.remover.set_settings(settings).unwrap();
         if (settings.engine, settings.window) != (before.engine, before.window) {
-            // The original plays while the new engine loads.
+            // The original plays while the new engine loads. Without a clock, the
+            // old stems could run out before the worker gets to run.
+            while !matches!(player.event(), Event::Loading(_)) {}
             player.due = usize::MAX;
             let loading = player.play(&tone, 1.0);
             assert!((largest(&loading[43_200..]) - 0.5).abs() < 1e-3);
