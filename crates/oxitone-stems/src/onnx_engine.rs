@@ -1,10 +1,14 @@
 use std::path::Path;
+use std::sync::Mutex;
 
-use ort::environment;
+use ort::environment::{self, Environment};
 use ort::session::Session;
 use ort::value::TensorRef;
 
 use crate::{Engine, Error, FREQ_BINS, Result, Spectrum, frames_for};
+
+/// `ort` allows one environment per process, even after the first is dropped.
+static ENVIRONMENT: Mutex<Option<Environment>> = Mutex::new(None);
 
 /// Runs the network exported by `tools/export_onnx.py` on ONNX Runtime's CPU
 /// provider. `ORT_DYLIB_PATH` names the runtime library.
@@ -14,7 +18,7 @@ pub struct OnnxEngine {
 
 impl OnnxEngine {
     pub fn new(file: &Path, threads: usize) -> Result<Self> {
-        let environment = environment::init().build().map_err(engine_error)?;
+        let environment = shared_environment()?;
         let session = Session::builder(&environment)
             .map_err(engine_error)?
             .with_intra_threads(threads)
@@ -46,6 +50,16 @@ impl Engine for OnnxEngine {
             wave: read("stem_waves")?,
         })
     }
+}
+
+fn shared_environment() -> Result<Environment> {
+    let mut shared = ENVIRONMENT.lock().map_err(engine_error)?;
+    if shared.is_none() {
+        *shared = Some(environment::init().build().map_err(engine_error)?);
+    }
+    shared
+        .clone()
+        .ok_or_else(|| Error::Engine("no environment".into()))
 }
 
 fn engine_error(error: impl std::fmt::Display) -> Error {
