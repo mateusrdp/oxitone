@@ -55,6 +55,19 @@ impl Ring {
         self.end.store(end + frames as u64, Ordering::Release);
     }
 
+    /// Changes the `frames` frames written last. Only for the thread that writes.
+    pub fn change_last(&self, frames: usize, sample: impl Fn(usize, usize, f32) -> f32) {
+        let first = self.end.load(Ordering::Relaxed) - frames as u64;
+        for frame in 0..frames {
+            for (channel, slot) in self.frame(first + frame as u64).iter().enumerate() {
+                slot.store(
+                    sample(frame, channel, load(slot)).to_bits(),
+                    Ordering::Relaxed,
+                );
+            }
+        }
+    }
+
     /// Whether everything from `position` on was still there after reading it.
     /// `margin` is the most the writer appends at once.
     pub fn is_intact(&self, position: u64, margin: usize) -> bool {

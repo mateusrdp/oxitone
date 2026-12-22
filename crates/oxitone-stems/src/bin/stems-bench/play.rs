@@ -54,6 +54,7 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
     let format = StreamFormat {
         rate: args.rate,
         max_block: args.block,
+        pairs: 1,
     };
 
     let (sender, events) = channel();

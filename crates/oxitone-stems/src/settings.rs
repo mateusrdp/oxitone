@@ -1,5 +1,7 @@
 //! The user's settings (D132) and the delay that follows from them.
 
+use serde::{Deserialize, Serialize};
+
 use crate::{SAMPLE_RATE, TRAINED_WINDOW};
 
 /// Windows on offer, in frames at 44.1 kHz: 2, 3, 5 and 7.8 s. The self-test
@@ -14,6 +16,8 @@ pub const SHIFT_RANGE: usize = SAMPLE_RATE as usize / 2;
 
 const SHORTEST_HOP_S: f64 = 0.05;
 const LONGEST_HOP_S: f64 = 3.0;
+/// Longest hop of all pairs together. More would not fit into the input ring.
+const LONGEST_SHARED_HOP_S: f64 = 4.2;
 
 /// How long the output takes to fade between the original and the result.
 pub(crate) const LATE_FADE_S: f64 = 0.01;
@@ -21,7 +25,8 @@ pub(crate) const LATE_FADE_S: f64 = 0.01;
 /// Smallest resampler block at 44.1 kHz. Shorter ones cut into the treble.
 const MIN_UNIT: usize = 588;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum EngineKind {
     Cuda,
     Vulkan,
@@ -33,6 +38,8 @@ pub struct Settings {
     pub engine: EngineKind,
     /// One of [`WINDOWS`].
     pub window: usize,
+    /// For one pair of channels. Every further pair lengthens it by as much,
+    /// because it takes another pass.
     pub hop_s: f64,
     pub lookahead_s: f64,
     /// At most the lookahead, because the fade happens inside it.
@@ -65,6 +72,8 @@ pub struct StreamFormat {
     pub rate: u32,
     /// Largest block. Longer ones work, but take from the worker's time.
     pub max_block: usize,
+    /// Pairs of channels that are separated.
+    pub pairs: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -99,6 +108,7 @@ pub struct Timing {
     pub(crate) window: usize,
     pub(crate) crossfade: usize,
     pub(crate) shifts: usize,
+    pub(crate) pairs: usize,
     /// Both resamplers together, at the stream's rate.
     pub(crate) resampling: usize,
     pub(crate) late_fade: usize,
@@ -134,8 +144,14 @@ impl Timing {
         let unit_s = unit as f64 / rate as f64;
         // A lookahead is never shorter than asked, a hop is the nearest one.
         let units = |seconds: f64| seconds / unit_s;
-        let hop_units = (units(settings.hop_s).round() as usize).max(1);
+        let pairs = format.pairs.max(1);
+        let mut hop_units = (units(settings.hop_s * pairs as f64).round() as usize).max(1);
         let lookahead_units = (units(settings.lookahead_s) - 1e-6).ceil() as usize;
+        if pairs > 1 {
+            let shifted = if settings.shifts > 1 { SHIFT_RANGE } else { 0 };
+            let run = ((settings.window - shifted) / unit_44k).saturating_sub(lookahead_units);
+            hop_units = hop_units.min(run).min(units(LONGEST_SHARED_HOP_S) as usize);
+        }
         let resampling = if unit == unit_44k { 0 } else { unit };
         let late_fade = (LATE_FADE_S * rate as f64) as usize;
         let hop = hop_units * unit;
@@ -157,6 +173,7 @@ impl Timing {
             window: settings.window,
             crossfade: (settings.crossfade_s * f64::from(SAMPLE_RATE)) as usize,
             shifts: settings.shifts,
+            pairs,
             resampling,
             late_fade,
             delay,
@@ -185,11 +202,14 @@ impl Timing {
         self.hop() as f64 / f64::from(self.rate)
     }
 
-    /// The next hop these settings can have that is no shorter than `seconds`.
+    /// The next setting of the hop that gives these pairs no less than
+    /// `seconds` together.
     pub(crate) fn hop_from(&self, seconds: f64) -> f64 {
         let unit_s = self.unit as f64 / f64::from(self.rate);
-        let units = (seconds.clamp(SHORTEST_HOP_S, LONGEST_HOP_S - unit_s) / unit_s).ceil();
-        units.min(self.longest_run() as f64) * unit_s
+        let pairs = self.pairs as f64;
+        let (shortest, longest) = (SHORTEST_HOP_S * pairs, LONGEST_HOP_S * pairs - unit_s);
+        let units = (seconds.clamp(shortest, longest) / unit_s).ceil();
+        units.min(self.longest_run() as f64) * unit_s / pairs
     }
 
     /// The most units one pass can deliver.
@@ -210,6 +230,7 @@ mod tests {
     const FORMAT: StreamFormat = StreamFormat {
         rate: 48_000,
         max_block: 1024,
+        pairs: 1,
     };
 
     #[test]
@@ -239,6 +260,25 @@ mod tests {
         // 38 and 8 blocks of 640 frames.
         assert_eq!(timing.hop(), 24_320);
         assert_eq!(timing.delay(), 24_320 + 5_120 + 17_024 + 640 + 480 + 1024);
+    }
+
+    #[test]
+    fn every_pair_lengthens_the_hop() {
+        let settings = Settings::new(EngineKind::Cuda);
+        let hop = |pairs| {
+            Timing::new(StreamFormat { pairs, ..FORMAT }, &settings)
+                .unwrap()
+                .hop_s()
+        };
+        assert!((hop(3) - 0.75).abs() < 0.015);
+        let settings = Settings::new(EngineKind::Cpu);
+        let surround = StreamFormat { pairs: 5, ..FORMAT };
+        let timing = Timing::new(surround, &settings).unwrap();
+        assert!(timing.hop_s() <= LONGEST_SHARED_HOP_S);
+        let hop_s = Timing::new(StreamFormat { pairs: 3, ..FORMAT }, &settings)
+            .unwrap()
+            .hop_from(1.5);
+        assert!((0.5..0.51).contains(&hop_s), "{hop_s}");
     }
 
     #[test]
