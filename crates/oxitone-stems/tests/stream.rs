@@ -107,6 +107,30 @@ impl Player {
         }
     }
 
+    /// Plays what a Vulkan engine needs before it is heard.
+    fn settle(&mut self, input: &dyn Fn(usize) -> [f32; 2]) -> Vec<[f32; 2]> {
+        loop {
+            match self.event() {
+                Event::Settling(timing) => {
+                    self.timing = timing;
+                    break;
+                }
+                Event::Running(_) => panic!("heard before it settled"),
+                _ => {}
+            }
+        }
+        let hop = self.timing.hop();
+        self.due = self.played + hop;
+        let out = self.play_without_waiting(input, 30 * hop);
+        loop {
+            match self.event() {
+                Event::Running(_) => return out,
+                Event::Pass(_) => self.due += hop,
+                event => panic!("{event:?}"),
+            }
+        }
+    }
+
     fn change(&mut self, settings: Settings) {
         self.remover.set_settings(settings).unwrap();
         self.wait_until_running();
@@ -367,7 +391,11 @@ fn every_setting_changes_while_audio_plays_without_a_click() {
             out.extend(loading);
             open.send(()).unwrap();
         }
-        player.wait_until_running();
+        if settings.engine == EngineKind::Vulkan {
+            out.extend(player.settle(&tone));
+        } else {
+            player.wait_until_running();
+        }
         out.extend(player.play(&tone, 1.2));
         assert_eq!(
             player.remover.delay(),
@@ -457,5 +485,23 @@ fn a_calibration_changes_to_the_hop_that_the_machine_allows() {
     assert!(player.timing.hop_s() < before, "{settings:?}");
     player.play(&tone, 1.0);
     assert_eq!(player.remover.delay(), player.timing.delay());
+    assert!(largest(&player.play(&tone, 0.2)) < 2e-3);
+}
+
+#[test]
+fn a_new_vulkan_engine_is_heard_once_it_has_settled() {
+    let settings = Settings {
+        engine: EngineKind::Vulkan,
+        ..quick()
+    };
+    let mut player = Player::new(format(48_000, 512), settings, 1.0);
+    player.remover.set_amount(0, 1.0);
+    let out = player.settle(&tone);
+    let delay = player.timing.delay();
+    for (i, sample) in out.iter().enumerate().skip(2 * delay) {
+        assert_eq!(*sample, tone(i - delay), "frame {i}");
+    }
+    assert_eq!(player.remover.late_hops(), 0);
+    player.play(&tone, 0.5);
     assert!(largest(&player.play(&tone, 0.2)) < 2e-3);
 }

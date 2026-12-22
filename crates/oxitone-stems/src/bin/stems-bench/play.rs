@@ -1,13 +1,12 @@
 //! Plays audio through the streaming engine at the pace of a sound card.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use clap::Args;
 use oxitone_stems::{
-    Engines, Error, Event, PassTimes, Result, STEMS, Settings, StemRemover, StreamFormat, Timing,
-    WINDOWS,
+    Engines, Error, Event, PassTimes, Result, STEMS, Settings, StemRemover, StreamFormat, WINDOWS,
 };
 
 #[derive(Args)]
@@ -65,7 +64,33 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
         let stem = STEMS.iter().position(|stem| stem == name);
         remover.set_amount(stem.ok_or(Error::Engine(format!("no stem {name}")))?, 1.0);
     }
-    let timing = wait_until_running(&events)?;
+    // An engine that settles needs audio to do so.
+    let block_time = args.block as f64 / f64::from(args.rate);
+    let (timing, settling) = 'ready: {
+        let (mut frames, mut settling) = (audio.iter().cycle(), Vec::new());
+        for block in 1.. {
+            for event in events.try_iter() {
+                match event {
+                    Event::Running(timing) => break 'ready (timing, settling),
+                    Event::Failed(error) => return Err(error),
+                    Event::Pass(time) => settling.push(time),
+                    _ => {}
+                }
+            }
+            let input = frames.by_ref().take(args.block);
+            let (mut left, mut right): (Vec<f32>, Vec<f32>) = input.map(|[l, r]| (l, r)).unzip();
+            processor.process(&mut [&mut left, &mut right]);
+            let due = start + Duration::from_secs_f64(f64::from(block) * block_time);
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
+        unreachable!()
+    };
+    if let Some(slowest) = settling.iter().max() {
+        println!(
+            "settled over {} passes, slowest {slowest:.0?}",
+            settling.len()
+        );
+    }
     println!(
         "ready after {:.2} s; hop {:.3} s, reported delay {} frames = {:.1} ms",
         start.elapsed().as_secs_f64(),
@@ -77,7 +102,6 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
     if args.calibrate {
         remover.calibrate();
     }
-    let block_time = args.block as f64 / f64::from(args.rate);
     let blocks = (args.seconds / block_time) as usize;
     // The delay is measured with the last seconds of input and output, where
     // nothing is removed and the output has to be the input.
@@ -89,6 +113,7 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
     let mut largest_step = 0f32;
     let mut last = None;
     let mut changes = 0;
+    let mut running_since = Some(Instant::now());
     let start = Instant::now();
     for block in 0..blocks {
         let due = start + Duration::from_secs_f64(block as f64 * block_time);
@@ -124,14 +149,19 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
                     log += &format!("{end:.3} {:.4}\n", time.as_secs_f64());
                 }
                 Event::Failed(error) => return Err(error),
+                event @ Event::Running(_) => {
+                    running_since = Some(Instant::now());
+                    println!("{:.1} s: {event:?}", start.elapsed().as_secs_f64());
+                }
                 event => println!("{:.1} s: {event:?}", start.elapsed().as_secs_f64()),
             }
         }
         let elapsed = block as f64 * block_time;
         if let Some(every) = args.change_every
-            && elapsed >= every * f64::from(changes + 1)
+            && running_since.is_some_and(|since| since.elapsed().as_secs_f64() >= every)
         {
             changes += 1;
+            running_since = None;
             settings = changed(settings, changes);
             println!(
                 "{elapsed:.1} s: {settings:?}, late so far {}",
@@ -184,17 +214,6 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
     }
     remover.stop();
     Ok(())
-}
-
-fn wait_until_running(events: &Receiver<Event>) -> Result<Timing> {
-    for event in events {
-        match event {
-            Event::Running(timing) => return Ok(timing),
-            Event::Failed(error) => return Err(error),
-            _ => {}
-        }
-    }
-    Err(Error::Engine("the worker ended".into()))
 }
 
 fn changed(settings: Settings, count: u32) -> Settings {

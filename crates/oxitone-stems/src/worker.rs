@@ -21,6 +21,12 @@ const INPUT_S: usize = 12;
 /// Below the desktop and the audio server, which matter more.
 const NICE: i32 = 10;
 
+/// Hops of a newly loaded Vulkan engine that are not heard. Nvidia's driver
+/// compiles running kernels again, and once, before the 27th hop, that makes
+/// passes take twice as long as usual. Passes without the pauses between hops
+/// do not bring it on reliably.
+const VULKAN_SETTLING: usize = 30;
+
 /// Loads an engine for a window in frames. Called on the worker's thread.
 pub type Loader = Box<dyn FnMut(EngineKind, usize) -> Result<Box<dyn Engine>> + Send>;
 
@@ -29,6 +35,8 @@ pub type Loader = Box<dyn FnMut(EngineKind, usize) -> Result<Box<dyn Engine>> + 
 pub enum Event {
     /// The original plays until `Running`.
     Loading(EngineKind),
+    /// Vulkan only: the engine runs, and is heard after 30 hops.
+    Settling(Timing),
     /// The settings are in use from the next block on.
     Running(Timing),
     /// One hop is done, and how long that took.
@@ -105,6 +113,7 @@ impl StemRemover {
                 engine: None,
                 stream: None,
                 calibrating: false,
+                settling: 0,
             };
             worker.run();
         };
@@ -204,6 +213,8 @@ struct Worker {
     engine: Option<LoadedEngine>,
     stream: Option<Stream>,
     calibrating: bool,
+    /// Hops left before the stream is heard.
+    settling: usize,
 }
 
 impl Worker {
@@ -257,6 +268,10 @@ impl Worker {
                 window: settings.window,
                 separator: Separator::new((self.loader)(settings.engine, settings.window)?),
             });
+            self.settling = match settings.engine {
+                EngineKind::Vulkan => VULKAN_SETTLING,
+                EngineKind::Cuda | EngineKind::Cpu => 0,
+            };
             if lock(&self.control.settings).is_some() || self.control.quit.load(Ordering::Acquire) {
                 return Ok(());
             }
@@ -287,11 +302,24 @@ impl Worker {
             return Ok(());
         };
         let stream = Stream::start(&self.input, timing, settings, &mut engine.separator)?;
-        let tap = Tap::new(&timing, Some(stream.stems.clone()), stream.next_wake());
-        self.taps.send(Box::new(tap));
         self.stream = Some(stream);
-        (self.events)(Event::Running(timing));
+        self.connect();
         Ok(())
+    }
+
+    /// Hands the stream to the audio thread. While it settles, the audio thread
+    /// wakes the worker for it but plays the original.
+    fn connect(&mut self) {
+        let Some(stream) = &mut self.stream else {
+            return;
+        };
+        let stems = (self.settling == 0).then(|| stream.stems.clone());
+        let tap = Tap::new(&stream.timing, stems, stream.next_wake());
+        self.taps.send(Box::new(tap));
+        (self.events)(match self.settling {
+            0 => Event::Running(stream.timing),
+            _ => Event::Settling(stream.timing),
+        });
     }
 
     fn hops(&mut self) -> Result<()> {
@@ -306,6 +334,14 @@ impl Worker {
                 let hop_s = stream.timing.hop_s();
                 stream.times.add(time);
                 (self.events)(Event::Pass(time));
+                if self.settling > 0 {
+                    self.settling -= 1;
+                    if self.settling == 0 {
+                        stream.times = PassTimes::default();
+                        self.connect();
+                    }
+                    return Ok(());
+                }
                 let shortest_hop_s = stream.times.shortest_hop_s();
                 let slow = stream.times.len() >= PassTimes::ENOUGH && shortest_hop_s > hop_s;
                 if slow && !stream.slow {
