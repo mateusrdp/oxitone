@@ -392,6 +392,16 @@ impl Registry {
         order.push(index);
     }
 
+    /// Puts a registered plugin at the start of pipeline `kind`'s default
+    /// chain order.
+    ///
+    /// # Panics
+    /// If the plugin is not registered or is already in that pipeline.
+    pub fn place_first(&mut self, kind: PipelineKind, id: &str) {
+        self.place(kind, id);
+        self.defaults[kind.index()].rotate_right(1);
+    }
+
     /// Makes `settings` the defaults of plugin `id` in pipeline `kind`.
     ///
     /// # Panics

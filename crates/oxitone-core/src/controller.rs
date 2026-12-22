@@ -146,6 +146,12 @@ impl ChainController {
         ))
     }
 
+    /// Lets go of the chain built last, once it no longer runs and none
+    /// follows, so that plugins can free what they keep between chains.
+    pub fn release(&mut self) {
+        self.active = None;
+    }
+
     /// Replaces the profile and hands new state to every plugin whose
     /// effective settings changed; the audio thread crossfades to it.
     ///
