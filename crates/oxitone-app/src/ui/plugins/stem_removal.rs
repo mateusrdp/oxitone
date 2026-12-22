@@ -92,8 +92,12 @@ impl StemRemovalView {
         let (text, notice) = match self.failure.borrow().as_ref() {
             _ if downloading => ("Downloading the model…".into(), StemNotice::Busy),
             Some(error) if missing => (format!("Download failed: {error}"), StemNotice::Error),
-            _ if missing => describe(&Status::ModelMissing, &settings),
-            _ => describe(&status, &settings),
+            _ if missing => describe(&Status::ModelMissing, &settings, 1.0),
+            _ => describe(
+                &status,
+                &settings,
+                settings.hop_s * self.host.pairs() as f64,
+            ),
         };
         ui.set_status(text.into());
         ui.set_notice(notice);
@@ -142,7 +146,8 @@ fn note(kind: EngineKind) -> &'static str {
     }
 }
 
-fn describe(status: &Status, settings: &StemSettings) -> (String, StemNotice) {
+/// `hop_s` is that of all channels together.
+fn describe(status: &Status, settings: &StemSettings, hop_s: f64) -> (String, StemNotice) {
     let original = "The original plays meanwhile.";
     match status {
         Status::Off => (
@@ -168,7 +173,7 @@ fn describe(status: &Status, settings: &StemSettings) -> (String, StemNotice) {
         Status::Settling => (
             format!(
                 "Settling, about {:.0} s of playback. {original}",
-                30.0 * settings.hop_s
+                30.0 * hop_s
             ),
             StemNotice::Busy,
         ),
@@ -185,10 +190,7 @@ fn describe(status: &Status, settings: &StemSettings) -> (String, StemNotice) {
             StemNotice::Warning,
         ),
         Status::Calibrating => (
-            format!(
-                "Calibrating, about {:.0} s of playback.",
-                100.0 * settings.hop_s
-            ),
+            format!("Calibrating, about {:.0} s of playback.", 100.0 * hop_s),
             StemNotice::Busy,
         ),
         Status::Failed(reason) => (

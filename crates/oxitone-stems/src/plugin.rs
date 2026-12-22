@@ -242,6 +242,11 @@ impl StemHost {
         }
     }
 
+    /// How many passes a hop takes with the stream's channels.
+    pub fn pairs(&self) -> usize {
+        self.inner().stream.as_ref().map_or(1, |s| s.format.pairs)
+    }
+
     /// Whether the plugin was ever switched on, so that a worker runs.
     pub fn has_worker(&self) -> bool {
         self.inner().remover.is_some()

@@ -487,7 +487,9 @@ impl Worker {
                 if slow != stream.slow {
                     (self.events)(match slow {
                         true => Event::TooSlow {
-                            shortest_hop_s: stream.timing.hop_from(shortest),
+                            // Longer pauses let the card clock down, and passes
+                            // then take up to 10 % longer.
+                            shortest_hop_s: stream.timing.hop_from(1.1 * shortest),
                         },
                         false => Event::KeepsUp,
                     });
