@@ -79,8 +79,9 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
     }
     let block_time = args.block as f64 / f64::from(args.rate);
     let blocks = (args.seconds / block_time) as usize;
-    // The last seconds of input and output, to measure the delay with.
-    let kept = 4 * args.rate as usize;
+    // The delay is measured with the last seconds of input and output, where
+    // nothing is removed and the output has to be the input.
+    let kept = 5 * args.rate as usize;
     let (mut heard, mut given) = (Vec::new(), Vec::new());
     let (mut times, mut all) = (PassTimes::default(), Vec::new());
     let (mut slowest, mut audio_thread_late) = (Duration::ZERO, 0);
@@ -99,6 +100,9 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
         let (mut left, mut right): (Vec<f32>, Vec<f32>) = input.map(|[l, r]| (l, r)).unzip();
         if (blocks - block) * args.block <= kept {
             given.extend_from_slice(&left);
+        }
+        if (blocks - block) * args.block <= kept + args.rate as usize / 2 {
+            (0..STEMS.len()).for_each(|stem| remover.set_amount(stem, 0.0));
         }
         let before = Instant::now();
         processor.process(&mut [&mut left, &mut right]);
@@ -167,7 +171,7 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
          process() {:.0} us, clock behind {audio_thread_late} times",
         remover.late_hops(),
         remover.take_least_slack().unwrap_or(0) as f64 / f64::from(args.rate) * 1e3,
-        measure_delay(&given, &heard, 2 * timing.delay()),
+        measure_delay(&given, &heard).map_or("not found".into(), |delay| delay.to_string()),
         processor.delay(),
         slowest.as_secs_f64() * 1e6,
     );
@@ -229,18 +233,15 @@ fn changed(settings: Settings, count: u32) -> Settings {
     }
 }
 
-/// The shift at which the output resembles the input most.
-fn measure_delay(input: &[f32], output: &[f32], longest: usize) -> usize {
-    let first = longest.min(output.len());
-    let output = &output[first..];
-    let score = |delay: usize| -> f32 {
-        let input = &input[first - delay..];
-        output.iter().zip(input).map(|(a, b)| a * b).sum()
-    };
-    (0..first)
-        .map(|delay| (delay, score(delay)))
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map_or(0, |best| best.0)
+/// The shift at which the output is the input.
+fn measure_delay(input: &[f32], output: &[f32]) -> Option<usize> {
+    let compared = output.len() / 8;
+    let output = &output[output.len() - compared..];
+    let longest = input.len() - compared;
+    (0..=longest).find(|delay| {
+        let input = &input[longest - delay..];
+        output.iter().any(|sample| *sample != 0.0) && output == &input[..compared]
+    })
 }
 
 fn read_wav(path: &PathBuf) -> Result<Vec<[f32; 2]>> {

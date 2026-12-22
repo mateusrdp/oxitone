@@ -2,12 +2,16 @@
 //! except for [`prepare_environment`], which only looks at a few paths.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::{Engine, EngineKind, Error, Loader, Result, Separator, selftest};
 
-/// Around the 20th pass on Vulkan, some take twice as long as usual, once per
-/// process. That should not happen while audio depends on them.
-const VULKAN_WARM_UP: usize = 30;
+/// The first pass takes longer than this only if the driver has to build the
+/// kernels, which it does once per version of the program. It then optimises
+/// them while they run, and around the 20th pass some take twice as long as
+/// usual. That should not happen while audio depends on them.
+const KERNELS_WERE_BUILT: Duration = Duration::from_secs(2);
+const WARM_UP: usize = 60;
 
 /// Where the engines find what they need.
 #[derive(Clone, Debug)]
@@ -28,10 +32,11 @@ impl Engines {
     pub fn load(&self, kind: EngineKind, window: usize) -> Result<Box<dyn Engine>> {
         let engine = self.load_untested(kind, window)?;
         let mut separator = Separator::new(engine);
+        let start = Instant::now();
         selftest::check(&mut separator, window)?;
-        if kind == EngineKind::Vulkan {
+        if kind == EngineKind::Vulkan && start.elapsed() > KERNELS_WERE_BUILT {
             let [left, right] = selftest::signal(window);
-            for _ in 0..VULKAN_WARM_UP {
+            for _ in 0..WARM_UP {
                 separator.separate(&left, &right)?;
             }
         }
