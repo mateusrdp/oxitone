@@ -448,8 +448,41 @@ First pass, and largest difference from the official code's stored sums in the s
 - Unpatched Burn fails the self-test on Vulkan with 3.0e-3 at 2 s and 1.8e-3 at 7.8 s.
 - CUDA returns an error without a toolkit, with one that lacks its headers, and with a `libnvrtc` that does not load.
 
-@@STREAM@@
+### In a stream
+
+| 60 s with the default settings | CUDA | Vulkan | ONNX Runtime (45 s) |
+|---|---:|---:|---:|
+| Hop | 0.253 s | 0.507 s | 1.053 s |
+| Pass, median | 122 ms | 231 ms | 647 ms |
+| Pass, 99th percentile | 132 ms | 244 ms | 674 ms |
+| Pass, slowest | 133 ms | 250 ms | 674 ms |
+| Late hops | 0 | 0 | 0 |
+| Least time to spare | 62 ms | 135 ms | 89 ms |
+| Delay, reported and measured | 582 ms | 1013 ms | 1942 ms |
+| Ready, caches filled | 2.1 s | 16.2 s | 2.2 s |
+
+- Every measured delay equals the reported one: at 44.1, 48 and 96 kHz and blocks of 441, 1024 and 256, with a 2 s window, and after every change of settings.
+- `calibrate` on CUDA ended at a hop of 0.187 s, a delay of 469 ms, without a late hop in the 35 s after. With a 2 s window, a hop of 0.147 s ran for 14 s without one, at 401 ms.
+- 280 s of changing settings half a second after the last change took effect, three rounds of both engines, two windows, one and two shifts: no late hop, and no step between samples larger than the track's own. The process used 3.2 to 3.6 GB on the card in every round, because Burn and the driver keep some of an unloaded engine's memory.
+- `strace` of the audio thread on CUDA shows no system calls from `process` but one 8-byte write to the `eventfd` per hop.
+- **CPU load:** while Rust was compiling on every core, CUDA was late in 22 of 47 hops. The worker submits hundreds of kernels per pass, at nice 10. Passes went from 134 to 287 ms.
+
+Vulkan slows down once per start (D140). Hops that came late after the engine was heard, at a hop of 0.5 s, for three ways to begin:
+
+| | First start of a program | Second | Third and later |
+|---|---:|---:|---:|
+| Heard at once | | 3, 3, 3 | 3, 3, 3, 4 |
+| 30 hops first, as it is now | 0, 3 | 3, 4 | 0, 0, 0 |
+| 30 or 60 passes back to back first | 0 to 3 | 0 to 3 | 0 |
 
 ### What shifts bring
 
 Simulated with the official code: 5 s window, 0.5 s hop, 0.1 s lookahead, 15 s from 0:12 of two tracks. Mean SI-SDR against offline separation rises by about 0.5 dB with two shifts and 1.1 dB with four. Single stems lose up to 1.5 dB. The crossfade inside the lookahead costs about 0.1 dB and saves 50 ms of delay.
+
+### Not measured
+
+- One hour without a break on either engine.
+- AMD and Intel cards, and Nvidia drivers other than 620.70.10.
+- Streaming next to a game or a video, and on a CPU with turbo on.
+- A real audio callback: the audio thread was a paced loop in the same process, without PipeWire.
+- How two and four shifts sound. Only the numbers above exist.

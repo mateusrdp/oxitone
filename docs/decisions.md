@@ -882,10 +882,10 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Reason:** 13 s of those 20 went into compiling 138 kernels again and 8 s into the driver building pipelines. Only 38 of the 138 came out identical in two runs, so the driver's own cache missed the rest. With the store, the first pass takes 0.3 s.
 
 ## D135: a stream is a set of rings addressed by absolute position
-- **Decision:** the audio thread writes the input into a ring of atomics and reads the delayed original from the same ring. The worker writes finished stems into a second ring. Both sides address frames by their position in the stream. One `eventfd` write per hop wakes the worker, which runs at nice 10.
+- **Decision:** the audio thread writes the input into a ring of atomics and reads the delayed original from the same ring. The worker writes finished stems into a second ring. Both sides address frames by their position in the stream. One `eventfd` write per hop wakes the worker, which runs at nice 10 (user: low priority).
 - **Alternatives:** queues (they fill up or run dry when the worker is late, and then the delay changes); a real-time worker (it would compete with the audio thread for no gain, since it mostly waits for the card).
 - **Reason:** the delay is a constant by construction, and a late worker only leaves old positions behind. After a stall it catches up in one pass.
-- **Consequence:** new settings start a new set of rings, filled from the worker's history, and the audio thread crossfades to it over 50 ms. A new engine or window plays the original while it loads.
+- **Consequence:** new settings start a new set of rings, filled from the worker's history, and the audio thread crossfades to it over 50 ms. A new engine or window plays the original while it loads. Under full CPU load the worker does come late, on CUDA too.
 
 ## D136: what the delay consists of
 - **Decision:** delay = hop + lookahead + 70 % of the hop for the pass + resamplers + a 10 ms fade + the largest block. Hop and lookahead are rounded to resampler blocks of 13.3 ms. The crossfade between hops lies inside the lookahead and adds nothing.
