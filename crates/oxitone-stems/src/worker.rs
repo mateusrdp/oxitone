@@ -232,9 +232,16 @@ impl Worker {
     }
 
     fn step(&mut self) -> Result<()> {
-        // What is due comes first, so that a change does not make it late.
+        // First, so that the hop it came with counts.
+        if self.control.calibrate.swap(false, Ordering::AcqRel)
+            && let Some(stream) = &mut self.stream
+        {
+            stream.times = PassTimes::default();
+            self.calibrating = true;
+        }
+        // What is due comes next, so that a change does not make it late.
         self.hops()?;
-        self.calibrate();
+        self.finish_calibration();
         let Some(settings) = lock(&self.control.settings).take() else {
             return Ok(());
         };
@@ -258,14 +265,10 @@ impl Worker {
         self.start(timing, settings)
     }
 
-    fn calibrate(&mut self) {
-        let Some(stream) = &mut self.stream else {
+    fn finish_calibration(&mut self) {
+        let Some(stream) = &self.stream else {
             return;
         };
-        if self.control.calibrate.swap(false, Ordering::AcqRel) {
-            stream.times = PassTimes::default();
-            self.calibrating = true;
-        }
         if self.calibrating && stream.times.len() >= PassTimes::CALIBRATION {
             self.calibrating = false;
             let hop_s = stream.timing.hop_from(stream.times.shortest_hop_s());
