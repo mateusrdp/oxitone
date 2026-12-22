@@ -259,7 +259,11 @@ impl Worker {
         let timing = Timing::new(self.format, &settings)?;
         let loaded = |e: &LoadedEngine| (e.kind, e.window) == (settings.engine, settings.window);
         if !self.engine.as_ref().is_some_and(loaded) {
-            self.stream = None;
+            if let Some(old) = self.stream.take() {
+                // Back to the original before the old stems run out.
+                let original = Tap::new(&old.timing, None, u64::MAX);
+                self.taps.send(Box::new(original));
+            }
             // First, because two engines may not fit on the card.
             self.engine = None;
             (self.events)(Event::Loading(settings.engine));

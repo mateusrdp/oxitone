@@ -410,6 +410,7 @@ fn every_setting_changes_while_audio_plays_without_a_click() {
     // the fades add their slopes.
     let step = largest_step(&out[48_000..]);
     assert!(step < 0.013, "{step}");
+    assert_eq!(player.remover.late_hops(), 0);
 }
 
 #[test]
