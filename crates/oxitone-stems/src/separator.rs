@@ -68,7 +68,7 @@ impl<E: Engine> Separator<E> {
         {
             let bins = self.stft.forward(channel)?;
             let (re, im) = out.split_at_mut(FREQ_BINS * frames);
-            for (frame, bins) in bins.chunks_exact(FREQ_BINS).enumerate() {
+            for (frame, bins) in bins.as_chunks::<FREQ_BINS>().0.iter().enumerate() {
                 for (bin, value) in bins.iter().enumerate() {
                     re[bin * frames + frame] = value.re;
                     im[bin * frames + frame] = value.im;
