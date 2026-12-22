@@ -2,6 +2,9 @@
 
 Stem separation with `htdemucs_6s` on windows of any length, and the engine that runs it on a stream (M17 and M18 in `docs/plan.md`). The app does not use it yet, and it has its own lock file. It needs Rust 1.92.
 
+## Which GPUs work
+Tested on one card only, an Nvidia RTX 3080 Ti with driver 620.70.10, with CUDA and Vulkan. The Vulkan engine has nothing made for Nvidia in it and should run on AMD and Intel GPUs, but nobody has tried (D144). The self-test refuses an engine that calculates wrongly. M20 in `docs/plan.md` lists what is left to do and what someone with such a card can do now.
+
 ## The streaming engine
 ```rust
 // First thing in `main`, before any thread. It only looks at a few paths.
@@ -18,7 +21,7 @@ processor.process(&mut [&mut left, &mut right]); // on the audio thread
 - The worker reports through `on_event`, on its own thread: `Loading`, `Settling` (Vulkan only, D140), `Running`, `TooSlow`, `Calibrated`, `Failed`.
 - Burn panics on lost devices and full memory. The worker catches that, so the program has to be built with `panic = "unwind"`.
 
-A program that uses the crate needs the lines of `[patch.crates-io]` from this crate's `Cargo.toml` in its own workspace. `vendor` holds the two patched Burn crates and `patches` what was changed in them.
+A program that uses the crate needs the lines of `[patch.crates-io]` from this crate's `Cargo.toml` in its own workspace. `vendor` holds the two patched Burn crates, `patches` what was changed in them, and an empty `burn-candle` in place of a backend that is never built (D145).
 
 `stems-bench … play` streams a file in real time and reports pass times, late hops and the measured delay:
 

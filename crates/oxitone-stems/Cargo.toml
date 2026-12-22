@@ -62,6 +62,8 @@ codegen-units = 1
 [patch.crates-io]
 burn-cubecl = { path = "vendor/burn-cubecl" }
 cubecl-wgpu = { path = "vendor/cubecl-wgpu" }
+# Never built; the real one locks a vulnerable `zip` (D145).
+burn-candle = { path = "vendor/burn-candle" }
 
 # Kept out of the app's workspace.
 [workspace]
