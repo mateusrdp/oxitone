@@ -1,0 +1,24 @@
+--- a/src/kernel/matmul/tune/base.rs
++++ b/src/kernel/matmul/tune/base.rs
+@@ -10,7 +10,7 @@
+     launch::{MatmulAutotuneKey, MatmulGlobalScale, Strategy, should_tune_double_buffering},
+     routines::{
+         BlueprintStrategy, TileSizeSelection, double_buffering::DoubleBufferingArgs,
+-        double_unit::DoubleUnitSelectionArgs, ordered_double_buffering::OrderedSelectionArgs,
++        ordered_double_buffering::OrderedSelectionArgs,
+         simple::SimpleArgs, simple_unit::SimpleUnitSelectionArgs,
+     },
+ };
+@@ -172,12 +172,6 @@
+                     })),
+                     false,
+                 ),
+-                (
+-                    Strategy::DoubleUnit(BlueprintStrategy::Inferred(DoubleUnitSelectionArgs {
+-                        tile_size,
+-                    })),
+-                    true,
+-                ),
+             ] {
+                 set = set.with(
+                     Tunable::new(strategy.to_string(), move |lhs, rhs, out| {

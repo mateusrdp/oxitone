@@ -2,6 +2,9 @@
 
 Stem separation with `htdemucs_6s` on windows of any length. A study (M17 in `docs/plan.md`): the app does not use it, and it has its own lock file. It needs Rust 1.92.
 
+## All of M17's measurements
+`tools/build.sh` builds every variant and `tools/measure.sh` runs the measurements. Both keep downloads, caches and results below `target/m17`. `measure.sh` expects the weights, `track.wav`, `vocals.wav` and the Python environment `py` (with `openvino` as well) in `target/m17/data`. The sections below are the single steps.
+
 ## Weights
 From the model author's repository. Never commit them: their licence is unclear and probably non-commercial.
 
@@ -26,7 +29,7 @@ cargo build --release --features vulkan,fusion,autotune
 target/release/stems-bench --engine vulkan --precision f32 --weights 5c90dfd2.safetensors compare ref/*.safetensors
 ```
 
-Check f16 with `compare` before trusting its speed: the network normalises over millions of values, whose sum can exceed what f16 holds.
+f16 gives NaN on both GPU engines. Vulkan with `autotune` gives wrong stems unless `burn-cubecl` is patched (`patches`, D127); `tools/build.sh vulkan+patched` does that in a copy.
 
 ## Speed
 One process per window, because the memory figures are the peak of the process.
@@ -40,12 +43,12 @@ done
 | Engine | Feature | Also needs |
 |---|---|---|
 | `vulkan` | `vulkan` | the GPU driver |
-| `cuda` | `cuda` | CUDA's `nvrtc` and driver libraries |
+| `cuda` | `cuda` | the CUDA toolkit: `CUDA_PATH`, and its `lib64` in `LD_LIBRARY_PATH`; `CUDARC_CUDA_VERSION=13010` while building if it is newer than 13.1 |
 | `ndarray` | `ndarray` | |
 | `cpu` | `cpu` | an LLVM bundle, downloaded from GitHub while building |
 | `onnx` | `onnx` | `ORT_DYLIB_PATH=…/libonnxruntime.so`, and the models from `tools/export_onnx.py` as `--weights` |
 
-`fusion` and `autotune` are Burn's own optimisations for its GPU and `cpu` engines.
+`fusion` and `autotune` are Burn's own optimisations for its GPU and `cpu` engines. The GPU needs `autotune` to be fast; `fusion` did not help.
 
 ## Quality
 `stream.py` simulates streaming with the official code, writes `quality.csv`, and with `--clips` what is left after removing each stem. It uses the GPU if PyTorch finds one.
