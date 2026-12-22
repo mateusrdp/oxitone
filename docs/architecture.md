@@ -34,6 +34,8 @@ oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp �
 - **`oxitone-pw`** holds the PipeWire integration: the engine thread, the safe `DspFilter` wrapper over `pw_filter`, the registry model (`Graph`) and the reconciliation shared by the output and input pipelines (`Pipeline`).
 - **`oxitone-app`** is the binary: the Slint UI (`src/ui`, `ui/*.slint`), the curve renderer, the tray (`src/ui/shell.rs`), single-instance handling (`src/bus.rs`), the autostart entry (`src/autostart.rs`), and start-up and shutdown. Its manifest also carries the `.deb` and `.rpm` metadata.
 
+`crates/oxitone-stems` is a study of stem separation (M17). It is outside the workspace and the app does not use it (D124). See its README.
+
 ## Real-time data flow
 
 ```

@@ -816,3 +816,14 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Decision:** at start-up, on activating a profile and on switching tabs, the first plugin that is on, in the profile's processing order, is selected, or none if all are off. With no selection the settings area is empty.
 - **Alternatives:** the first plugin of the default order, whether on or off; keeping the selection across profile and tab switches.
 - **Reason:** "Hide disabled" keeps the selected plugin listed, so a disabled plugin selected without the user picking it would always show.
+
+## D124: oxitone-stems stays outside the workspace while it is a study
+- **Decision:** `crates/oxitone-stems` has its own `Cargo.lock` and is excluded from the workspace. CI checks it in its own steps, without engines.
+- **Alternatives:** a workspace member (adds about 3600 lines to the app's lock file, and its Rust 1.92 applies to a workspace that promises 1.87).
+- **Reason:** nothing about the app changes unless the answer to M17 is go.
+
+## D125: the network of demucs-core is called directly
+- **Decision:** `BurnEngine` loads `HTDemucs` from `demucs-core` at commit `9f156d0` and calls its `forward`, with our own code around the transforms. Tensor names get the prefix `demucs-core` expects when the file is read.
+- **Alternatives:** patching its `Demucs` type, which pads every window to 7.8 s (needs a fork or an upstream change).
+- **Reason:** the network takes any length already, so no fork is needed, and ONNX Runtime can share the transforms.
+- **Consequence:** the first and last samples of a window do not come back, because the model drops the border frames; the official code does the same. A lookahead of any useful length covers it.

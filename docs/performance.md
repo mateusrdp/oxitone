@@ -272,3 +272,57 @@ End to end, the release build with its window hidden, a mono virtual microphone 
 
 Latency the chain adds at 48 kHz: **1536 frames (32 ms)**, reported and measured. Noise reduction is 1440 of them and the limiter's lookahead 96; the other plugins add none.
 
+## Stem separation (M17, in progress)
+
+`stems-bench`, `htdemucs_6s`, 44.1 kHz stereo, f32. Development container: Intel Xeon at 2.1 GHz (AVX-512, AMX), 2 shared vCPUs, 8 GB. **Random weights**, which cost the same as real ones; the timings say little about a desktop CPU.
+
+Time per pass in ms after three warm-up passes. ONNX Runtime 1.32 over 100 passes:
+
+| Window | Best | Median | 99th percentile | First pass | Peak RAM |
+|---:|---:|---:|---:|---:|---:|
+| 7.8 s | 2503 | 3035 | 3536 | 3582 | 4697 MB |
+| 5 s | 1456 | 1688 | 2135 | 2109 | 2859 MB |
+| 3 s | 800 | 970 | 1198 | 1119 | 1712 MB |
+| 2 s | 523 | 666 | 839 | 738 | 1166 MB |
+
+Burn 0.20.1 NdArray (multi-threaded, SIMD): 20 898 best and 23 637 median for 2 s (10 passes), 25 586 and 27 153 for 3 s (5 passes). Too slow by a factor of over 25, so the longer windows were not timed.
+
+For comparison, from Python on the same machine, median of 30. The OpenVINO rows leave out the transforms:
+
+| Window | PyTorch 2.16 | OpenVINO f32 | OpenVINO bf16 |
+|---:|---:|---:|---:|
+| 7.8 s | 2346 | 1926 | 1271 |
+| 5 s | 1570 | 1035 | 600 |
+| 3 s | 675 | 605 | 349 |
+| 2 s | 442 | 476 | 257 |
+
+bf16 is fast here because of AMX, which desktop CPUs do not have.
+
+### Agreement with the official code
+
+Largest absolute difference over all stems, one window of music per length, random weights with the layer scales raised so that every branch counts. The limit is 1e-3.
+
+| Window | Burn NdArray | ONNX Runtime |
+|---:|---:|---:|
+| 7.8 s | 2.2e-4 | 2.2e-4 |
+| 5 s | 1.1e-4 | 1.1e-4 |
+| 3 s | 6.4e-5 | 6.4e-5 |
+| 2 s | 3.7e-5 | 3.7e-5 |
+
+The difference first appears after the network's input normalisation, which sums millions of f32 values; it grows with the window.
+
+### Build cost
+
+Rust 1.97, release with LTO, clean, 2 vCPUs, dependencies already downloaded. Sizes are for `stems-bench`.
+
+| Engine | Build | Binary | Run-time libraries |
+|---|---:|---:|---|
+| ONNX Runtime | 1 min 30 s | 2.4 MB | `libonnxruntime.so`, 35 MB |
+| Burn Vulkan, with fusion and autotune | 9 min 2 s | 31 MB | the GPU driver |
+
+Burn 0.20 declares Rust 1.89 and `ort` 2.0.0-rc.15 declares 1.92; neither was tried with those versions.
+
+### Not measured
+- Anything on a GPU. The Vulkan build compiles and a software driver was too slow to finish one pass; the CUDA build was only type-checked.
+- Burn's CubeCL CPU backend: its LLVM download was blocked.
+- The real weights, streaming quality and listening clips.
