@@ -458,7 +458,7 @@ Met by
 - **Exact delay, no clicks, gain ramps, late workers, failing engines:** `tests/stream.rs`, at 44.1, 48 and 96 kHz. **No allocation:** `tests/no_alloc.rs`. **System calls:** `strace` on CUDA.
 - **With the real engines:** `stems-bench play`, see "Streaming stem removal" in `docs/performance.md`. At the defaults the delay is 582 ms on CUDA and 1013 ms on Vulkan.
 - **CPU model:** graphs without weights in the crate, filled from the safetensors file (D141).
-- **For M19:** the app needs the crate's `[patch.crates-io]` lines (D133) and `panic = "unwind"` (D143).
+- **For M19:** the app needs the crate's `[patch.crates-io]` lines (D133, D145) and `panic = "unwind"` (D143).
 
 ## M19: stem removal, plugin and UI (L), output pipeline
 Puts M18's engine into the output chain as a plugin with an amount per instrument, the settings of D132, and a way to get the model onto the user's machine. The details and acceptance criteria are written at its start.

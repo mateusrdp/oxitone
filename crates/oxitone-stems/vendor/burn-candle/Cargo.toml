@@ -1,0 +1,17 @@
+[package]
+name = "burn-candle"
+description = "Empty stand-in for Burn's Candle backend, which OxiTone does not use"
+version = "0.20.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# The names that Burn's own manifest mentions.
+[features]
+default = ["std"]
+std = []
+doc = []
+tracing = []
+accelerate = []
+cuda = []
+metal = []

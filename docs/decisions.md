@@ -934,3 +934,9 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Alternatives:** offering Vulkan on Nvidia only (shuts out cards that may well work); leaving the topic undocumented; renting a machine with an AMD card (not asked for).
 - **Reason:** the Vulkan engine contains nothing made for one vendor, and the self-test (D138) refuses an engine that calculates wrongly, so on a card where it goes wrong the original should simply keep playing. A driver that hangs is a risk the self-test cannot rule out.
 - **Assumptions until someone measures:** AMD cards run the Vulkan engine through Mesa's RADV. The 30 unheard hops (D140) stay for every vendor. The default hop fits a card about as fast as the RTX 3080 Ti; slower ones need `calibrate`. Autotune may choose a kernel on them that no one has checked (D127).
+
+## D145: Burn's Candle backend is replaced by an empty crate
+- **Decision:** `crates/oxitone-stems/vendor/burn-candle` is an empty crate that stands in for the real one through `[patch.crates-io]`. Building it is an error.
+- **Alternatives:** dismissing Dependabot's alerts (user: no); waiting for a newer `candle-core` (0.9.2 asks for `zip` 7, the fixes are in 9.0.5, and Burn 0.20.1 is pinned, D133); patching `candle-core` to take the newer `zip` (more code to keep, for something that is never built).
+- **Reason:** Cargo locks optional dependencies even when nothing builds them. This one brought in `zip` 7.4.0 with five known vulnerabilities. No engine used it.
+- **Consequence:** 19 packages fewer in the lock file, and no other version changed. The app needs this line too in M19, or the alerts return with its own lock file.

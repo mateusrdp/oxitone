@@ -21,7 +21,7 @@ processor.process(&mut [&mut left, &mut right]); // on the audio thread
 - The worker reports through `on_event`, on its own thread: `Loading`, `Settling` (Vulkan only, D140), `Running`, `TooSlow`, `Calibrated`, `Failed`.
 - Burn panics on lost devices and full memory. The worker catches that, so the program has to be built with `panic = "unwind"`.
 
-A program that uses the crate needs the lines of `[patch.crates-io]` from this crate's `Cargo.toml` in its own workspace. `vendor` holds the two patched Burn crates and `patches` what was changed in them.
+A program that uses the crate needs the lines of `[patch.crates-io]` from this crate's `Cargo.toml` in its own workspace. `vendor` holds the two patched Burn crates, `patches` what was changed in them, and an empty `burn-candle` in place of a backend that is never built (D145).
 
 `stems-bench … play` streams a file in real time and reports pass times, late hops and the measured delay:
 
