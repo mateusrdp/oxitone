@@ -22,6 +22,7 @@ oxitone-core = { path = "../oxitone-core" }
 rubato = { version = "5.1", default-features = false, features = ["fft_resampler"] }
 # Loads libonnxruntime at run time: the crate's own download is not used.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"], optional = true }
+flate2 = { version = "1", optional = true }
 # Only for its configuration, which Burn does not pass on.
 cubecl = { version = "=0.9.0", default-features = false, features = ["std"], optional = true }
 
@@ -36,7 +37,7 @@ cuda = ["burn/cuda", "dep:cubecl"]
 gpu = ["vulkan", "cuda", "autotune"]
 fusion = ["burn/fusion"]
 autotune = ["burn/autotune"]
-onnx = ["dep:ort"]
+onnx = ["dep:ort", "dep:flate2"]
 
 [dependencies.burn-ndarray]
 version = "0.20.1"

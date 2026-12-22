@@ -3234,6 +3234,7 @@ dependencies = [
  "clap",
  "cubecl",
  "demucs-core",
+ "flate2",
  "half",
  "libc",
  "ort",

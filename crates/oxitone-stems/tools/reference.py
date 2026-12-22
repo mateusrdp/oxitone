@@ -16,7 +16,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--weights", type=Path, required=True)
 parser.add_argument("--random", type=int, metavar="SEED",
                     help="write random weights to --weights first")
-parser.add_argument("--audio", type=Path, required=True, help="44.1 kHz stereo")
+parser.add_argument("--audio", type=Path, required=True, help="44.1 kHz stereo, or a folder with one file per window")
 parser.add_argument("--offset", type=float, default=0.0, help="start in seconds")
 parser.add_argument("--frames", type=int, nargs="+", default=[343980, 220500, 132300, 88200])
 parser.add_argument("--out", type=Path, required=True)
@@ -26,12 +26,13 @@ if args.random is not None:
     common.save(common.random_model(args.random), args.weights)
 model = common.load(args.weights)
 
-audio, rate = soundfile.read(args.audio, dtype="float32", always_2d=True)
-assert rate == common.SAMPLE_RATE and audio.shape[1] == 2, "needs 44.1 kHz stereo"
-start = int(args.offset * rate)
 args.out.mkdir(parents=True, exist_ok=True)
 
 for frames in args.frames:
+    path = args.audio / f"{frames}.wav" if args.audio.is_dir() else args.audio
+    audio, rate = soundfile.read(path, dtype="float32", always_2d=True)
+    assert rate == common.SAMPLE_RATE and audio.shape[1] == 2, "needs 44.1 kHz stereo"
+    start = int(args.offset * rate)
     mix = torch.from_numpy(audio[start:start + frames].T.copy())
     assert mix.shape[1] == frames, "the audio is too short"
     model.use_train_segment = frames == int(model.segment * rate)

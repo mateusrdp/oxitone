@@ -5,12 +5,14 @@
 
 mod burn_engine;
 mod calibrate;
+mod engines;
 mod hops;
 #[cfg(feature = "onnx")]
 mod onnx_engine;
 mod processor;
 mod resample;
 mod ring;
+pub mod selftest;
 mod separator;
 mod settings;
 mod wake;
@@ -19,6 +21,7 @@ mod worker;
 
 pub use burn_engine::BurnEngine;
 pub use calibrate::PassTimes;
+pub use engines::{Engines, cuda_toolkit, prepare_environment};
 pub use hops::{Hops, STEM_CHANNELS};
 #[cfg(feature = "onnx")]
 pub use onnx_engine::OnnxEngine;
@@ -43,6 +46,10 @@ pub enum Error {
     Weights(String),
     #[error("engine: {0}")]
     Engine(String),
+    #[error("CUDA cannot be used: {0}")]
+    NoCuda(&'static str),
+    #[error("the engine gives wrong results on this machine (error {0:.1e})")]
+    SelfTest(f32),
     #[error("resampling: {0}")]
     Resample(String),
     #[error(transparent)]

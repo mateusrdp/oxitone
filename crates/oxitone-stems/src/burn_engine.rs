@@ -11,7 +11,8 @@ use crate::{Engine, Error, FREQ_BINS, Result, STEMS, Spectrum, frames_for, weigh
 /// Its own `Demucs` type pads every window to 7.8 s. The network underneath
 /// takes any length, so this calls it directly.
 pub struct BurnEngine<B: Backend> {
-    model: HTDemucs<B>,
+    /// Only empty while it is dropped.
+    model: Option<HTDemucs<B>>,
     device: B::Device,
 }
 
@@ -22,7 +23,24 @@ impl<B: Backend> BurnEngine<B> {
         let model = load_model(&named, &HTDEMUCS_6S, &device)
             .map_err(|e| Error::Weights(e.to_string()))?
             .remove(0);
-        Ok(Self { model, device })
+        Ok(Self {
+            model: Some(model),
+            device,
+        })
+    }
+
+    fn model(&self) -> Result<&HTDemucs<B>> {
+        let model = self.model.as_ref();
+        model.ok_or_else(|| Error::Engine("already dropped".into()))
+    }
+}
+
+/// Burn keeps the memory it took on the card unless it is told to give it back.
+impl<B: Backend> Drop for BurnEngine<B> {
+    fn drop(&mut self) {
+        self.model = None;
+        B::memory_cleanup(&self.device);
+        let _ = B::sync(&self.device);
     }
 }
 
@@ -34,7 +52,7 @@ impl<B: Backend> Engine for BurnEngine<B> {
             &self.device,
         );
         let wave = Tensor::<B, 3>::from_data(TensorData::new(wave, [1, 2, samples]), &self.device);
-        let (spectrum, wave) = self.model.forward(spectrum, wave)?;
+        let (spectrum, wave) = self.model()?.forward(spectrum, wave)?;
         Ok(Spectrum {
             spectrum: read(spectrum.reshape([STEMS.len() * 4 * FREQ_BINS * frames]))?,
             wave: read(wave.reshape([STEMS.len() * 2 * samples]))?,
