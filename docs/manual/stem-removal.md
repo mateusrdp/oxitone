@@ -4,7 +4,7 @@
 
 Stem removal takes instruments out of the music that is playing, so you can play or sing along: vocals, drums, bass, guitar, piano, or everything else ("other"). It uses the neural network [HTDemucs](https://github.com/adefossez/demucs) (the six-stem version), and runs on your graphics card or, with a longer delay, on the processor.
 
-It is on the Output tab only, first in the chain, and off until you switch it on. While it is off nothing is loaded.
+It is on the Output tab only, first in the chain, and off until you switch it on. While it is off nothing is loaded, and switching it off frees the engine. With Vulkan, Nvidia's driver keeps about 1 GB of graphics memory until OxiTone quits.
 
 ## The first start
 
@@ -35,9 +35,9 @@ When you switch it on, the last moment of the music is heard a second time, beca
 
 | Engine | Needs | Usual delay (stereo) | Notes |
 |---|---|---|---|
-| CUDA | An Nvidia card and Nvidia's CUDA toolkit | @CUDA@ ms | Offered only where the toolkit is found. Its results differ very slightly (by up to 0.003) from the original program's |
-| Vulkan | A graphics card with a Vulkan driver | @VULKAN@ ms | Tested on one Nvidia card only. **AMD and Intel cards are untested**: they may work. An engine that calculates wrongly is refused |
-| CPU | A fast processor | @CPU@ ms | Keeps several cores busy |
+| CUDA | An Nvidia card and Nvidia's CUDA toolkit | 600 ms | Offered only where the toolkit is found. Its results differ very slightly (by up to 0.003) from the original program's |
+| Vulkan | A graphics card with a Vulkan driver | 1030 ms | Tested on one Nvidia card only. **AMD and Intel cards are untested**: they may work. An engine that calculates wrongly is refused |
+| CPU | A fast processor | 1960 ms | Keeps several cores busy |
 
 ## Status
 
@@ -54,7 +54,7 @@ The original plays in every state but Running. If an engine keeps failing for la
 
 ## Channels
 
-All channels are processed: front left with front right, each other left and right pair together, and single channels such as the centre on their own. Every pair is a separation of its own, so 5.1 costs four times as much as stereo and its hop, and so its delay, is longer.
+All channels are processed: front left with front right, each other left and right pair together, and single channels such as the centre on their own. Every pair is a separation of its own, so 5.1 costs four times as much as stereo. Its hop is four times as long, and the delay grows to about 1.9 s on CUDA, 3.6 s on Vulkan and 7.3 s on the CPU.
 
 With [channel groups](channel-groups.md) split, each group has its own amounts. The engine and the advanced settings are shared by all channels.
 

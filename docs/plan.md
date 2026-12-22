@@ -24,7 +24,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M16 | mic auto gain and compressor (PR into develop, stacked on PR #40) |
 | M17 | done: stem removal is feasible, go (decisions D126 to D132) |
 | M18 | done: the streaming engine works (decisions D133 to D143) |
-| M19 | in progress: the stem removal plugin and its UI |
+| M19 | done (measured live on one Nvidia card with null sinks; listening, and AMD and Intel cards, are open) |
 | M20 | planned: groundwork for AMD and Intel GPUs, to be continued by someone who has one (decision D144) |
 
 ## M1: workspace and DSP core (M)
@@ -495,6 +495,17 @@ Acceptance criteria
 - The render counter shows 0 frames while the view is hidden, on another page or minimised, or while audio is stopped.
 - The `.deb`, `.rpm` and AppImage build and start on systems without CUDA, Vulkan or ONNX Runtime.
 - All existing tests pass; fmt, clippy `-D warnings` and CI are green. Dependabot reports nothing new.
+
+Met by (details in `docs/performance.md`, "Stem removal in the app")
+- **Delay and long runs:** measured equals reported, to the frame, on all three engines, at three rates and in 5.1. No late hop in 30 minutes on CUDA and on Vulkan, on an otherwise idle desktop, and none in 10 minutes on the CPU.
+- **Changes while playing:** a sine recorded through every change showed no click. Device changes and forced rates interrupt the audio as they do without the plugin.
+- **Start-up and memory:** no measurable difference with the plugin bypassed.
+- **Audio thread:** `tests/no_alloc.rs`, `tests/plugin_no_alloc.rs` (six channels, reorder, bypass) and `strace`.
+- **Failures:** each one provoked live; the original kept playing and the view gave the reason.
+- **Profiles:** `tests/plugin.rs`.
+- **Rendering:** 0 frames while hidden and with an unchanging view. Minimised was not tried, because the test display has no window manager; the view draws nothing by itself in any state.
+- **Packages:** built and installed in CI.
+- **Not fully met:** bypassing frees the engine's memory, but on Vulkan Nvidia's driver keeps about 1 GB of its own until the program ends (D148).
 
 ## M20: stem removal on AMD and Intel GPUs, groundwork (S)
 The project has no such card (D144). This milestone builds what does not need one, on D144's assumptions, and leaves the rest as a list that a contributor can work through. It comes after M19, so that contributors can test in the app.

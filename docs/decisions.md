@@ -940,3 +940,61 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Alternatives:** dismissing Dependabot's alerts (user: no); waiting for a newer `candle-core` (0.9.2 asks for `zip` 7, the fixes are in 9.0.5, and Burn 0.20.1 is pinned, D133); patching `candle-core` to take the newer `zip` (more code to keep, for something that is never built).
 - **Reason:** Cargo locks optional dependencies even when nothing builds them. This one brought in `zip` 7.4.0 with five known vulnerabilities. No engine used it.
 - **Consequence:** 19 packages fewer in the lock file, and no other version changed. The app needs this line too in M19, or the alerts return with its own lock file.
+
+## D146: the stems crate joins the app's workspace
+- **Decision:** `crates/oxitone-stems` is a workspace member with one lock file, and the three `[patch.crates-io]` lines moved to the root `Cargo.toml`. `.cargo/config.toml` sets `CUDARC_CUDA_VERSION=13010` for every build. The app states Rust 1.95 and the stems crate 1.92; the other crates keep 1.87.
+- **Alternatives:** a path dependency on a crate outside the workspace (two lock files that drift apart); the variable in every CI file and script (a build started by hand would fail on a machine with a newer toolkit).
+- **Consequence:** every build of the app compiles Burn, CubeCL and `ort`. The binary grows from 24.7 to 55.0 MB, and a release build from clean takes about twice as long. D124's separation is over.
+
+## D147: one host owns the engine, chains only borrow it
+- **Decision:** `StemHost` is created once in `main` and owns the only worker and engine. A chain gets a `StemProcessor` that shares the audio-side state with its siblings. While a reorder runs two chains side by side, the old one feeds the rings and plays, and the new one follows: it takes the same stems, and its own input replaces the old chain's as it is faded in.
+- **Alternatives:** an engine per chain (loads for seconds, twice the card memory); handing the engine from the old chain to the new (a gap, and nothing to hand back if the order changes again at once); keeping it in a global.
+- **Reason:** `instantiate` runs for every new rate, layout and order, and a first start takes minutes.
+- **Consequence:** `Processor::begin_overlap` is new: a chain tells its processors that the previous chain runs on the same input. Only this plugin uses it. The pipeline tells the controller when it is switched off (`ChainController::release`), because a chain that is merely replaced says nothing about whether the engine is still wanted.
+
+## D148: the worker thread stays, the engine goes
+- **Decision:** the worker starts when the plugin is first switched on, and then sleeps for the rest of the program. Bypassing unloads the engine and frees the rings.
+- **Alternatives:** the engine in a process of its own, which would give back everything (audio over shared memory and a second program to package, for 1 GB while bypassed); ending the thread at each bypass (it cannot be interrupted while an engine loads, so a quick off and on would leave two, or block the UI until the first ends).
+- **Consequence:** CUDA keeps 256 MiB on the card for its context until the program ends. On Vulkan about 1 GB stays: Nvidia's driver compiles the running kernels again (D140) and keeps the result with the device, which CubeCL never closes. Neither grows with repeated use. CubeCL's cleanup has to be called twice, because it frees what is queued before it queues its pools, and `malloc_trim` returns what glibc held back.
+- **Consequence:** on exit the program calls `_exit` once everything is saved and the graph is torn down, if the worker was ever started. It may be tuning for minutes, and the drivers' exit handlers must not run beneath it.
+
+## D149: the delay is there as soon as the plugin is on
+- **Decision:** while the plugin is on, every channel is delayed by what the settings give, whether the engine runs, loads, fails or has no model. On switching on, the live music plays until the delay line has filled, and then crossfades to the delayed one within 50 ms. Bypassing crossfades back.
+- **Alternatives:** delaying only once the engine runs (the delay would jump some time after the switch, and video would lose step without the user having done anything); silence while the line fills.
+- **Consequence:** the last second or so before switching on is heard twice, and switching off skips as much.
+
+## D150: panics end the program, except on the engine's threads
+- **Decision:** the app unwinds. A hook prints every panic and then aborts, unless the thread is the worker or was started by it. Those are recognised by the kernel's thread name, which a new thread inherits from the one that starts it.
+- **Alternatives:** `panic = "abort"` with the worker in a process of its own (audio over shared memory, a second program to package, for one failure mode); a flag in thread-local storage (not inherited by the threads Burn starts).
+- **Reason:** D143. Without the hook, a panic on the PipeWire thread would leave a window without audio.
+- **Consequence:** a thread that Burn starts under a name of its own would end the program if it panicked. None was seen with CUDA, Vulkan or ONNX Runtime; the ones with other names belong to the drivers.
+
+## D151: amounts belong to channel groups, everything else to the plugin
+- **Decision:** each group has its own six amounts. Engine, window, hop, lookahead, crossfade and shifts are taken from the first group, and the view writes them to all groups.
+- **Alternatives:** an engine per group (D147); a separate place for settings that are not per group (a change to the profile format for one plugin).
+
+## D152: more than two channels are separated in pairs
+- **Decision** (user: process them all): left and right channels of the same name go through the network together, and channels without a partner go through as mono. That is one pass each, so 5.1 takes four. The hop in the settings is per pass and is multiplied by their number.
+- **Alternatives:** front channels only (user: no; the centre of a film holds the voices); a downmix (its stems cannot be taken out of the separate channels); the same hop for any layout (too slow for everything but stereo).
+- **Reason:** the network takes exactly two channels.
+- **Consequence:** a single change of settings holds for headphones and for a 5.1 receiver, but the delay in 5.1 is longer. See `docs/performance.md`.
+
+## D153: the longest block is 2048 frames
+- **Decision:** the delay leaves room for blocks of 2048 frames, PipeWire's default largest quantum. Longer blocks are played as several.
+- **Alternatives:** the 8192 frames the filter prepares for (170 ms more delay for a case that hardly occurs); 1024 (late whenever a player asks for more).
+- **Consequence:** the default delays are 21 ms longer than M18 measured with blocks of 1024.
+
+## D154: Vulkan is the default engine
+- **Decision:** a new profile names Vulkan. CUDA is offered only where the toolkit is found, and a profile that names an engine this machine does not have keeps it, shown as not available. Changing the engine sets that engine's default hop.
+- **Alternatives:** choosing by what is found (a profile copied to another machine, or a toolkit removed, would change its meaning silently).
+- **Reason:** Vulkan needs nothing but the driver, and its numbers are the closest to the official code's (D126).
+
+## D155: the model is downloaded on a click
+- **Decision** (user): a button downloads the file from its author's page at a fixed revision with `ureq` and rustls, on a thread of its own. It is written next to its destination, checked for size and SHA-256, and only then given its name. The text next to the button says where it comes from and that the licence is unclear and probably non-commercial.
+- **Alternatives:** instructions for the user to follow; bundling (user: never); `curl` as a subprocess (not on every system); Slint's or the desktop's HTTP (neither exists).
+- **Consequence:** OxiTone opens a network connection for the first time, and only on that click. The model is in `~/.local/share/oxitone/models`.
+
+## D156: the packages carry ONNX Runtime
+- **Decision** (user): `packaging/fetch-onnxruntime.sh` downloads Microsoft's build of 1.32.0, checked against a stored hash, and all three packages install it in `lib/oxitone` next to `bin`, with its licence and notices. The app finds it relative to its own path; `ORT_DYLIB_PATH` still wins.
+- **Alternatives:** the distribution's package (Debian and Fedora ship other versions, AlmaLinux none); linking it (a build from source); another download button.
+- **Consequence:** 35 MB more installed. It needs glibc 2.28, less than the AppImage's 2.34. A build started with `cargo run` has no CPU engine unless `ORT_DYLIB_PATH` is set.

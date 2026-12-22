@@ -1,6 +1,6 @@
 # oxitone-stems
 
-Stem separation with `htdemucs_6s` on windows of any length, and the engine that runs it on a stream (M17 and M18 in `docs/plan.md`). The app does not use it yet, and it has its own lock file. It needs Rust 1.92.
+Stem separation with `htdemucs_6s` on windows of any length, and the engine that runs it on a stream, and the app's stem removal plugin (M17 to M19 in `docs/plan.md`). It needs Rust 1.92. Without features it builds no engine.
 
 ## Which GPUs work
 Tested on one card only, an Nvidia RTX 3080 Ti with driver 620.70.10, with CUDA and Vulkan. The Vulkan engine has nothing made for Nvidia in it and should run on AMD and Intel GPUs, but nobody has tried (D144). The self-test refuses an engine that calculates wrongly. M20 in `docs/plan.md` lists what is left to do and what someone with such a card can do now.
@@ -10,23 +10,25 @@ Tested on one card only, an Nvidia RTX 3080 Ti with driver 620.70.10, with CUDA 
 // First thing in `main`, before any thread. It only looks at a few paths.
 unsafe { prepare_environment(&cache) };
 
+let format = StreamFormat { rate: 48_000, max_block: 2048, pairs: 1 };
 let settings = Settings::new(EngineKind::Cuda);
 let (remover, mut processor) = StemRemover::new(format, settings, engines.loader(), on_event)?;
 remover.set_amount(3, 1.0); // vocals, in the order of `STEMS`
 processor.process(&mut [&mut left, &mut right]); // on the audio thread
 ```
 
-- `StemRemover` is the control side. `set_settings` checks the settings and returns the `Timing` that follows from them, delay included. `calibrate` finds the shortest hop from the running stream.
+- `StemHost` and `StemsPlugin` are what the app uses: one worker and engine for all chains, for any number of channels (D147, D152). `StemRemover` with one stereo pair is what the bench uses.
+- `StemRemover` is the control side. `set_settings` checks the settings and returns the `Timing` that follows from them, delay included. `calibrate` finds the shortest hop from the running stream and reports it; applying it is up to the caller.
 - `StemProcessor` belongs to the audio thread.
-- The worker reports through `on_event`, on its own thread: `Loading`, `Settling` (Vulkan only, D140), `Running`, `TooSlow`, `Calibrated`, `Failed`.
-- Burn panics on lost devices and full memory. The worker catches that, so the program has to be built with `panic = "unwind"`.
+- The worker reports through `on_event`, on its own thread: `Loading`, `Settling` (Vulkan only, D140), `Running`, `TooSlow`, `KeepsUp`, `Late`, `Calibrated`, `Released`, `Failed`.
+- Burn panics on lost devices and full memory. The worker catches that, so the program has to be built with `panic = "unwind"` (D150).
 
-A program that uses the crate needs the lines of `[patch.crates-io]` from this crate's `Cargo.toml` in its own workspace. `vendor` holds the two patched Burn crates, `patches` what was changed in them, and an empty `burn-candle` in place of a backend that is never built (D145).
+The lines of `[patch.crates-io]` are in the workspace's `Cargo.toml`. `vendor` holds the two patched Burn crates, `patches` what was changed in them, and an empty `burn-candle` in place of a backend that is never built (D145).
 
 `stems-bench … play` streams a file in real time and reports pass times, late hops and the measured delay:
 
 ```sh
-CUDARC_CUDA_VERSION=13010 cargo build --release --features gpu,onnx
+cargo build --release -p oxitone-stems --features gpu,onnx
 target/release/stems-bench --engine vulkan --weights 5c90dfd2.safetensors play --audio track.wav --seconds 60
 ```
 
@@ -57,7 +59,7 @@ uv pip install --python py/bin/python onnx onnxruntime soundfile \
 
 ```sh
 py/bin/python tools/reference.py --weights 5c90dfd2.safetensors --audio track.wav --offset 20 --out ref
-cargo build --release --features vulkan,fusion,autotune
+cargo build --release -p oxitone-stems --features vulkan,fusion,autotune
 target/release/stems-bench --engine vulkan --precision f32 --weights 5c90dfd2.safetensors compare ref/*.safetensors
 ```
 
@@ -75,7 +77,7 @@ done
 | Engine | Feature | Also needs |
 |---|---|---|
 | `vulkan` | `vulkan` | the GPU driver |
-| `cuda` | `cuda` | the CUDA toolkit: `CUDA_PATH`, and its `lib64` in `LD_LIBRARY_PATH`; `CUDARC_CUDA_VERSION=13010` while building if it is newer than 13.1 |
+| `cuda` | `cuda` | the CUDA toolkit: `CUDA_PATH`, and its `lib64` in `LD_LIBRARY_PATH` |
 | `ndarray` | `ndarray` | |
 | `cpu` | `cpu` | an LLVM bundle, downloaded from GitHub while building |
 | `onnx` | `onnx` | `ORT_DYLIB_PATH=…/libonnxruntime.so` |

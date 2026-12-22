@@ -499,3 +499,72 @@ Simulated with the official code: 5 s window, 0.5 s hop, 0.1 s lookahead, 15 s f
 - Streaming on a CPU with turbo on. Streaming next to a game or a video is out of scope (D144).
 - A real audio callback: the audio thread was a paced loop in the same process, without PipeWire.
 - How two and four shifts sound. Only the numbers above exist.
+
+## Stem removal in the app (M19)
+
+The release build with LTO, live through PipeWire 1.6.12 and WirePlumber 0.5.21 on the desktop of M17's measurements: a session of its own with null sinks at 48 kHz, Xvfb, and music playing throughout. A language-model server of the user was loaded, with 0.3 GB of the card, and idle.
+
+### Delay
+
+One recorder with four inputs takes what enters OxiTone and what reaches the device in the same cycle, and the shift is found by cross-correlation. With nothing removed, output and input are then identical in every sample.
+
+| Default settings | Reported ProcessLatency | Measured | |
+|---|---:|---:|---:|
+| CUDA, 48 kHz | 28960 | 28960 | 603 ms |
+| Vulkan, 48 kHz | 49632 | 49632 | 1034 ms |
+| CPU, 48 kHz | 94240 | 94240 | 1963 ms |
+
+- Also equal at 44.1, 48 and 96 kHz (49000, 53792 and 105536 frames with a hop of 0.44 s and 0.3 s of lookahead), with a missing model, and in every failure below.
+- 5.1 at the default settings: 89888 frames on CUDA (1873 ms), 171488 on Vulkan (3573 ms) and 351008 on the CPU (7313 ms), as reported, in every channel, with each channel identical to its input. No late hop in about a minute each.
+- One reading of 16 taken within three seconds of a start was off and was not seen again in 16 more, nor in the checks every five minutes below. Its cause is not known.
+
+### Long runs
+
+| | Vulkan, 30 min | CUDA, 30 min | CPU, 10 min |
+|---|---:|---:|---:|
+| Late hops | 0 | 0 | 0 |
+| Resident memory, first and last minute | 1127, 1127 MiB | 626, 679 MiB (at most 744) | 3068, 3069 MiB |
+| Card memory | 1642 MiB | 1536 MiB | |
+| Load average of the whole machine | 0.6–1.4 | 0.7–1.0, 3.2 in the last minute | 4–9 |
+| CPU time | 0.56 cores | 0.52 cores | 6.3 cores |
+
+The Vulkan run used the build before the memory fixes below, which do not touch the stream.
+
+### Changes while playing
+
+A 220 Hz sine through CUDA, with the device's input recorded and searched for steps larger than 1.1 times the sine's own. None were found at any of these: amounts from 0 to 100 % and back, lookahead, crossfade, hop, two shifts and undo, reordering in both directions, bypass and back, window 5 → 3 → 5 s, profile Music and back. The engine was loaded again only for a new window and after a bypass, a profile without the plugin, or the pipeline's switch.
+
+Changing the device or forcing the graph's rate interrupts the audio, on `develop` as well. With the plugin on, the interruption is heard a second time after the delay.
+
+### Memory and start-up
+
+| 9 starts each, median (range) | `develop` | M19, plugin bypassed |
+|---|---:|---:|
+| Until the audio node exists | 42 ms (40–47) | 43 ms (40–47) |
+| Until the first frame | 676 ms (672–686) | 679 ms (669–700) |
+| Resident memory | 185 MiB (184–185) | 187 MiB (187–189) |
+| Binary | 24.7 MB | 55.0 MB |
+
+| Three rounds of on and off | Resident, on | Resident, off | Card, on | Card, off |
+|---|---:|---:|---:|---:|
+| CUDA | 696–776 MiB | 606–614 MiB | 1536 MiB | 256 MiB |
+| Vulkan | 919–989 MiB | 864–882 MiB | 1840 MiB | 1040 MiB |
+| CPU | 3096–3156 MiB | 231–236 MiB | | |
+
+- Before the fix (D148), CUDA kept 1.5 GB of the card while bypassed.
+- Vulkan's 1040 MiB belong to the driver. In a test program 34 MiB stayed after three passes, and about 1 GB once the driver had compiled the kernels again, at passes 13 to 50.
+
+### First starts, failures and system calls
+
+- An empty cache on Vulkan: 70 s until settling, 15 s of settling, while the original played. Quitting 18 s into CUDA's first tuning took 0.16 s and handed the default device back.
+- Each of these left the original playing at the reported delay, with a reason in the view and the program alive: no model, a damaged model, no CUDA toolkit, no Nvidia card, no Vulkan driver, only a software Vulkan device, no ONNX Runtime, and a full card on CUDA. In the last two GPU cases Burn panicked for real. With 700 MiB of the card free, Vulkan did not fail but settled in 57 s instead of 15.
+- A hop of 0.12 s on CUDA was reported as too slow within 25 s, and the hop offered was off by a hair (0.213, then 0.227 s), because with longer pauses the card clocks down; 10 % are now added to it. With two shifts that gave 0.44 s on CUDA (a delay of 921 ms) and 0.773 s on Vulkan (1487 ms), and both held for 30 s. With four, measured before the margin, 0.76 s (1465 ms) and 1.373 s (2507 ms). `calibrate` gave 0.227 s, a delay of 558 ms.
+- `strace` of the audio thread for 20 s on Vulkan: 39 writes to the plugin's `eventfd`, one per hop. All other calls are PipeWire's own wake-ups.
+- Frames rendered: 0 in 30 minutes with the view open and Vulkan running, 0 while hidden, also through device changes, and 0 with the music stopped.
+
+### Not measured
+
+- AMD and Intel cards, other Nvidia cards and drivers (D144).
+- A real sound card: the devices were null sinks. No one has listened to any of this yet.
+- 5.1 for longer than a few minutes.
+- CUDA's first start inside the app to its end. M18 measured 521 s.
