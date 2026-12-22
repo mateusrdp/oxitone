@@ -2,6 +2,9 @@
 
 Stem separation with `htdemucs_6s` on windows of any length, and the engine that runs it on a stream (M17 and M18 in `docs/plan.md`). The app does not use it yet, and it has its own lock file. It needs Rust 1.92.
 
+## Which GPUs work
+Tested on one card only, an Nvidia RTX 3080 Ti with driver 620.70.10, with CUDA and Vulkan. The Vulkan engine has nothing made for Nvidia in it and should run on AMD and Intel GPUs, but nobody has tried (D144). The self-test refuses an engine that calculates wrongly. M20 in `docs/plan.md` lists what is left to do and what someone with such a card can do now.
+
 ## The streaming engine
 ```rust
 // First thing in `main`, before any thread. It only looks at a few paths.

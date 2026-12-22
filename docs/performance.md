@@ -416,9 +416,9 @@ The Burn builds with autotune only ran next to three others, so their times are 
 Burn 0.20 declares Rust 1.89 and `ort` 2.0.0-rc.15 declares 1.92; neither was tried with those versions.
 
 ### Not measured
-- AMD and Intel GPUs, and the CPU with turbo on.
+- AMD and Intel GPUs: none is available to the project (D144). The CPU with turbo on.
 - CUDA with the libraries from PyTorch's packages in place of the toolkit.
-- The GPU while a game or video uses it.
+- The GPU while a game or video uses it (out of scope, D144).
 - Quality against true stems: the reference is the model's own offline output.
 - The 7.8 s window at lookaheads under 0.25 s, and a 0.1 s hop on more than one track.
 
@@ -495,7 +495,7 @@ Simulated with the official code: 5 s window, 0.5 s hop, 0.1 s lookahead, 15 s f
 
 ### Not measured
 
-- AMD and Intel cards, and Nvidia drivers other than 620.70.10.
-- Streaming next to a game or a video, and on a CPU with turbo on.
+- AMD and Intel cards: none is available to the project (D144, and M20 in `docs/plan.md`). Nvidia drivers other than 620.70.10.
+- Streaming on a CPU with turbo on. Streaming next to a game or a video is out of scope (D144).
 - A real audio callback: the audio thread was a paced loop in the same process, without PipeWire.
 - How two and four shifts sound. Only the numbers above exist.
