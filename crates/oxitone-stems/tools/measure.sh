@@ -70,7 +70,7 @@ prepare() {
       ln -sf "$file" "$out/ref-all/$(basename "$file" .safetensors)-$track.safetensors"
     done
   done
-  "$python" tools/export_onnx.py --weights "$weights" --out "$out/onnx"
+  "$python" tools/export_onnx.py --with-weights --weights "$weights" --out "$out/onnx"
 }
 
 # compare_one <variant> <precision> <weights>
@@ -82,19 +82,19 @@ compare_one() {
 
 compare() {
   local variant
-  for variant in vulkan+none vulkan+patched vulkan+autotune cuda+none cuda+autotune; do
+  for variant in vulkan+none vulkan+autotune cuda+none cuda+autotune; do
     compare_one "$variant" f32 "$weights"
   done
   for variant in vulkan+none cuda+none; do
     compare_one "$variant" f16 "$weights"
   done
-  find_ort && compare_one onnx f32 "$out/onnx"
+  find_ort && compare_one onnx f32 "$weights"
 }
 
 # One cold run, then the timed one with filled caches.
 gpu() {
   local variant window dir n
-  for variant in vulkan+patched cuda+autotune; do
+  for variant in vulkan+autotune cuda+autotune; do
     for window in "${windows[@]}"; do
       dir=$out/runs/speed-$variant-$window
       rm -rf "$dir"
@@ -114,7 +114,7 @@ cpu() {
   for window in "${windows[@]}"; do
     for threads in $(nproc) 20 8; do
       echo -n "$threads threads: " | log
-      bench onnx "$out/runs/onnx" --engine onnx --threads "$threads" --weights "$out/onnx" \
+      bench onnx "$out/runs/onnx" --engine onnx --threads "$threads" --weights "$weights" \
         speed --window "$window" --passes "$passes" | log
     done
   done

@@ -42,14 +42,20 @@ def si_sdr(estimate, reference) -> float:
 class Stream:
     """The delivered stems for one hop and lookahead."""
 
-    def __init__(self, hop, lookahead, length):
-        self.hop, self.lookahead = hop, lookahead
+    def __init__(self, hop, lookahead, length, shifts=1, inside=False):
+        self.hop, self.lookahead, self.shifts = hop, lookahead, shifts
+        # Inside the lookahead, the fade costs no delay; before it, it costs its length.
+        self.late = CROSSFADE if inside else 0
         self.stems = torch.zeros(6, 2, length)
         ramp = torch.linspace(0, 1, CROSSFADE)
         self.fade = torch.cat([ramp, torch.ones(hop)])
 
+    def offsets(self):
+        """As in the Rust engine: spread over half a second."""
+        return [i * (RATE // 2) // self.shifts for i in range(self.shifts)]
+
     def add(self, stems, window_end):
-        end = window_end - self.lookahead
+        end = window_end - self.lookahead + self.late
         start = end - self.hop - CROSSFADE
         if window_end % self.hop or start < 0:
             return
@@ -71,6 +77,8 @@ def main():
                         help="passes run at their greatest common divisor")
     parser.add_argument("--lookaheads", type=seconds, nargs="+",
                         default=[seconds(x) for x in (0.25, 0.5, 1)])
+    parser.add_argument("--shifts", type=int, nargs="+", default=[1], help="passes to average per hop")
+    parser.add_argument("--inside", action="store_true", help="crossfade inside the lookahead")
     parser.add_argument("--clips", action="store_true", help="also write what is left per removed stem")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--out", type=Path, required=True)
@@ -86,7 +94,7 @@ def main():
 
     with open(args.out / "quality.csv", "w", newline="") as file:
         table = csv.writer(file)
-        table.writerow(["track", "window_s", "hop_s", "lookahead_s"]
+        table.writerow(["track", "window_s", "hop_s", "lookahead_s", "shifts"]
                        + [f"si_sdr_{s}" for s in common.SOURCES]
                        + [f"left_error_db_{s}" for s in REMOVED])
         for path in args.audio:
@@ -118,29 +126,34 @@ def main():
 
             early = torch.nn.functional.pad(mix, (2 * RATE, 0))
             shifted = apply_model(model, early[None], shifts=0, overlap=0.5, device=args.device)[0].cpu()
-            report(("offline", "", ""), shifted[..., 2 * RATE:])
+            report(("offline", "", "", ""), shifted[..., 2 * RATE:])
 
             for window in args.windows:
                 samples = min(seconds(window), lead)
                 model.use_train_segment = False
                 # The delivered part, its crossfade and the lookahead must fit in the window.
-                streams = [Stream(h, l, mix.shape[1])
-                           for h, l in itertools.product(args.hops, args.lookaheads)
+                streams = [Stream(h, l, mix.shape[1], n, args.inside)
+                           for h, l, n in itertools.product(args.hops, args.lookaheads, args.shifts)
                            if h + l + CROSSFADE <= samples]
                 history = torch.nn.functional.pad(mix, (samples, 0))
                 for end in range(step, mix.shape[1] + 1, step):
                     if not any(end % s.hop == 0 for s in streams):
                         continue
-                    with torch.no_grad():
-                        stems = model(history[None, :, end:end + samples].to(args.device))[0].cpu()
+                    passes = {}
+                    for offset in sorted({o for stream in streams for o in stream.offsets()}):
+                        # A shifted window ends in silence.
+                        audio = torch.nn.functional.pad(history[:, end + offset:end + samples], (0, offset))
+                        with torch.no_grad():
+                            stems = model(audio[None].to(args.device))[0].cpu()
+                        passes[offset] = torch.nn.functional.pad(stems, (offset, 0))[..., :samples]
                     for stream in streams:
-                        stream.add(stems, end)
+                        stream.add(sum(passes[o] for o in stream.offsets()) / stream.shifts, end)
 
                 for stream in streams:
                     hop, lookahead = stream.hop / RATE, stream.lookahead / RATE
-                    report((window, hop, lookahead), stream.stems)
+                    report((window, hop, lookahead, stream.shifts), stream.stems)
                     if args.clips:
-                        write_clips(clips / f"w{window:g}_h{hop:g}_l{lookahead:g}", mix, stream.stems, span)
+                        write_clips(clips / f"w{window:g}_h{hop:g}_l{lookahead:g}_s{stream.shifts}", mix, stream.stems, span)
 
 
 def write_clips(folder, mix, stems, span):

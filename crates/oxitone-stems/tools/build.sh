@@ -13,13 +13,13 @@ mkdir -p "$out/bin" "$out/logs"
 declare -A features=(
   [vulkan+both]=vulkan,fusion,autotune [vulkan+fusion]=vulkan,fusion
   [vulkan+autotune]=vulkan,autotune    [vulkan+none]=vulkan
-  [vulkan+patched]=vulkan,autotune
+  [gpu]=gpu
   [cuda+both]=cuda,fusion,autotune     [cuda+fusion]=cuda,fusion
   [cuda+autotune]=cuda,autotune        [cuda+none]=cuda
   [onnx]=onnx
   [cpu+both]=cpu,fusion,autotune       [cpu+none]=cpu
 )
-order=(onnx vulkan+patched vulkan+both cuda+both vulkan+none cuda+none vulkan+fusion cuda+fusion
+order=(gpu onnx vulkan+both cuda+both vulkan+none cuda+none vulkan+fusion cuda+fusion
   vulkan+autotune cuda+autotune cpu+both cpu+none)
 [ $# -gt 0 ] && order=("$@")
 for variant in "${order[@]}"; do
@@ -33,28 +33,13 @@ mkdir -p "$CARGO_HOME" "$HOME"
 export CUDARC_CUDA_VERSION=13010
 cargo fetch --locked || exit 1
 
-# A copy of this crate that uses burn-cubecl without its faulty matmul (D127).
-patched_crate() {
-  local copy=$out/patched
-  rm -rf "$copy"
-  mkdir -p "$copy/app"
-  cp -r src tests Cargo.toml Cargo.lock "$copy/app/"
-  cp -r "$CARGO_HOME"/registry/src/*/burn-cubecl-0.20.1 "$copy/burn-cubecl"
-  patch -s -d "$copy/burn-cubecl" -p1 <patches/burn-cubecl-0.20.1-no-double-unit.patch
-  printf '\n[patch.crates-io]\nburn-cubecl = { path = "../burn-cubecl" }\n' >>"$copy/app/Cargo.toml"
-  echo "$copy/app/Cargo.toml"
-}
-
 failed=0
 for variant in "${order[@]}"; do
   echo "== $variant"
   dir=$out/build/$variant
   rm -rf "$dir"
-  manifest=$PWD/Cargo.toml lock=--locked
-  # The patch changes the copy's lock file.
-  [[ $variant = *+patched ]] && manifest=$(patched_crate) lock=--offline
   start=$SECONDS
-  if cargo build --release $lock --manifest-path "$manifest" --features "${features[$variant]}" --bin stems-bench \
+  if cargo build --release --locked --features "${features[$variant]}" --bin stems-bench \
     --target-dir "$dir" 2>&1 | tee "$out/logs/build-$variant.log" | tail -n 3; then
     took=$((SECONDS - start))
     cp "$dir/release/stems-bench" "$out/bin/stems-bench-$variant"
