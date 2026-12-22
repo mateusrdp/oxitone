@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
 
+env:
+  # With Burn, a debug build would otherwise fill the runner's disk.
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
 jobs:
   check:
     runs-on: ubuntu-latest
