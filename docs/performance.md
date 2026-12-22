@@ -388,6 +388,7 @@ What is left after removing one stem, its error against the offline result relat
 | 3 s, lookahead 0.1 s | −24.8 | −20.7 | −29.0 | −24.6 |
 | 2 s, lookahead 0.25 s | −24.4 | −18.5 | −26.5 | −23.4 |
 
+- By ear (the user, two songs; offline, 5 s and 3 s versions): all sound very reasonable. Piano removal is less effective, as expected, but still very acceptable.
 - The window decides the quality. 5 s is close to 7.8 s; 3 and 2 s are clearly worse.
 - Hops of 0.25, 0.5 and 1 s differ by less than 0.3 dB on average at 5 s.
 - With a hop of 0.1 s everything delivered lies near the window's end, which shows the cost of the lookahead ("Let's Go Fishin'", 10 s, 5 s window): against 0.25 s, a lookahead of 0.1 s loses up to 0.9 dB per stem, 0.05 s up to 2.0 dB, and none up to 3.6 dB.
@@ -420,4 +421,3 @@ Burn 0.20 declares Rust 1.89 and `ort` 2.0.0-rc.15 declares 1.92; neither was tr
 - Hours of continuous running, and the GPU while a game or video uses it.
 - Quality against true stems: the reference is the model's own offline output.
 - The 7.8 s window at lookaheads under 0.25 s, and a 0.1 s hop on more than one track.
-- By ear: the clips have not been judged yet.

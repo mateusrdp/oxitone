@@ -848,7 +848,7 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Decision:** hop 0.25 s for CUDA, 0.5 s for Vulkan and 1.05 s for the CPU with ONNX Runtime, with 70 % of the hop reserved for the pass. The delay is then 0.53, 0.95 and 1.9 s.
 - **Alternatives:** 7.8 s (about 1 dB better, Vulkan's delay grows to about 1.5 s); 3 s (2.5 dB worse; on the CPU the delay falls to about 1.1 s).
 - **Reason:** the shortest delay before quality falls off: a 5 s window loses 3.7 dB on average against offline separation, a 3 s window 6.2 dB. The 99th percentile pass stays below 70 % of the hop on the measured machine.
-- **Consequence:** calculated from pass times, not measured in a stream. Other machines need the calibration planned for M18. The clips have not been judged by ear yet, which may still change the window.
+- **Consequence:** calculated from pass times, not measured in a stream. Other machines need the calibration planned for M18. The user listened to the clips and agreed with these settings.
 
 ## D130: ONNX Runtime on the CPU, and no engine loads at start-up
 - **Decision:** the CPU fallback runs on ONNX Runtime. The app never loads an engine, its library or the model when it starts: that happens in the background once the plugin is switched on, while the original keeps playing.

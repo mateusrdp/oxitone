@@ -22,7 +22,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M14 | done: compressor (PR into develop, stacked on PR #38) |
 | M15 | done: noise reduction (PR into develop, stacked on PR #39) |
 | M16 | mic auto gain and compressor (PR into develop, stacked on PR #40) |
-| M17 | measured: stem removal is feasible, recommendation go (decisions D126 to D132); open: the listening test, for the defaults |
+| M17 | done: stem removal is feasible, go (decisions D126 to D132) |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -424,9 +424,9 @@ Met by:
 - **Correctness:** `tools/measure.sh compare` with the real weights on two tracks, table in `docs/performance.md`. Vulkan with D127's patch stays within 4e-6 and ONNX Runtime within 1e-4 at every window. **Not met by CUDA** (up to 3.1e-3); it is offered all the same (D126).
 - **Speed and memory:** `stems-bench speed` on an RTX 3080 Ti and an i7-14700KF. At 5 s, medians of 123 ms (CUDA), 280 ms (Vulkan) and 586 ms (ONNX Runtime).
 - **Streaming quality:** `tools/stream.py` on three tracks, against offline separation.
+- **Listening test:** the user found all clips very reasonable, piano less effective but still very acceptable, and agreed with the 5 s default.
 - **Build cost:** `tools/build.sh`.
 - **Choice:** CUDA and Vulkan, with ONNX Runtime on the CPU as the fallback. 5 s window, 0.1 s lookahead, for a calculated delay of 0.53, 0.95 and 1.9 s (D126, D129, D130).
 
 Open:
-- The listening test, which now only sets the defaults (D131, D132).
 - How the CPU engine gets its model on a user's machine: the ONNX files are exported from the weights with Python, one per window length, and cannot be shipped because of the weights' licence.
