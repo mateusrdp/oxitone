@@ -92,7 +92,7 @@ impl StemRemovalView {
         let (text, notice) = match self.failure.borrow().as_ref() {
             _ if downloading => ("Downloading the model…".into(), StemNotice::Busy),
             Some(error) if missing => (format!("Download failed: {error}"), StemNotice::Error),
-            _ if missing => ("The model is missing.".into(), StemNotice::Warning),
+            _ if missing => describe(&Status::ModelMissing, &settings),
             _ => describe(&status, &settings),
         };
         ui.set_status(text.into());
@@ -149,7 +149,10 @@ fn describe(status: &Status, settings: &StemSettings) -> (String, StemNotice) {
             "Off. The engine is loaded when the plugin is switched on.".into(),
             StemNotice::Quiet,
         ),
-        Status::ModelMissing => ("The model is missing.".into(), StemNotice::Warning),
+        Status::ModelMissing => (
+            "The model is missing. The original plays.".into(),
+            StemNotice::Warning,
+        ),
         Status::Loading(EngineKind::Cuda) => (
             format!("Loading CUDA. The first start can take up to 9 minutes. {original}"),
             StemNotice::Busy,
