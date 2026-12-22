@@ -300,7 +300,7 @@ impl Worker {
             let step = catch_unwind(AssertUnwindSafe(|| self.step()));
             let failure = match step {
                 Ok(result) => result.err(),
-                Err(panic) => Some(Error::Engine(panic_text(&*panic))),
+                Err(panic) => Some(Error::from_panic(&panic_text(&*panic))),
             };
             if let Some(error) = failure {
                 self.stream = None;
@@ -356,6 +356,12 @@ impl Worker {
             self.stream = None;
             if self.engine.is_some() {
                 self.unload();
+                // glibc keeps hundreds of megabytes of what an engine freed.
+                #[cfg(target_env = "gnu")]
+                // SAFETY: may be called at any time from any thread.
+                unsafe {
+                    libc::malloc_trim(0)
+                };
                 (self.events)(Event::Released);
             }
             return Ok(());

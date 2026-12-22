@@ -39,8 +39,13 @@ impl<B: Backend> BurnEngine<B> {
 impl<B: Backend> Drop for BurnEngine<B> {
     fn drop(&mut self) {
         self.model = None;
-        B::memory_cleanup(&self.device);
         let _ = B::sync(&self.device);
+        // CubeCL frees what is queued before it empties its pools, so the
+        // first call only queues most of the memory.
+        for _ in 0..2 {
+            B::memory_cleanup(&self.device);
+            let _ = B::sync(&self.device);
+        }
     }
 }
 

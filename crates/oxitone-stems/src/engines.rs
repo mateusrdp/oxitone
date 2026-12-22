@@ -199,7 +199,7 @@ mod gpu {
         });
         match found {
             true => Ok(device),
-            false => Err(Error::Engine("there is no GPU with Vulkan".into())),
+            false => Err(Error::NoCard("a graphics card with a Vulkan driver")),
         }
     }
 }

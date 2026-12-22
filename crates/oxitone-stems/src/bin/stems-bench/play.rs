@@ -150,6 +150,11 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
                     log += &format!("{end:.3} {:.4}\n", time.as_secs_f64());
                 }
                 Event::Failed(error) => return Err(error),
+                Event::Calibrated { hop_s } => {
+                    println!("{:.1} s: calibrated", start.elapsed().as_secs_f64());
+                    settings.hop_s = hop_s;
+                    remover.set_settings(settings)?;
+                }
                 event @ Event::Running(_) => {
                     running_since = Some(Instant::now());
                     println!("{:.1} s: {event:?}", start.elapsed().as_secs_f64());

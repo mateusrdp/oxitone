@@ -382,7 +382,12 @@ impl StemHost {
         let status = match event {
             Event::Pass(_) => return,
             Event::Late(count) => {
-                log::warn!("stem removal: late, {count} times so far");
+                // Several a second when the hop is far too short.
+                let level = match count.is_power_of_two() {
+                    true => log::Level::Warn,
+                    false => log::Level::Debug,
+                };
+                log::log!(level, "stem removal: late, {count} times so far");
                 return;
             }
             Event::Released => {

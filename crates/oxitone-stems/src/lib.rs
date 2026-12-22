@@ -46,12 +46,16 @@ pub const STEMS: [&str; 6] = ["drums", "bass", "other", "vocals", "guitar", "pia
 pub enum Error {
     #[error("the model has not been downloaded")]
     NoModel,
-    #[error("weights: {0}")]
+    #[error("the model file is damaged ({0}); delete it to download it again")]
     Weights(String),
     #[error("engine: {0}")]
     Engine(String),
     #[error("CUDA cannot be used: {0}")]
     NoCuda(&'static str),
+    #[error("{0} was not found")]
+    NoCard(&'static str),
+    #[error("the graphics card is out of memory")]
+    CardMemory,
     #[error("ONNX Runtime was not found{0}")]
     NoOnnxRuntime(String),
     #[error("the engine gives wrong results on this machine (error {0:.1e})")]
@@ -66,4 +70,34 @@ pub enum Error {
     Demucs(#[from] demucs_core::DemucsError),
 }
 
+impl Error {
+    /// CubeCL reports by panicking, with the driver's words in the text.
+    fn from_panic(text: &str) -> Self {
+        let has = |parts: &[&str]| parts.iter().any(|part| text.contains(part));
+        if has(&["can't allocate buffer", "OUT_OF_MEMORY", "out of memory"]) {
+            Self::CardMemory
+        } else if has(&["CUDA_ERROR_NO_DEVICE"]) {
+            Self::NoCard("an Nvidia card")
+        } else if has(&["No possible adapter"]) {
+            Self::NoCard("a graphics card with a Vulkan driver")
+        } else {
+            Self::Engine(text.into())
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod error_tests {
+    use super::Error;
+
+    #[test]
+    fn panics_become_reasons() {
+        let reason = |text| Error::from_panic(text).to_string();
+        let full = "called `Result::unwrap()` on an `Err` value: can't allocate buffer of size: 7";
+        assert_eq!(reason(full), "the graphics card is out of memory");
+        assert!(reason("DriverError(CUDA_ERROR_NO_DEVICE, ..)").contains("Nvidia"));
+        assert_eq!(reason("device lost"), "engine: device lost");
+    }
+}
