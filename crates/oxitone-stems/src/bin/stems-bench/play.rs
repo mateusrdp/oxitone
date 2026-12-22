@@ -34,6 +34,12 @@ pub struct Play {
     crossfade: Option<f64>,
     #[arg(long)]
     shifts: Option<usize>,
+    /// Finds the shortest hop first, and goes on with it.
+    #[arg(long)]
+    calibrate: bool,
+    /// Writes every pass's end and length in seconds to this file.
+    #[arg(long)]
+    times: Option<PathBuf>,
     /// Changes one setting every this many seconds.
     #[arg(long)]
     change_every: Option<f64>,
@@ -68,6 +74,9 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
         timing.delay_s() * 1e3
     );
 
+    if args.calibrate {
+        remover.calibrate();
+    }
     let block_time = args.block as f64 / f64::from(args.rate);
     let blocks = (args.seconds / block_time) as usize;
     // The last seconds of input and output, to measure the delay with.
@@ -75,6 +84,7 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
     let (mut heard, mut given) = (Vec::new(), Vec::new());
     let (mut times, mut all) = (PassTimes::default(), Vec::new());
     let (mut slowest, mut audio_thread_late) = (Duration::ZERO, 0);
+    let mut log = String::new();
     let mut largest_step = 0f32;
     let mut last = None;
     let mut changes = 0;
@@ -106,6 +116,8 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
                 Event::Pass(time) => {
                     times.add(time);
                     all.push(time);
+                    let end = start.elapsed().as_secs_f64();
+                    log += &format!("{end:.3} {:.4}\n", time.as_secs_f64());
                 }
                 Event::Failed(error) => return Err(error),
                 event => println!("{:.1} s: {event:?}", start.elapsed().as_secs_f64()),
@@ -133,6 +145,9 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
         }
     }
 
+    if let Some(path) = &args.times {
+        std::fs::write(path, log)?;
+    }
     all.sort();
     let ms = |time: Duration| time.as_secs_f64() * 1e3;
     let at = |share: f64| ms(all[((all.len() - 1) as f64 * share) as usize]);

@@ -14,6 +14,7 @@ use oxitone_stems::{
 /// Delivers the input as the first stem, times a factor, and silence as the others.
 struct Model {
     factor: f32,
+    /// Passes begun.
     passes: Arc<AtomicU64>,
     /// If set, a pass waits here first.
     gate: Option<Arc<Mutex<Receiver<()>>>>,
@@ -21,10 +22,10 @@ struct Model {
 
 impl Engine for Model {
     fn run(&mut self, mut spectrum: Vec<f32>, wave: Vec<f32>, _samples: usize) -> Result<Spectrum> {
+        self.passes.fetch_add(1, Ordering::Relaxed);
         if let Some(gate) = &self.gate {
             let _ = gate.lock().unwrap().recv();
         }
-        self.passes.fetch_add(1, Ordering::Relaxed);
         let (spectrum_len, wave_len) = (spectrum.len(), wave.len());
         spectrum.iter_mut().for_each(|value| *value *= self.factor);
         spectrum.resize(spectrum_len * STEMS.len(), 0.0);
@@ -186,9 +187,22 @@ fn largest(audio: &[[f32; 2]]) -> f32 {
 #[test]
 fn silent_stems_leave_the_input_delayed_by_exactly_the_reported_latency() {
     for (rate, block) in [(48_000, 1024), (44_100, 441), (96_000, 256), (48_000, 5000)] {
-        let mut player = Player::new(format(rate, block), quick(), 0.0);
+        let passes = Arc::new(AtomicU64::new(0));
+        let (open, gate): (Sender<()>, _) = channel();
+        let counter = passes.clone();
+        let loader: Loader = Box::new(move |_, _| {
+            let _ = gate.recv();
+            Ok(Box::new(Model {
+                factor: 0.0,
+                passes: counter.clone(),
+                gate: None,
+            }))
+        });
+        let mut player = Player::with_loader(format(rate, block), quick(), passes, loader);
         (0..STEMS.len()).for_each(|stem| player.remover.set_amount(stem, 1.0));
+        // While the engine loads.
         let mut out = player.play(&noise, 0.3);
+        open.send(()).unwrap();
         player.wait_until_running();
         out.extend(player.play(&noise, 2.5));
         let delay = player.remover.delay();
@@ -265,8 +279,12 @@ fn a_late_worker_fades_to_the_original_at_the_same_delay_and_back() {
 
     // No pass finishes now. The original has to be back, unchanged, once the
     // finished stems are used up.
-    player.due = usize::MAX;
-    let stuck = player.play(&tone, 1.5);
+    let due = std::mem::replace(&mut player.due, usize::MAX);
+    let mut stuck = player.play(&tone, 0.3);
+    while player.passes.load(Ordering::Relaxed) < 7 {
+        std::thread::yield_now();
+    }
+    stuck.extend(player.play(&tone, 1.2));
     assert_eq!(player.remover.late_hops(), 1);
     let (delay, first) = (player.remover.delay(), player.played - 48_000 / 2);
     for (i, out) in stuck[stuck.len() - 48_000 / 2..].iter().enumerate() {
@@ -276,8 +294,10 @@ fn a_late_worker_fades_to_the_original_at_the_same_delay_and_back() {
 
     // One pass catches up with everything that was missed.
     (0..1000).for_each(|_| open.send(()).unwrap());
-    while !matches!(player.event(), Event::Pass(_) | Event::Running(_)) {}
-    std::thread::sleep(Duration::from_millis(300));
+    // The pass that was stuck, and the one that catches up.
+    (0..2).for_each(|_| while !matches!(player.event(), Event::Pass(_)) {});
+    let hop = player.timing.hop();
+    player.due = due + ((player.played - due) / hop + 1) * hop;
     out.extend(player.play(&tone, 0.2));
     assert!(
         largest(&player.play(&tone, 0.05)) < 2e-3,
@@ -409,4 +429,33 @@ fn a_failing_engine_leaves_the_original_and_new_settings_recover() {
     });
     player.play(&tone, 1.0);
     assert!(largest(&player.play(&tone, 0.5)) < 2e-3);
+}
+
+#[test]
+fn a_calibration_changes_to_the_hop_that_the_machine_allows() {
+    // Long, so that a slow machine finds a shorter one too.
+    let settings = Settings {
+        hop_s: 1.2,
+        ..quick()
+    };
+    let mut player = Player::new(format(48_000, 512), settings, 1.0);
+    player.wait_until_running();
+    let before = player.timing.hop_s();
+    player.remover.set_amount(0, 1.0);
+    player.remover.calibrate();
+    player.play(&tone, before * 99.5);
+    // The 100th pass ends it.
+    player.due = usize::MAX;
+    player.play(&tone, before);
+    let settings = loop {
+        if let Event::Calibrated(settings) = player.event() {
+            break settings;
+        }
+    };
+    player.wait_until_running();
+    assert!((player.timing.hop_s() - settings.hop_s).abs() < 1e-9);
+    assert!(player.timing.hop_s() < before, "{settings:?}");
+    player.play(&tone, 1.0);
+    assert_eq!(player.remover.delay(), player.timing.delay());
+    assert!(largest(&player.play(&tone, 0.2)) < 2e-3);
 }

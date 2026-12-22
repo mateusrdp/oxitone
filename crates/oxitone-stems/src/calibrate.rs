@@ -12,6 +12,8 @@ impl PassTimes {
     /// the slowest.
     const KEPT: usize = 200;
     pub(crate) const ENOUGH: usize = 20;
+    /// What a calibration waits for.
+    pub(crate) const CALIBRATION: usize = 100;
 
     pub fn add(&mut self, time: Duration) {
         if self.0.len() == Self::KEPT {

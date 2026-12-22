@@ -12,6 +12,9 @@ pub const PASS_SHARE: f64 = 0.7;
 /// How far apart the first and last of the shifted passes are.
 pub const SHIFT_RANGE: usize = SAMPLE_RATE as usize / 2;
 
+const SHORTEST_HOP_S: f64 = 0.05;
+const LONGEST_HOP_S: f64 = 3.0;
+
 /// How long the output takes to fade between the original and the result.
 pub(crate) const LATE_FADE_S: f64 = 0.01;
 
@@ -76,7 +79,7 @@ pub enum SettingsError {
     Lookahead,
     #[error("the crossfade has to be between 0 and the lookahead")]
     Crossfade,
-    #[error("shifts have to be between 1 and 8")]
+    #[error("shifts have to be between 1 and 4")]
     Shifts,
     #[error("hop and lookahead do not fit into the window")]
     TooLong,
@@ -116,7 +119,7 @@ impl Timing {
         if !WINDOWS.contains(&settings.window) {
             return Err(SettingsError::Window);
         }
-        if !(0.05..=3.0).contains(&settings.hop_s) {
+        if !(SHORTEST_HOP_S..=LONGEST_HOP_S).contains(&settings.hop_s) {
             return Err(SettingsError::Hop);
         }
         if !(0.0..=1.0).contains(&settings.lookahead_s) {
@@ -125,7 +128,7 @@ impl Timing {
         if !(0.0..=settings.lookahead_s).contains(&settings.crossfade_s) {
             return Err(SettingsError::Crossfade);
         }
-        if !(1..=8).contains(&settings.shifts) {
+        if !(1..=4).contains(&settings.shifts) {
             return Err(SettingsError::Shifts);
         }
         let unit_s = unit as f64 / rate as f64;
@@ -182,6 +185,13 @@ impl Timing {
         self.hop() as f64 / f64::from(self.rate)
     }
 
+    /// The next hop these settings can have that is no shorter than `seconds`.
+    pub(crate) fn hop_from(&self, seconds: f64) -> f64 {
+        let unit_s = self.unit as f64 / f64::from(self.rate);
+        let units = (seconds.clamp(SHORTEST_HOP_S, LONGEST_HOP_S - unit_s) / unit_s).ceil();
+        units.min(self.longest_run() as f64) * unit_s
+    }
+
     /// The most units one pass can deliver.
     pub(crate) fn longest_run(&self) -> usize {
         let shifted = if self.shifts > 1 { SHIFT_RANGE } else { 0 };
@@ -229,6 +239,30 @@ mod tests {
         // 38 and 8 blocks of 640 frames.
         assert_eq!(timing.hop(), 24_320);
         assert_eq!(timing.delay(), 24_320 + 5_120 + 17_024 + 640 + 480 + 1024);
+    }
+
+    #[test]
+    fn a_calibrated_hop_is_rounded_up_and_accepted() {
+        let settings = Settings::new(EngineKind::Vulkan);
+        let timing = Timing::new(FORMAT, &settings).unwrap();
+        for seconds in [0.0, 0.21, 0.5, 2.9, 100.0] {
+            let hop_s = timing.hop_from(seconds);
+            let hop = Timing::new(FORMAT, &Settings { hop_s, ..settings }).unwrap();
+            assert!((hop.hop_s() - hop_s).abs() < 1e-9, "{seconds}");
+            let short = Settings {
+                window: WINDOWS[0],
+                hop_s: 0.5,
+                ..settings
+            };
+            let short = Timing::new(FORMAT, &short).unwrap().hop_from(seconds);
+            let settings = Settings {
+                window: WINDOWS[0],
+                hop_s: short,
+                ..settings
+            };
+            assert!(Timing::new(FORMAT, &settings).is_ok(), "{seconds}");
+            assert!(hop_s >= seconds.min(2.9) && hop_s < seconds.max(0.05) + 0.0134);
+        }
     }
 
     #[test]

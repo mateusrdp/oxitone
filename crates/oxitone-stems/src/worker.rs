@@ -36,12 +36,15 @@ pub enum Event {
     /// The 99th percentile pass takes more than its share of the hop. The hop
     /// given is the shortest that this machine keeps up with.
     TooSlow { shortest_hop_s: f64 },
+    /// A calibration is done, and these settings are taken into use.
+    Calibrated(Settings),
     /// The original plays until new settings arrive.
     Failed(Error),
 }
 
 struct Control {
     settings: Mutex<Option<Settings>>,
+    calibrate: AtomicBool,
     quit: AtomicBool,
 }
 
@@ -77,6 +80,7 @@ impl StemRemover {
         });
         let control = Arc::new(Control {
             settings: Mutex::new(Some(settings)),
+            calibrate: AtomicBool::new(false),
             quit: AtomicBool::new(false),
         });
         let (sender, receiver) = handover();
@@ -100,6 +104,7 @@ impl StemRemover {
                 events: Box::new(events),
                 engine: None,
                 stream: None,
+                calibrating: false,
             };
             worker.run();
         };
@@ -124,6 +129,14 @@ impl StemRemover {
         *lock(&self.control.settings) = Some(settings);
         self.wake.wake();
         Ok(timing)
+    }
+
+    /// Times the next 100 passes, then changes to the shortest hop this machine
+    /// keeps up with. The passes are those of the stream, because on their own,
+    /// without the pauses between hops, they are faster. New settings cancel it.
+    pub fn calibrate(&self) {
+        self.control.calibrate.store(true, Ordering::Release);
+        self.wake.wake();
     }
 
     /// How much of a stem is removed, from 0 to 1. Takes effect at once, as a
@@ -190,6 +203,7 @@ struct Worker {
     events: Box<dyn FnMut(Event) + Send>,
     engine: Option<LoadedEngine>,
     stream: Option<Stream>,
+    calibrating: bool,
 }
 
 impl Worker {
@@ -220,6 +234,7 @@ impl Worker {
     fn step(&mut self) -> Result<()> {
         // What is due comes first, so that a change does not make it late.
         self.hops()?;
+        self.calibrate();
         let Some(settings) = lock(&self.control.settings).take() else {
             return Ok(());
         };
@@ -239,14 +254,36 @@ impl Worker {
                 return Ok(());
             }
         }
-        self.start(timing)
+        self.calibrating = false;
+        self.start(timing, settings)
     }
 
-    fn start(&mut self, timing: Timing) -> Result<()> {
+    fn calibrate(&mut self) {
+        let Some(stream) = &mut self.stream else {
+            return;
+        };
+        if self.control.calibrate.swap(false, Ordering::AcqRel) {
+            stream.times = PassTimes::default();
+            self.calibrating = true;
+        }
+        if self.calibrating && stream.times.len() >= PassTimes::CALIBRATION {
+            self.calibrating = false;
+            let hop_s = stream.timing.hop_from(stream.times.shortest_hop_s());
+            let settings = Settings {
+                hop_s,
+                ..stream.settings
+            };
+            (self.events)(Event::Calibrated(settings));
+            // Settings from the user that came meanwhile matter more.
+            lock(&self.control.settings).get_or_insert(settings);
+        }
+    }
+
+    fn start(&mut self, timing: Timing, settings: Settings) -> Result<()> {
         let Some(engine) = &mut self.engine else {
             return Ok(());
         };
-        let stream = Stream::start(&self.input, timing, &mut engine.separator)?;
+        let stream = Stream::start(&self.input, timing, settings, &mut engine.separator)?;
         let tap = Tap::new(&timing, Some(stream.stems.clone()), stream.next_wake());
         self.taps.send(Box::new(tap));
         self.stream = Some(stream);
@@ -274,8 +311,8 @@ impl Worker {
                 stream.slow = slow;
             }
             Progress::TooFarBehind => {
-                let timing = stream.timing;
-                self.start(timing)?;
+                let (timing, settings) = (stream.timing, stream.settings);
+                self.start(timing, settings)?;
             }
         }
         Ok(())
@@ -291,6 +328,7 @@ enum Progress {
 /// The worker's side of one set of settings.
 struct Stream {
     timing: Timing,
+    settings: Settings,
     down: Blocks,
     up: Blocks,
     hops: Hops,
@@ -307,6 +345,7 @@ impl Stream {
     fn start(
         input: &Ring,
         timing: Timing,
+        settings: Settings,
         separator: &mut Separator<Box<dyn Engine>>,
     ) -> Result<Self> {
         let unit = timing.unit;
@@ -318,6 +357,7 @@ impl Stream {
         let capacity = 2 * (timing.delay() + timing.hop()) + (run + 1) * unit;
         let mut stream = Self {
             timing,
+            settings,
             down: Blocks::new(unit, timing.unit_44k, 2)?,
             up: Blocks::new(timing.unit_44k, unit, STEM_CHANNELS)?,
             hops: Hops::new(&timing),

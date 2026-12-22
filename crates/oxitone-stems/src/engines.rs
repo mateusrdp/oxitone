@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 
 use crate::{Engine, EngineKind, Error, Loader, Result, Separator, selftest};
 
+/// Around the 20th pass on Vulkan, some take twice as long as usual, once per
+/// process. That should not happen while audio depends on them.
+const VULKAN_WARM_UP: usize = 30;
+
 /// Where the engines find what they need.
 #[derive(Clone, Debug)]
 pub struct Engines {
@@ -25,6 +29,12 @@ impl Engines {
         let engine = self.load_untested(kind, window)?;
         let mut separator = Separator::new(engine);
         selftest::check(&mut separator, window)?;
+        if kind == EngineKind::Vulkan {
+            let [left, right] = selftest::signal(window);
+            for _ in 0..VULKAN_WARM_UP {
+                separator.separate(&left, &right)?;
+            }
+        }
         Ok(separator.into_engine())
     }
 

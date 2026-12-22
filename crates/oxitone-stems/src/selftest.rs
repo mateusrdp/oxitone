@@ -5,8 +5,9 @@
 
 use crate::{Engine, Error, Result, STEMS, Separator, StemAudio, TRAINED_WINDOW};
 
-/// Largest accepted error of a stem.
-const LIMIT: f32 = 2e-3;
+/// Largest accepted error of a stem. CUDA stays below 1.5e-4 and Vulkan below
+/// 1e-7; the faulty kernel gives 1.8e-3 at 7.8 s and 3e-3 at 2 s.
+const LIMIT: f32 = 5e-4;
 const BLOCK: usize = 1024;
 
 /// Chords, a bass line, noise bursts and a gliding voice, so that every stem
