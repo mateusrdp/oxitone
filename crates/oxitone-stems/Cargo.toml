@@ -16,16 +16,24 @@ clap = { version = "4", features = ["derive"] }
 half = "2"
 safetensors = "0.5"
 thiserror = "2"
+libc = "0.2"
+# The hand-over of state to the audio thread.
+oxitone-core = { path = "../oxitone-core" }
+rubato = { version = "5.1", default-features = false, features = ["fft_resampler"] }
 # Loads libonnxruntime at run time: the crate's own download is not used.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"], optional = true }
+# Only for its configuration, which Burn does not pass on.
+cubecl = { version = "=0.9.0", default-features = false, features = ["std"], optional = true }
 
 [features]
 # Each engine is optional, so that a build only carries what it measures.
 default = []
 ndarray = ["burn/ndarray", "burn/simd", "dep:burn-ndarray"]
 cpu = ["burn/cpu"]
-vulkan = ["burn/vulkan"]
-cuda = ["burn/cuda"]
+vulkan = ["burn/vulkan", "dep:cubecl"]
+cuda = ["burn/cuda", "dep:cubecl"]
+# Both GPU engines, picked at run time.
+gpu = ["vulkan", "cuda", "autotune"]
 fusion = ["burn/fusion"]
 autotune = ["burn/autotune"]
 onnx = ["dep:ort"]
@@ -43,6 +51,12 @@ all = { level = "warn", priority = -1 }
 [profile.release]
 lto = true
 codegen-units = 1
+
+# burn-cubecl 0.20.1 without its faulty matmul (D127). The app needs the same
+# lines in its own workspace, because a dependency's patches are ignored.
+[patch.crates-io]
+burn-cubecl = { path = "vendor/burn-cubecl" }
+cubecl-wgpu = { path = "vendor/cubecl-wgpu" }
 
 # Kept out of the app's workspace.
 [workspace]
