@@ -1,27 +1,35 @@
 //! Measures the engines and compares them with the official code. Not part of
 //! the app.
 
+mod play;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use oxitone_stems::{BurnEngine, Engine, Error, Result, SAMPLE_RATE, STEMS, Separator, StemAudio};
+use oxitone_stems::{
+    BurnEngine, Engine, EngineKind, Engines, Error, Result, SAMPLE_RATE, STEMS, Separator,
+    Settings, StemAudio, WINDOWS, prepare_environment, selftest,
+};
 use safetensors::SafeTensors;
 
 #[derive(Parser)]
 struct Args {
     #[arg(long, value_enum)]
-    engine: EngineKind,
+    engine: Kind,
     /// GPU engines only.
     #[arg(long, value_enum, default_value = "f32")]
     precision: Precision,
     /// ONNX Runtime only; Burn's CPU backends use every core.
     #[arg(long, default_value_t = std::thread::available_parallelism().map_or(1, |n| n.get()))]
     threads: usize,
-    /// The safetensors file, or for `onnx` the folder written by `export_onnx.py`.
+    /// The author's safetensors file.
     #[arg(long)]
     weights: PathBuf,
+    /// Where `self-test` and `play` keep tuning results and compiled kernels.
+    #[arg(long, default_value = "target/m18/cache")]
+    cache: PathBuf,
     #[command(subcommand)]
     command: Task,
 }
@@ -39,10 +47,21 @@ enum Task {
         #[arg(long, default_value_t = 100)]
         passes: usize,
     },
+    /// Loads an engine as the app would and prints its error.
+    SelfTest {
+        #[arg(long, default_value_t = 220_500)]
+        window: usize,
+    },
+    /// Writes the self-test's signal for `reference.py`.
+    TestSignal { out: PathBuf },
+    /// Writes the self-test's stored results from the files of `reference.py`.
+    Signatures { references: PathBuf, out: PathBuf },
+    /// Streams a file in real time.
+    Play(play::Play),
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
-enum EngineKind {
+enum Kind {
     Ndarray,
     Cpu,
     Vulkan,
@@ -58,9 +77,20 @@ enum Precision {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    let cache = std::path::absolute(&args.cache)?;
+    // SAFETY: no thread was started yet.
+    unsafe { prepare_environment(&cache) };
+    let engines = Engines {
+        weights: args.weights.clone(),
+        cache,
+    };
     match &args.command {
         Task::Compare { references } => compare(&args, references),
         Task::Speed { window, passes } => speed(&args, *window, *passes),
+        Task::SelfTest { window } => self_test(&args, &engines, *window),
+        Task::TestSignal { out } => test_signal(out),
+        Task::Signatures { references, out } => signatures(references, out),
+        Task::Play(task) => play::play(task, engines, Settings::new(args.engine.shipped()?)),
     }
 }
 
@@ -68,30 +98,27 @@ fn load(args: &Args, window: usize) -> Result<Separator<Box<dyn Engine>>> {
     Ok(Separator::new(engine(args, window)?))
 }
 
-/// `window` picks the ONNX file, which is exported for one length.
+/// `window` picks the ONNX network, which is exported for one length.
 fn engine(args: &Args, window: usize) -> Result<Box<dyn Engine>> {
     match (args.engine, args.precision) {
         #[cfg(feature = "ndarray")]
-        (EngineKind::Ndarray, Precision::F32) => burn::<burn::backend::NdArray<f32>>(&args.weights),
+        (Kind::Ndarray, Precision::F32) => burn::<burn::backend::NdArray<f32>>(&args.weights),
         #[cfg(feature = "cpu")]
-        (EngineKind::Cpu, Precision::F32) => burn::<burn::backend::Cpu<f32, i32>>(&args.weights),
+        (Kind::Cpu, Precision::F32) => burn::<burn::backend::Cpu<f32, i32>>(&args.weights),
         #[cfg(feature = "vulkan")]
-        (EngineKind::Vulkan, Precision::F32) => {
-            burn::<burn::backend::Vulkan<f32, i32>>(&args.weights)
-        }
+        (Kind::Vulkan, Precision::F32) => burn::<burn::backend::Vulkan<f32, i32>>(&args.weights),
         #[cfg(feature = "vulkan")]
-        (EngineKind::Vulkan, Precision::F16) => {
+        (Kind::Vulkan, Precision::F16) => {
             burn::<burn::backend::Vulkan<half::f16, i32>>(&args.weights)
         }
         #[cfg(feature = "cuda")]
-        (EngineKind::Cuda, Precision::F32) => burn::<burn::backend::Cuda<f32, i32>>(&args.weights),
+        (Kind::Cuda, Precision::F32) => burn::<burn::backend::Cuda<f32, i32>>(&args.weights),
         #[cfg(feature = "cuda")]
-        (EngineKind::Cuda, Precision::F16) => {
-            burn::<burn::backend::Cuda<half::f16, i32>>(&args.weights)
-        }
+        (Kind::Cuda, Precision::F16) => burn::<burn::backend::Cuda<half::f16, i32>>(&args.weights),
         #[cfg(feature = "onnx")]
-        (EngineKind::Onnx, Precision::F32) => Ok(Box::new(oxitone_stems::OnnxEngine::new(
-            &args.weights.join(format!("{window}.onnx")),
+        (Kind::Onnx, Precision::F32) => Ok(Box::new(oxitone_stems::OnnxEngine::new(
+            &read(&args.weights)?,
+            window,
             args.threads,
         )?)),
         (engine, precision) => Err(Error::Engine(format!(
@@ -115,20 +142,88 @@ fn read(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path).map_err(|e| Error::Weights(format!("{}: {e}", path.display())))
 }
 
+impl Kind {
+    fn shipped(self) -> Result<EngineKind> {
+        match self {
+            Kind::Cuda => Ok(EngineKind::Cuda),
+            Kind::Vulkan => Ok(EngineKind::Vulkan),
+            Kind::Onnx => Ok(EngineKind::Cpu),
+            _ => Err(Error::Engine(format!("{self:?} is only for measurements"))),
+        }
+    }
+}
+
+fn self_test(args: &Args, engines: &Engines, window: usize) -> Result<()> {
+    let start = Instant::now();
+    let engine = engines.load_untested(args.engine.shipped()?, window)?;
+    let loading = start.elapsed();
+    let start = Instant::now();
+    let error = selftest::check(&mut Separator::new(engine), window)?;
+    println!(
+        "{:?} {window}: error {error:.1e}, load {:.2} s, first pass {:.2} s",
+        args.engine,
+        loading.as_secs_f64(),
+        start.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+/// A WAV with 32-bit floats per window.
+fn test_signal(out: &Path) -> Result<()> {
+    std::fs::create_dir_all(out)?;
+    for window in WINDOWS {
+        let [left, right] = selftest::signal(window);
+        let size = (window * 8) as u32;
+        let mut file = Vec::new();
+        file.extend(b"RIFF");
+        file.extend((36 + size).to_le_bytes());
+        file.extend(b"WAVEfmt \x10\0\0\0\x03\0\x02\0");
+        file.extend(SAMPLE_RATE.to_le_bytes());
+        file.extend((SAMPLE_RATE * 8).to_le_bytes());
+        file.extend(b"\x08\0\x20\0data");
+        file.extend(size.to_le_bytes());
+        let frames = left.iter().zip(&right);
+        file.extend(frames.flat_map(|(l, r)| [l.to_le_bytes(), r.to_le_bytes()].concat()));
+        std::fs::write(out.join(format!("{window}.wav")), file)?;
+    }
+    Ok(())
+}
+
+fn signatures(references: &Path, out: &Path) -> Result<()> {
+    for window in WINDOWS {
+        let (_, stems) = reference(&references.join(format!("{window}.safetensors")))?;
+        let stems: Vec<_> = stems
+            .chunks_exact(2 * window)
+            .map(|stem| StemAudio {
+                left: stem[..window].to_vec(),
+                right: stem[window..].to_vec(),
+            })
+            .collect();
+        let signature = selftest::signature(&stems);
+        let bytes: Vec<u8> = signature.iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(out.join(format!("{window}.f32")), bytes)?;
+    }
+    Ok(())
+}
+
+/// Input and stems of a file written by `reference.py`.
+fn reference(path: &Path) -> Result<(Vec<f32>, Vec<f32>)> {
+    let file = read(path)?;
+    let tensors = SafeTensors::deserialize(&file).map_err(|e| Error::Weights(e.to_string()))?;
+    let floats = |name: &str| -> Result<Vec<f32>> {
+        let view = tensors
+            .tensor(name)
+            .map_err(|e| Error::Weights(e.to_string()))?;
+        let bytes = view.data().as_chunks::<4>().0;
+        Ok(bytes.iter().map(|b| f32::from_le_bytes(*b)).collect())
+    };
+    Ok((floats("mix")?, floats("stems")?))
+}
+
 fn compare(args: &Args, references: &[PathBuf]) -> Result<()> {
     let mut worst = 0.0f32;
     for path in references {
-        let file = read(path)?;
-        let tensors = SafeTensors::deserialize(&file).map_err(|e| Error::Weights(e.to_string()))?;
-        let floats = |name: &str| -> Result<Vec<f32>> {
-            let view = tensors
-                .tensor(name)
-                .map_err(|e| Error::Weights(e.to_string()))?;
-            let bytes = view.data().as_chunks::<4>().0;
-            Ok(bytes.iter().map(|b| f32::from_le_bytes(*b)).collect())
-        };
-        let mix = floats("mix")?;
-        let expected = floats("stems")?;
+        let (mix, expected) = reference(path)?;
         let window = mix.len() / 2;
         let (left, right) = mix.split_at(window);
         let stems = load(args, window)?.separate(left, right)?;

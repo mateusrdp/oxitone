@@ -53,6 +53,10 @@ impl<E: Engine> Separator<E> {
         }
     }
 
+    pub fn into_engine(self) -> E {
+        self.engine
+    }
+
     /// Separates one 44.1 kHz window at its own length, without padding it to
     /// the trained one. Stems come in the order of [`STEMS`].
     pub fn separate(&mut self, left: &[f32], right: &[f32]) -> Result<Vec<StemAudio>> {

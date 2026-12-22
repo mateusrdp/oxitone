@@ -869,3 +869,62 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Alternatives:** fixed values from calibration; an on/off switch per stem.
 - **Reason:** machines and ears differ, and quality trades against delay.
 - **Consequence:** the model itself has no settings per instrument; the amounts act on its finished stems, so they are gain ramps without a new pass. The other settings change the delay or restart the engine, and a new window means tuning the GPU again. The UI shows the resulting delay and says when the machine cannot keep up. Precision is not offered, because f16 gives NaN (D128).
+
+## D133: Burn's patched crates live in the repository
+- **Decision:** `crates/oxitone-stems/vendor` holds `burn-cubecl` 0.20.1 without the `DoubleUnit` matmul (D127) and `cubecl-wgpu` 0.9.0 with a store for compiled kernels (D134), used through `[patch.crates-io]`. `patches` shows the changes as diffs.
+- **Alternatives:** patching a copy while building (M17's way: CI and the app could not do it); forks on GitHub (more repositories to keep); a newer Burn (0.22.1 exists, was not tried, and `demucs-core` pins 0.20.1).
+- **Reason:** it builds anywhere with plain `cargo build`, and offline.
+- **Consequence:** `[patch]` only counts in the workspace that is built, so the app needs the same lines in M19. The self-test (D138) refuses the engine if they are missing.
+
+## D134: compiled Vulkan kernels are kept on disk
+- **Decision:** the patched `cubecl-wgpu` stores each kernel's SPIR-V in the cache folder.
+- **Alternatives:** Burn as it is, whose first pass took 20 s at every start.
+- **Reason:** 13 s of those 20 went into compiling 138 kernels again and 8 s into the driver building pipelines. Only 38 of the 138 came out identical in two runs, so the driver's own cache missed the rest. With the store, the first pass takes 0.3 s.
+
+## D135: a stream is a set of rings addressed by absolute position
+- **Decision:** the audio thread writes the input into a ring of atomics and reads the delayed original from the same ring. The worker writes finished stems into a second ring. Both sides address frames by their position in the stream. One `eventfd` write per hop wakes the worker, which runs at nice 10 (user: low priority).
+- **Alternatives:** queues (they fill up or run dry when the worker is late, and then the delay changes); a real-time worker (it would compete with the audio thread for no gain, since it mostly waits for the card).
+- **Reason:** the delay is a constant by construction, and a late worker only leaves old positions behind. After a stall it catches up in one pass.
+- **Consequence:** new settings start a new set of rings, filled from the worker's history, and the audio thread crossfades to it over 50 ms. A new engine or window plays the original while it loads. Under full CPU load the worker does come late, on CUDA too.
+
+## D136: what the delay consists of
+- **Decision:** delay = hop + lookahead + 70 % of the hop for the pass + resamplers + a 10 ms fade + the largest block. Hop and lookahead are rounded to resampler blocks of 13.3 ms. The crossfade between hops lies inside the lookahead and adds nothing.
+- **Alternatives:** the crossfade after the lookahead (about 0.1 dB better, 50 ms more delay).
+- **Reason:** the stems' end is known one fade ahead, so a late worker fades to the original instead of being cut off.
+- **Consequence:** the defaults give 582 ms on CUDA, 1013 ms on Vulkan and 1942 ms on the CPU at 48 kHz, more than D129 calculated without resamplers, rounding and fade. The crossfade can be no longer than the lookahead.
+
+## D137: the calibration times the running stream
+- **Decision:** `calibrate` times the next 100 passes of the stream and changes to the shortest hop whose 99th percentile pass stays below 70 % of it. Without it, D129's hops apply, and `TooSlow` reports when they do not fit.
+- **Alternatives:** a benchmark before the stream starts (passes back to back run at other clocks than passes with pauses between them).
+- **Reason:** it measures what will run, next to whatever else uses the card.
+- **Consequence:** it takes 100 hops, and a busy moment during it lengthens the hop.
+
+## D138: an engine is tested against stored stems before it is heard
+- **Decision:** after loading, an engine separates a synthetic signal, and sums of its stems are compared with those of the official code, stored for each of the four windows. Over 5e-4 the engine is refused. Windows are 2, 3, 5 and 7.8 s and nothing between.
+- **Alternatives:** comparing with the CPU engine (needs ONNX Runtime and seconds more); any window (nothing to compare with, and autotune chooses kernels per size).
+- **Reason:** D127's faulty kernel gives 3.0e-3 at 2 s and 1.8e-3 at 7.8 s, sound engines at most 1.5e-4.
+
+## D139: engines are chosen at run time, and their caches belong to the app
+- **Decision:** one build holds CUDA and Vulkan. CUDA is opened only once its toolkit, headers and `libnvrtc` have been found, and otherwise returns an error. The app names a cache folder for Burn's results and CUDA's kernels. `prepare_environment` must be the first call in `main`, because it sets the variables Nvidia's libraries read. It loads nothing.
+- **Alternatives:** a build per engine; Burn's default cache folders, which lie in the working directory or are off.
+- **Consequence:** on the RTX 3080 Ti the first start with empty caches took up to 9 minutes on CUDA and 1.5 on Vulkan, per window. The original plays meanwhile.
+
+## D140: a new Vulkan engine runs 30 hops before it is heard
+- **Decision:** after loading on Vulkan, the stream runs at its normal pace for 30 hops, 15 s at the default hop, while the original still plays. The worker reports `Settling`, then `Running`.
+- **Alternatives:** 30 or 60 passes back to back while loading (the slow passes still came in the stream in some starts); heard at once (3 to 4 late hops at most starts); a hop over 0.9 s to cover it; a higher priority for the worker (no effect). The driver documents no switch for it.
+- **Reason:** Nvidia's driver analyses running kernels on a thread of its own (`[vkrt] Analysis`) and compiles them again. Once per start, some passes then take up to 0.67 s instead of 0.29 s. That was at pass 17 to 20 from the third start of a program on, around the 50th at its second and the 80th at its first.
+- **Consequence:** the first two starts after an update can still fade to the original for about two seconds; covering them would take a wait of 45 s. Found on one driver (620.70.10) with one card. Other cards wait the 30 hops too, probably for nothing.
+
+## D141: the CPU's network ships without its weights
+- **Decision:** the crate holds the ONNX graph per window without weights, 116 to 209 KB each compressed. They are filled from the same downloaded safetensors file the GPU engines read.
+- **Alternatives:** hosting complete ONNX files (over 100 MB per window, and weights are not to be shipped); exporting on the user's machine (needs Python and PyTorch).
+
+## D142: up to four shifts, off by default
+- **Decision:** 1 to 4 passes per hop over shifted audio.
+- **Reason:** in a simulated stream two passes gave about 0.5 dB and four about 1.1 dB on average, but some stems became worse. Each multiplies the time per hop.
+- **Consequence:** measured on 15 s of two tracks, and not listened to.
+
+## D143: the app has to unwind on panics
+- **Decision:** the worker catches panics and reports them as `Failed`, while the original keeps playing.
+- **Reason:** Burn panics where it could return an error, such as when the card is lost or its memory is full.
+- **Consequence:** the app is built with `panic = "abort"` today. M19 has to change that or move the worker into a process of its own.

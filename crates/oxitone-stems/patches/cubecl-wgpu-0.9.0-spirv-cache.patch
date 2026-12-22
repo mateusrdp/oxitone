@@ -1,0 +1,211 @@
+diff --color '--color=auto' -ruN a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml	2026-12-22 19:15:01.775060614 +1100
++++ b/Cargo.toml	2026-12-22 19:15:01.777845744 +1100
+@@ -190,3 +190,7 @@
+     "vulkan-portability",
+     "fragile-send-sync-non-atomic-wasm",
+ ]
++
++[dependencies.serde]
++version = "1"
++features = ["derive"]
+diff --color '--color=auto' -ruN a/src/backend/base.rs b/src/backend/base.rs
+--- a/src/backend/base.rs	2026-12-22 19:15:01.775289041 +1100
++++ b/src/backend/base.rs	2026-12-22 19:15:01.778080055 +1100
+@@ -20,7 +20,91 @@
+ #[cfg(all(feature = "msl", target_os = "macos"))]
+ use cubecl_cpp::metal as cpp_metal;
+ 
++/// What is needed to build a pipeline without compiling the kernel again.
++#[cfg(feature = "spirv")]
++#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
++pub(crate) struct SpirvCacheEntry {
++    entrypoint: String,
++    /// One per binding: whether it is read-only.
++    read_only: Vec<bool>,
++    code: Vec<u32>,
++}
++
++#[cfg(feature = "spirv")]
++impl SpirvCacheEntry {
++    pub(crate) fn new(kernel: &CompiledKernel<AutoCompiler>) -> Option<Self> {
++        let Some(AutoRepresentation::SpirV(repr)) = &kernel.repr else {
++            return None;
++        };
++        let (bindings, meta) = vulkan::bindings(repr);
++        let read = |v: &cubecl_runtime::kernel::Visibility| {
++            matches!(v, cubecl_runtime::kernel::Visibility::Read)
++        };
++        // As in `create_pipeline`: slices may share a buffer.
++        let bindings = bindings
++            .iter()
++            .map(|v| cfg!(exclusive_memory_only) && read(v));
++        Some(Self {
++            entrypoint: kernel.entrypoint_name.clone(),
++            read_only: bindings.chain(meta.iter().map(read)).collect(),
++            code: repr.assemble(),
++        })
++    }
++}
++
+ impl WgpuServer {
++    #[cfg(feature = "spirv")]
++    pub(crate) fn create_spirv_pipeline(&self, entry: &SpirvCacheEntry) -> Arc<ComputePipeline> {
++        let module = unsafe {
++            self.device.create_shader_module_passthrough(
++                wgpu::ShaderModuleDescriptorPassthrough::SpirV(wgpu::ShaderModuleDescriptorSpirV {
++                    label: Some(&entry.entrypoint),
++                    source: Cow::Borrowed(&entry.code),
++                }),
++            )
++        };
++        let entries = entry.read_only.iter().zip(0..);
++        let entries = entries
++            .map(|(&read_only, binding)| BindGroupLayoutEntry {
++                binding,
++                visibility: ShaderStages::COMPUTE,
++                ty: BindingType::Buffer {
++                    ty: BufferBindingType::Storage { read_only },
++                    has_dynamic_offset: false,
++                    min_binding_size: None,
++                },
++                count: None,
++            })
++            .collect::<Vec<_>>();
++        let bindings = self
++            .device
++            .create_bind_group_layout(&BindGroupLayoutDescriptor {
++                label: None,
++                entries: &entries,
++            });
++        let layout = self
++            .device
++            .create_pipeline_layout(&PipelineLayoutDescriptor {
++                label: None,
++                bind_group_layouts: &[&bindings],
++                push_constant_ranges: &[],
++            });
++        Arc::new(
++            self.device
++                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
++                    label: Some(&entry.entrypoint),
++                    layout: Some(&layout),
++                    module: &module,
++                    entry_point: Some(&entry.entrypoint),
++                    compilation_options: wgpu::PipelineCompilationOptions {
++                        zero_initialize_workgroup_memory: false,
++                        ..Default::default()
++                    },
++                    cache: None,
++                }),
++        )
++    }
++
+     pub fn create_pipeline(
+         &mut self,
+         kernel: CompiledKernel<AutoCompiler>,
+diff --color '--color=auto' -ruN a/src/compute/server.rs b/src/compute/server.rs
+--- a/src/compute/server.rs	2026-12-22 19:15:01.776078854 +1100
++++ b/src/compute/server.rs	2026-12-22 19:15:01.778798765 +1100
+@@ -27,6 +27,10 @@
+     storage::BindingResource,
+     stream::scheduler::{SchedulerMultiStream, SchedulerMultiStreamOptions, SchedulerStrategy},
+ };
++#[cfg(feature = "spirv")]
++use crate::backend::SpirvCacheEntry;
++#[cfg(feature = "spirv")]
++use cubecl_common::cache::{Cache, CacheOption};
+ use hashbrown::HashMap;
+ use wgpu::ComputePipeline;
+ 
+@@ -39,6 +43,8 @@
+     pub compilation_options: WgpuCompilationOptions,
+     pub(crate) backend: wgpu::Backend,
+     pub(crate) utilities: Arc<ServerUtilities<Self>>,
++    #[cfg(feature = "spirv")]
++    spirv_cache: Option<Cache<String, SpirvCacheEntry>>,
+ }
+ 
+ impl ServerCommunication for WgpuServer {
+@@ -58,6 +64,7 @@
+         backend: wgpu::Backend,
+         timing_method: TimingMethod,
+         utilities: ServerUtilities<Self>,
++        #[cfg_attr(not(feature = "spirv"), allow(unused_variables))] info: &wgpu::AdapterInfo,
+     ) -> Self {
+         let backend_scheduler = ScheduledWgpuBackend::new(
+             device.clone(),
+@@ -72,7 +79,22 @@
+         let config = GlobalConfig::get();
+         let max_streams = config.streaming.max_streams;
+ 
++        #[cfg(feature = "spirv")]
++        let spirv_cache = match (backend, &config.compilation.cache) {
++            (wgpu::Backend::Vulkan, Some(cache)) => {
++                // The code depends on what the device supports.
++                Some(Cache::new(
++                    format!("{:x}-{:x}-{}", info.vendor, info.device, info.driver_info)
++                        .replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "_"),
++                    CacheOption::default().name("vulkan").root(cache.root()),
++                ))
++            }
++            _ => None,
++        };
++
+         Self {
++            #[cfg(feature = "spirv")]
++            spirv_cache,
+             compilation_options,
+             device,
+             pipelines: HashMap::new(),
+@@ -121,6 +143,21 @@
+             return Ok(pipeline.clone());
+         }
+ 
++        // Kernels compiled in an earlier run. Compiling them again takes most of
++        // the first pass, and their code differs from run to run, so that the
++        // driver's own cache misses as well.
++        #[cfg(feature = "spirv")]
++        let stable_name = self.spirv_cache.as_ref().map(|_| kernel_id.stable_format());
++        #[cfg(feature = "spirv")]
++        if let (Some(cache), Some(name)) = (&self.spirv_cache, &stable_name)
++            && let Some(entry) = cache.get(name)
++        {
++            let entry = entry.clone();
++            let pipeline = self.create_spirv_pipeline(&entry);
++            self.pipelines.insert(kernel_id, pipeline.clone());
++            return Ok(pipeline);
++        }
++
+         let mut compiler = compiler(self.backend);
+         let mut compile = compiler.compile(self, kernel, mode)?;
+ 
+@@ -153,6 +190,17 @@
+         //         .expect("should launch the command");
+         //     // std::process::exit(status.code().unwrap());
+         // }
++        #[cfg(feature = "spirv")]
++        if let (Some(cache), Some(name)) = (&mut self.spirv_cache, stable_name)
++            && let Some(entry) = SpirvCacheEntry::new(&compile)
++        {
++            if let Err(err) = cache.insert(name, entry.clone()) {
++                log::warn!("Unable to save the SPIR-V {err:?}");
++            }
++            let pipeline = self.create_spirv_pipeline(&entry);
++            self.pipelines.insert(kernel_id, pipeline.clone());
++            return Ok(pipeline);
++        }
+         let pipeline = self.create_pipeline(compile, mode)?;
+         self.pipelines.insert(kernel_id.clone(), pipeline.clone());
+ 
+diff --color '--color=auto' -ruN a/src/runtime.rs b/src/runtime.rs
+--- a/src/runtime.rs	2026-12-22 19:15:01.776301468 +1100
++++ b/src/runtime.rs	2026-12-22 19:15:01.778995627 +1100
+@@ -297,6 +297,7 @@
+         setup.backend,
+         time_measurement,
+         ServerUtilities::new(device_props, logger, setup.backend),
++        &setup.adapter.get_info(),
+     )
+ }
+ 

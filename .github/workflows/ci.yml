@@ -28,3 +28,7 @@ jobs:
       - run: cargo fmt --manifest-path crates/oxitone-stems/Cargo.toml --check
       - run: cargo clippy --manifest-path crates/oxitone-stems/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path crates/oxitone-stems/Cargo.toml
+      # Every engine, with the patched Burn (D133). No toolkit or GPU is needed to check it.
+      - run: cargo clippy --manifest-path crates/oxitone-stems/Cargo.toml --all-targets --features gpu,onnx -- -D warnings
+        env:
+          CUDARC_CUDA_VERSION: "13010"

@@ -296,7 +296,7 @@ Latency the chain adds at 48 kHz: **1536 frames (32 ms)**, reported and measured
 
 - CUDA at the other windows was timed only in a build with D127's patch and CUDA's fast maths off: median 196, 120, 75 and 50 ms for 7.8, 5, 3 and 2 s, 99th percentile 215, 127, 77 and 54 ms.
 - Autotune is what makes the GPU fast. Without it, a 5 s window took 1949 ms on Vulkan and 1862 ms on CUDA (medians of 10). Fusion made Vulkan slower: 328 against 278 ms.
-- The caches are Burn's autotune results, its compiled CUDA kernels (off by default, `cubecl.toml`) and the driver's shader cache. Burn has no kernel cache for Vulkan, which is probably why its first pass stays slow.
+- The caches are Burn's autotune results, its compiled CUDA kernels (off by default, `cubecl.toml`) and the driver's shader cache. Burn has no kernel cache for Vulkan, which is why its first pass stayed slow (D134 adds one).
 - Memory at 5 s: 1.6 GB on the card with Vulkan and 1.5 GB with CUDA, over the idle desktop. RAM: 0.9 GB with Vulkan, 0.6 GB with CUDA, 2.9 GB with ONNX Runtime.
 - ONNX Runtime at 5 s, medians of 20: 586 ms with 20 threads, 620 ms with 8, 714 ms with 28.
 - The two CPU libraries on the bare network from Python, 5 s, three fresh processes each. Start is importing, loading the model and the first pass:
@@ -418,6 +418,84 @@ Burn 0.20 declares Rust 1.89 and `ort` 2.0.0-rc.15 declares 1.92; neither was tr
 ### Not measured
 - AMD and Intel GPUs, and the CPU with turbo on.
 - CUDA with the libraries from PyTorch's packages in place of the toolkit.
-- Hours of continuous running, and the GPU while a game or video uses it.
+- The GPU while a game or video uses it.
 - Quality against true stems: the reference is the model's own offline output.
 - The 7.8 s window at lookaheads under 0.25 s, and a 0.1 s hop on more than one track.
+
+## Streaming stem removal (M18)
+
+`stems-bench play` on the desktop of M17's measurements: the audio thread is simulated by a paced loop, 48 kHz and blocks of 1024 unless noted, 5 s window, 0.1 s lookahead. The delay is measured by finding the shift at which output and input are identical.
+
+### Engine start
+
+First pass, and largest difference from the official code's stored sums in the self-test (limit 5e-4). Other programs were running during the first starts, so those times are rough.
+
+| Engine | Window | Empty caches | Filled caches | Self-test |
+|---|---:|---:|---:|---:|
+| CUDA | 7.8 s | 30 s | 0.63 s | 1.5e-4 |
+| | 5 s | 521 s | 0.30 s | 8.1e-5 |
+| | 3 s | 12 s | 0.25 s | 7.5e-5 |
+| | 2 s | 113 s | 0.21 s | 3.6e-5 |
+| Vulkan | 7.8 s | 11 s | 0.65 s | 4.5e-8 |
+| | 5 s | 84 s | 0.42 s | 4.5e-8 |
+| | 3 s | 1.3 s | 0.29 s | 4.5e-8 |
+| | 2 s | 29 s | 0.21 s | 4.5e-8 |
+| ONNX Runtime | 5 s | | 0.92 s | 9.7e-7 |
+| | 2 s | | 0.37 s | 3.6e-7 |
+
+- The windows were tuned one after the other, 5 s first, and later ones reuse some of its results.
+- Without the kernel store (D134) Vulkan's first pass took 21.6 s at every start: 13.2 s to compile 138 kernels and 8.2 s to create pipelines.
+- Unpatched Burn fails the self-test on Vulkan with 3.0e-3 at 2 s and 1.8e-3 at 7.8 s.
+- CUDA returns an error without a toolkit, with one that lacks its headers, and with a `libnvrtc` that does not load.
+
+### In a stream
+
+| 60 s with the default settings | CUDA | Vulkan | ONNX Runtime (45 s) |
+|---|---:|---:|---:|
+| Hop | 0.253 s | 0.507 s | 1.053 s |
+| Pass, median | 122 ms | 231 ms | 647 ms |
+| Pass, 99th percentile | 132 ms | 244 ms | 674 ms |
+| Pass, slowest | 133 ms | 250 ms | 674 ms |
+| Late hops | 0 | 0 | 0 |
+| Least time to spare | 62 ms | 135 ms | 89 ms |
+| Delay, reported and measured | 582 ms | 1013 ms | 1942 ms |
+| Ready, caches filled | 2.1 s | 16.2 s | 2.2 s |
+
+| One hour with the default settings | CUDA | Vulkan |
+|---|---:|---:|
+| Passes | 14210 | 7105 |
+| Pass, median | 122 ms | 231 ms |
+| Pass, 99th percentile | 132 ms | 241 ms |
+| Pass, slowest | 139 ms | 252 ms |
+| Late hops | 0 | 0 |
+| Least time to spare | 62 ms | 135 ms |
+| Delay, reported and measured | 582 ms | 1013 ms |
+| Resident memory, after 5 min and at the end | 564, 565 MiB | 842, 849 MiB |
+| Card memory in use, desktop included | 3.9 GiB | 4.2 GiB |
+| Card temperature, highest | 43 °C | 48 °C |
+
+- The hours ran one after the other on an otherwise idle desktop with filled caches. Resident memory moved in steps, not steadily: CUDA held 41 MiB more for some minutes and gave it back, and Vulkan gained about 7 MiB in its last 25 minutes.
+- Every measured delay equals the reported one: at 44.1, 48 and 96 kHz and blocks of 441, 1024 and 256, with a 2 s window, and after every change of settings.
+- `calibrate` on CUDA ended at a hop of 0.187 s, a delay of 469 ms, without a late hop in the 35 s after. With a 2 s window, a hop of 0.147 s ran for 14 s without one, at 401 ms.
+- 280 s of changing settings half a second after the last change took effect, three rounds of both engines, two windows, one and two shifts: no late hop, and no step between samples larger than the track's own. The process used 3.2 to 3.6 GB on the card in every round, because Burn and the driver keep some of an unloaded engine's memory.
+- `strace` of the audio thread on CUDA shows no system calls from `process` but one 8-byte write to the `eventfd` per hop.
+- **CPU load:** while Rust was compiling on every core, CUDA was late in 22 of 47 hops. The worker submits hundreds of kernels per pass, at nice 10. Passes went from 134 to 287 ms.
+
+Vulkan slows down once per start (D140). Hops that came late after the engine was heard, at a hop of 0.5 s, for three ways to begin:
+
+| | First start of a program | Second | Third and later |
+|---|---:|---:|---:|
+| Heard at once | | 3, 3, 3 | 3, 3, 3, 4 |
+| 30 hops first, as it is now | 0, 3 | 3, 4 | 0, 0, 0 |
+| 30 or 60 passes back to back first | 0 to 3 | 0 to 3 | 0 |
+
+### What shifts bring
+
+Simulated with the official code: 5 s window, 0.5 s hop, 0.1 s lookahead, 15 s from 0:12 of two tracks. Mean SI-SDR against offline separation rises by about 0.5 dB with two shifts and 1.1 dB with four. Single stems lose up to 1.5 dB. The crossfade inside the lookahead costs about 0.1 dB and saves 50 ms of delay.
+
+### Not measured
+
+- AMD and Intel cards, and Nvidia drivers other than 620.70.10.
+- Streaming next to a game or a video, and on a CPU with turbo on.
+- A real audio callback: the audio thread was a paced loop in the same process, without PipeWire.
+- How two and four shifts sound. Only the numbers above exist.
