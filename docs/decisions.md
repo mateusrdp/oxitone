@@ -849,3 +849,9 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Alternatives:** 7.8 s (about 1 dB better, Vulkan's delay grows to about 1.5 s); 3 s (2.5 dB worse; on the CPU the delay falls to about 1.1 s).
 - **Reason:** the shortest delay before quality falls off: a 5 s window loses 3.7 dB on average against offline separation, a 3 s window 6.2 dB. The 99th percentile pass stays below 70 % of the hop on the measured machine.
 - **Consequence:** calculated from pass times, not measured in a stream. Other machines need the calibration planned for M18. The clips have not been judged by ear yet, which may still change the window.
+
+## D130: ONNX Runtime on the CPU, and no engine loads at start-up
+- **Decision:** the CPU fallback runs on ONNX Runtime. The app never loads an engine, its library or the model when it starts: that happens in the background once the plugin is switched on, while the original keeps playing.
+- **Alternatives:** OpenVINO (17 % shorter passes on the bare network, a calculated delay of about 1.3 s against 1.9 s, and 2 GB less memory, but 175 MB of libraries, made first for Intel's CPUs, and not wired up).
+- **Reason:** the user has no preference and asked to weigh maturity, delay and start-up. ONNX Runtime is the more widely used from Rust (13.1 million recent downloads of `ort` against 0.6 million of `openvino`), is not tied to a CPU vendor, and is verified in our code at every window. Both start in about 1 s.
+- **Consequence:** `ort` 2.0 is still a release candidate, so its version stays pinned. If the CPU delay matters more later, ONNX Runtime can also run models through OpenVINO; that was not tried.

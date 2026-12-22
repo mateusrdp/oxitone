@@ -299,6 +299,13 @@ Latency the chain adds at 48 kHz: **1536 frames (32 ms)**, reported and measured
 - The caches are Burn's autotune results, its compiled CUDA kernels (off by default, `cubecl.toml`) and the driver's shader cache. Burn has no kernel cache for Vulkan, which is probably why its first pass stays slow.
 - Memory at 5 s: 1.6 GB on the card with Vulkan and 1.5 GB with CUDA, over the idle desktop. RAM: 0.9 GB with Vulkan, 0.6 GB with CUDA, 2.9 GB with ONNX Runtime.
 - ONNX Runtime at 5 s, medians of 20: 586 ms with 20 threads, 620 ms with 8, 714 ms with 28.
+- The two CPU libraries on the bare network from Python, 5 s, three fresh processes each. Start is importing, loading the model and the first pass:
+
+  | | Start | Median pass | Peak RAM |
+  |---|---:|---:|---:|
+  | ONNX Runtime | 1.1 to 1.3 s | 542 to 623 ms | 2.9 GB |
+  | OpenVINO | 1.8 to 1.9 s | 447 to 448 ms | 0.8 GB |
+  | OpenVINO, model cache filled (131 MB) | 1.0 s | 445 to 451 ms | 0.8 GB |
 - Burn's `cpu` engine did not finish one 2 s window in 100 s without autotune, or in minutes with it.
 
 Agreement with the official code: largest absolute difference over all stems, one window each of "Vibe Ace" from 0:20 and "Let's Go Fishin'" from 1:00. The limit is 1e-3.

@@ -22,7 +22,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M14 | done: compressor (PR into develop, stacked on PR #38) |
 | M15 | done: noise reduction (PR into develop, stacked on PR #39) |
 | M16 | mic auto gain and compressor (PR into develop, stacked on PR #40) |
-| M17 | measured: stem removal is feasible, recommendation go (engines and settings in D126 to D129); open: the CPU library and the listening test |
+| M17 | measured: stem removal is feasible, recommendation go (engines and settings in D126 to D130); open: the listening test |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -425,8 +425,7 @@ Met by:
 - **Speed and memory:** `stems-bench speed` on an RTX 3080 Ti and an i7-14700KF. At 5 s, medians of 123 ms (CUDA), 280 ms (Vulkan) and 586 ms (ONNX Runtime).
 - **Streaming quality:** `tools/stream.py` on three tracks, against offline separation.
 - **Build cost:** `tools/build.sh`.
-- **Choice:** CUDA and Vulkan, 5 s window, 0.1 s lookahead, for a calculated delay of 0.53 and 0.95 s (D126, D129).
+- **Choice:** CUDA and Vulkan, with ONNX Runtime on the CPU as the fallback. 5 s window, 0.1 s lookahead, for a calculated delay of 0.53, 0.95 and 1.9 s (D126, D129, D130).
 
 Open:
-- The CPU engine is the user's decision, because both candidates add a C++ library. ONNX Runtime (35 MB) is wired up and gives about 1.9 s. OpenVINO (175 MB in its Python package) ran the network 25 % faster and would give about 1.2 s; it is not wired up.
 - The listening test.
