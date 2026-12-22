@@ -838,7 +838,7 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Decision:** `burn-cubecl` 0.20.1 is patched to leave `Strategy::DoubleUnit` out of the kernels autotune chooses from (`crates/oxitone-stems/patches`).
 - **Alternatives:** no autotune (correct, but about seven times slower); pinned autotune results (specific to one card and driver); a newer Burn (not tried, and `demucs-core` pins 0.20.1).
 - **Reason:** on an RTX 3080 Ti under Vulkan that kernel gives wrong results: up to 0.24 off at 7.8 s and 0.009 at 2 s. Excluding it alone brings every window below 4e-6 with no loss of speed.
-- **Consequence:** autotune picks by speed and never checks the output, so another card may meet another faulty kernel. The engine needs a self-test against a known result before its output is used. The fault should be reported to Burn.
+- **Consequence:** autotune picks by speed and never checks the output, so another card may meet another faulty kernel. The engine needs a self-test against a known result before its output is used. The fault is not reported to Burn (user).
 
 ## D128: no f16, no fusion, no Burn on the CPU
 - **Decision:** the GPU engines run in f32 with autotune and without fusion. Burn's CPU backends are dropped.
