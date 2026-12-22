@@ -23,7 +23,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M15 | done: noise reduction (PR into develop, stacked on PR #39) |
 | M16 | mic auto gain and compressor (PR into develop, stacked on PR #40) |
 | M17 | done: stem removal is feasible, go (decisions D126 to D132) |
-| M18 | in progress: the streaming engine works; the one-hour runs are missing (decisions D133 to D143) |
+| M18 | done: the streaming engine works (decisions D133 to D143) |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -451,7 +451,8 @@ Acceptance criteria
 - Every parameter can be changed while audio plays, without a click or a crash.
 - All existing tests pass; fmt, clippy `-D warnings` and CI are green. Decisions are in `docs/decisions.md` and measurements in `docs/performance.md`.
 
-Met by, except for the one-hour runs
+Met by
+- **One hour without a late hop:** 14210 passes on CUDA and 7105 on Vulkan, on an otherwise idle desktop.
 - **Exact delay, no clicks, gain ramps, late workers, failing engines:** `tests/stream.rs`, at 44.1, 48 and 96 kHz. **No allocation:** `tests/no_alloc.rs`. **System calls:** `strace` on CUDA.
 - **With the real engines:** `stems-bench play`, see "Streaming stem removal" in `docs/performance.md`. At the defaults the delay is 582 ms on CUDA and 1013 ms on Vulkan.
 - **CPU model:** graphs without weights in the crate, filled from the safetensors file (D141).

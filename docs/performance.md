@@ -461,6 +461,20 @@ First pass, and largest difference from the official code's stored sums in the s
 | Delay, reported and measured | 582 ms | 1013 ms | 1942 ms |
 | Ready, caches filled | 2.1 s | 16.2 s | 2.2 s |
 
+| One hour with the default settings | CUDA | Vulkan |
+|---|---:|---:|
+| Passes | 14210 | 7105 |
+| Pass, median | 122 ms | 231 ms |
+| Pass, 99th percentile | 132 ms | 241 ms |
+| Pass, slowest | 139 ms | 252 ms |
+| Late hops | 0 | 0 |
+| Least time to spare | 62 ms | 135 ms |
+| Delay, reported and measured | 582 ms | 1013 ms |
+| Resident memory, after 5 min and at the end | 564, 565 MiB | 842, 849 MiB |
+| Card memory in use, desktop included | 3.9 GiB | 4.2 GiB |
+| Card temperature, highest | 43 °C | 48 °C |
+
+- The hours ran one after the other on an otherwise idle desktop with filled caches. Resident memory moved in steps, not steadily: CUDA held 41 MiB more for some minutes and gave it back, and Vulkan gained about 7 MiB in its last 25 minutes.
 - Every measured delay equals the reported one: at 44.1, 48 and 96 kHz and blocks of 441, 1024 and 256, with a 2 s window, and after every change of settings.
 - `calibrate` on CUDA ended at a hop of 0.187 s, a delay of 469 ms, without a late hop in the 35 s after. With a 2 s window, a hop of 0.147 s ran for 14 s without one, at 401 ms.
 - 280 s of changing settings half a second after the last change took effect, three rounds of both engines, two windows, one and two shifts: no late hop, and no step between samples larger than the track's own. The process used 3.2 to 3.6 GB on the card in every round, because Burn and the driver keep some of an unloaded engine's memory.
@@ -481,7 +495,6 @@ Simulated with the official code: 5 s window, 0.5 s hop, 0.1 s lookahead, 15 s f
 
 ### Not measured
 
-- One hour without a break on either engine.
 - AMD and Intel cards, and Nvidia drivers other than 620.70.10.
 - Streaming next to a game or a video, and on a CPU with turbo on.
 - A real audio callback: the audio thread was a paced loop in the same process, without PipeWire.
