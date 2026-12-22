@@ -22,7 +22,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M14 | done: compressor (PR into develop, stacked on PR #38) |
 | M15 | done: noise reduction (PR into develop, stacked on PR #39) |
 | M16 | mic auto gain and compressor (PR into develop, stacked on PR #40) |
-| M17 | in progress: feasibility of stem removal (CPU speed and correctness on random weights measured; Nvidia, real weights, quality and clips open) |
+| M17 | in progress: feasibility of stem removal (correctness with the real weights, streaming quality and a first CPU's speed measured; Nvidia, a desktop CPU and the listening test open) |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.

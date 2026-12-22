@@ -274,7 +274,7 @@ Latency the chain adds at 48 kHz: **1536 frames (32 ms)**, reported and measured
 
 ## Stem separation (M17, in progress)
 
-`stems-bench`, `htdemucs_6s`, 44.1 kHz stereo, f32. Development container: Intel Xeon at 2.1 GHz (AVX-512, AMX), 2 shared vCPUs, 8 GB. **Random weights**, which cost the same as real ones; the timings say little about a desktop CPU.
+`stems-bench`, `htdemucs_6s`, 44.1 kHz stereo, f32. Development container: Intel Xeon at 2.1 GHz (AVX-512, AMX), 2 shared vCPUs, 8 GB. Timed with random weights, which cost the same as real ones; the timings say little about a desktop CPU.
 
 Time per pass in ms after three warm-up passes. ONNX Runtime 1.32 over 100 passes:
 
@@ -300,16 +300,45 @@ bf16 is fast here because of AMX, which desktop CPUs do not have.
 
 ### Agreement with the official code
 
-Largest absolute difference over all stems, one window of music per length, random weights with the layer scales raised so that every branch counts. The limit is 1e-3.
+Largest absolute difference over all stems, real weights (SHA-256 in the crate's README), 7.8 to 2 s of "Let's Go Fishin'" from 0:40. The limit is 1e-3.
 
 | Window | Burn NdArray | ONNX Runtime |
 |---:|---:|---:|
-| 7.8 s | 2.2e-4 | 2.2e-4 |
-| 5 s | 1.1e-4 | 1.1e-4 |
-| 3 s | 6.4e-5 | 6.4e-5 |
-| 2 s | 3.7e-5 | 3.7e-5 |
+| 7.8 s | 2.9e-5 | 2.9e-5 |
+| 5 s | 1.8e-5 | 1.9e-5 |
+| 3 s | 1.3e-5 | 1.4e-5 |
+| 2 s | 2.8e-6 | 2.8e-6 |
 
-The difference first appears after the network's input normalisation, which sums millions of f32 values; it grows with the window.
+Random weights with raised layer scales gave at most 2.2e-4. The difference first appears after the network's input normalisation, which sums millions of f32 values, and grows with the window.
+
+### Streaming quality
+
+`tools/stream.py` with the official code and real weights, 50 ms crossfade, on "Let's Go Fishin'" (Karissa Hobbs, CC BY; vocals, drums, bass, guitar), "Vibe Ace" (Kevin MacLeod, CC BY; piano, drums, bass) and a drum and bass excerpt of "Choice" (Admiral Bob, CC BY-NC), 20, 20 and 15 s. The reference is offline separation at the full window, not the true stems.
+
+Offline separation differs from itself when its windows start 2 s earlier. The SI-SDR columns show the loss against that, in dB, averaged over the tracks that have the stem (hop 0.5 s):
+
+| Window | Lookahead | Drums | Bass | Other | Vocals | Guitar | Piano | Mean |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 7.8 s | 1 s | −1.1 | −2.8 | −1.8 | −1.9 | −4.2 | −3.1 | −2.5 |
+| 5 s | 0.25 s | −1.3 | −3.7 | −3.9 | −2.6 | −5.4 | −3.4 | −3.4 |
+| **5 s** | **0.1 s** | −1.9 | −4.4 | −3.9 | −2.3 | −5.6 | −3.7 | −3.7 |
+| 5 s | 0 | −2.6 | −4.8 | −4.1 | −2.6 | −5.9 | −3.8 | −4.0 |
+| 3 s | 0.25 s | −4.3 | −5.7 | −9.6 | −5.8 | −7.0 | −5.1 | −6.3 |
+| 3 s | 0.1 s | −4.5 | −6.0 | −9.4 | −5.0 | −7.3 | −5.1 | −6.2 |
+| 2 s | 0.25 s | −6.7 | −8.2 | −11.6 | −5.5 | −8.6 | −6.5 | −7.9 |
+
+What is left after removing one stem, its error against the offline result relative to the mix, in dB:
+
+| Setting (hop 0.5 s) | Vocals | Guitar | Drums | Piano |
+|---|---:|---:|---:|---:|
+| offline against itself | −29.7 | −28.2 | −34.6 | −29.6 |
+| 5 s, lookahead 0.1 s | −27.5 | −24.1 | −31.2 | −25.1 |
+| 3 s, lookahead 0.1 s | −24.8 | −20.7 | −29.0 | −24.6 |
+| 2 s, lookahead 0.25 s | −24.4 | −18.5 | −26.5 | −23.4 |
+
+- The window decides the quality. 5 s is close to 7.8 s; 3 and 2 s are clearly worse.
+- Hops of 0.25, 0.5 and 1 s differ by less than 0.3 dB on average at 5 s.
+- With a hop of 0.1 s everything delivered lies near the window's end, which shows the cost of the lookahead ("Let's Go Fishin'", 10 s, 5 s window): against 0.25 s, a lookahead of 0.1 s loses up to 0.9 dB per stem, 0.05 s up to 2.0 dB, and none up to 3.6 dB.
 
 ### Build cost
 
@@ -325,4 +354,6 @@ Burn 0.20 declares Rust 1.89 and `ort` 2.0.0-rc.15 declares 1.92; neither was tr
 ### Not measured
 - Anything on a GPU. The Vulkan build compiles and a software driver was too slow to finish one pass; the CUDA build was only type-checked.
 - Burn's CubeCL CPU backend: its LLVM download was blocked.
-- The real weights, streaming quality and listening clips.
+- Quality against true stems: the reference is the model's own offline output.
+- The 7.8 s window at lookaheads under 0.25 s, and a 0.1 s hop on more than one track.
+- By ear: the clips have not been judged yet.
