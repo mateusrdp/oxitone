@@ -13,8 +13,9 @@ mod limiter;
 mod noise_gate;
 mod noise_reduction;
 mod parametric_eq;
+pub mod stem_removal;
 
-use std::rc::Weak;
+use std::rc::{Rc, Weak};
 
 use oxitone_core::PluginSettings;
 
@@ -42,7 +43,7 @@ pub trait PluginUi {
 }
 
 /// Every plugin view, in any order.
-pub fn all() -> Vec<Box<dyn PluginUi>> {
+pub fn all(stems: Rc<stem_removal::StemRemovalView>) -> Vec<Box<dyn PluginUi>> {
     vec![
         Box::new(auto_gain::AutoGainView),
         Box::new(bass_enhancer::BassEnhancerView),
@@ -52,6 +53,7 @@ pub fn all() -> Vec<Box<dyn PluginUi>> {
         Box::new(noise_gate::NoiseGateView),
         Box::new(noise_reduction::NoiseReductionView),
         Box::new(parametric_eq::ParametricEqView::default()),
+        Box::new(stems),
         #[cfg(feature = "test-plugins")]
         Box::new(latency_probe::LatencyProbeView),
     ]
@@ -102,7 +104,8 @@ impl Editor {
     /// Changes a setting that every channel group shares, as one undo step.
     pub fn edit_every_group<S: PluginSettings>(&self, f: impl Fn(&mut S)) {
         if let Some(app) = self.app.upgrade() {
-            app.edit_plugin_in_every_group(self.plugin, &mut |settings| {
+            let kind = app.tab();
+            app.edit_plugin_in_every_group(kind, self.plugin, &mut |settings| {
                 if let Some(s) = settings.as_any_mut().downcast_mut::<S>() {
                     f(s);
                 }

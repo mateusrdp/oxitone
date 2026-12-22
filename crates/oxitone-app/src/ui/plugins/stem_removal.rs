@@ -1,0 +1,377 @@
+//! Stem removal view: an amount per instrument, the engine's settings, the
+//! delay they give, what the engine is doing, and the model's download.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use oxitone_core::PluginSettings;
+use oxitone_stems::{
+    EngineKind, Notice, Status, StemHost, StemSettings, StemsPlugin, cuda_toolkit,
+};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+use super::{Editor, PluginUi};
+use crate::model::{Download, Progress};
+use crate::ui::history::Control;
+use crate::ui::{MainWindow, StemNotice, StemRemovalUi};
+
+const WINDOWS_S: [f64; 4] = [2.0, 3.0, 5.0, 7.8];
+
+pub struct StemRemovalView {
+    host: Arc<StemHost>,
+    model: PathBuf,
+    /// CUDA is offered only where its toolkit is.
+    engines: Vec<EngineKind>,
+    /// Those of the shown channel group, for the delay and the status.
+    settings: Cell<StemSettings>,
+    download: RefCell<Option<Download>>,
+    /// Why the last download failed.
+    failure: RefCell<Option<String>>,
+}
+
+impl StemRemovalView {
+    pub fn new(host: Arc<StemHost>, model: PathBuf) -> Self {
+        let mut engines = vec![EngineKind::Vulkan, EngineKind::Cpu];
+        if cuda_toolkit().is_some() {
+            engines.insert(0, EngineKind::Cuda);
+        }
+        StemRemovalView {
+            host,
+            model,
+            engines,
+            settings: Cell::default(),
+            download: RefCell::default(),
+            failure: RefCell::default(),
+        }
+    }
+
+    /// Something changed in the engine or in the stream's format.
+    pub fn on_notice(&self, window: &MainWindow, _notice: &Notice) {
+        self.show_state(window);
+    }
+
+    pub fn on_download(&self, window: &MainWindow, progress: Progress) {
+        if let Progress::Percent(percent) = progress {
+            let ui = window.global::<StemRemovalUi>();
+            ui.set_progress(f32::from(percent) / 100.0);
+            return;
+        }
+        self.download.take();
+        if let Progress::Failed(error) = &progress {
+            self.failure.replace(Some(error.clone()));
+        }
+        if progress == Progress::Done {
+            self.host.retry();
+        }
+        self.show_state(window);
+    }
+
+    fn start_download(&self, window: &MainWindow) {
+        self.failure.take();
+        window.global::<StemRemovalUi>().set_progress(0.0);
+        let download = Download::start(self.model.clone(), crate::ui::post_download);
+        self.download.replace(Some(download));
+        self.show_state(window);
+    }
+
+    fn show_delay(&self, window: &MainWindow, settings: &StemSettings) {
+        let delay = self.host.delay_s(settings);
+        let text = delay.map_or("No delay".into(), |s| format!("Delay {:.0} ms", s * 1e3));
+        window.global::<StemRemovalUi>().set_delay(text.into());
+    }
+
+    fn show_state(&self, window: &MainWindow) {
+        let ui = window.global::<StemRemovalUi>();
+        let status = self.host.status();
+        let settings = self.settings.get();
+        self.show_delay(window, &settings);
+        let missing = status == Status::ModelMissing || !self.model.exists();
+        let downloading = self.download.borrow().is_some();
+        let (text, notice) = match self.failure.borrow().as_ref() {
+            _ if downloading => ("Downloading the model…".into(), StemNotice::Busy),
+            Some(error) if missing => (format!("Download failed: {error}"), StemNotice::Error),
+            _ if missing => ("The model is missing.".into(), StemNotice::Warning),
+            _ => describe(&status, &settings),
+        };
+        ui.set_status(text.into());
+        ui.set_notice(notice);
+        ui.set_needs_model(missing);
+        ui.set_downloading(downloading);
+        ui.set_can_retry(!missing && matches!(status, Status::Failed(_)));
+        ui.set_can_fit(matches!(status, Status::TooSlow { .. }));
+        let runs = matches!(status, Status::Running | Status::TooSlow { .. });
+        ui.set_can_calibrate(runs);
+    }
+
+    /// The settings with the lengths that the sliders show.
+    fn with_lengths(&self, ui: &StemRemovalUi<'_>) -> StemSettings {
+        let seconds = |ms: f32| f64::from(ms).round() / 1e3;
+        StemSettings {
+            hop_s: seconds(ui.get_hop()),
+            lookahead_s: seconds(ui.get_lookahead()),
+            crossfade_s: seconds(ui.get_crossfade()),
+            ..self.settings.get()
+        }
+        .clamped()
+    }
+}
+
+fn name(kind: EngineKind) -> &'static str {
+    match kind {
+        EngineKind::Cuda => "CUDA (Nvidia)",
+        EngineKind::Vulkan => "Vulkan",
+        EngineKind::Cpu => "CPU",
+    }
+}
+
+fn note(kind: EngineKind) -> &'static str {
+    match kind {
+        EngineKind::Cuda => {
+            "The fastest. Its results differ from the original program's by up to 0.003, which is \
+             far below what separation itself leaves behind. The first start with a window tunes \
+             it for up to 9 minutes."
+        }
+        EngineKind::Vulkan => {
+            "Tested on one Nvidia card only. AMD and Intel GPUs are untested: they may work, and \
+             an engine that calculates wrongly is refused. The first start with a window takes \
+             up to 2 minutes."
+        }
+        EngineKind::Cpu => "Runs without a GPU, with the longest delay and a high load.",
+    }
+}
+
+fn describe(status: &Status, settings: &StemSettings) -> (String, StemNotice) {
+    let original = "The original plays meanwhile.";
+    match status {
+        Status::Off => (
+            "Off. The engine is loaded when the plugin is switched on.".into(),
+            StemNotice::Quiet,
+        ),
+        Status::ModelMissing => ("The model is missing.".into(), StemNotice::Warning),
+        Status::Loading(EngineKind::Cuda) => (
+            format!("Loading CUDA. The first start can take up to 9 minutes. {original}"),
+            StemNotice::Busy,
+        ),
+        Status::Loading(EngineKind::Vulkan) => (
+            format!("Loading Vulkan. The first start can take up to 2 minutes. {original}"),
+            StemNotice::Busy,
+        ),
+        Status::Loading(EngineKind::Cpu) => (
+            format!("Loading the CPU engine. {original}"),
+            StemNotice::Busy,
+        ),
+        Status::Settling => (
+            format!(
+                "Settling, about {:.0} s of playback. {original}",
+                30.0 * settings.hop_s
+            ),
+            StemNotice::Busy,
+        ),
+        Status::Running if settings.remove.amounts() == [0.0; 6] => {
+            ("Running. Nothing is removed yet.".into(), StemNotice::Good)
+        }
+        Status::Running => ("Running.".into(), StemNotice::Good),
+        Status::TooSlow { shortest_hop_s } => (
+            format!(
+                "Too slow for this hop, so the original comes through at times. The shortest that \
+                 fits is {:.0} ms.",
+                shortest_hop_s * 1e3
+            ),
+            StemNotice::Warning,
+        ),
+        Status::Calibrating => (
+            format!(
+                "Calibrating, about {:.0} s of playback.",
+                100.0 * settings.hop_s
+            ),
+            StemNotice::Busy,
+        ),
+        Status::Failed(reason) => (
+            format!("Failed, the original plays: {reason}"),
+            StemNotice::Error,
+        ),
+    }
+}
+
+impl PluginUi for Rc<StemRemovalView> {
+    fn id(&self) -> &'static str {
+        StemsPlugin::INFO.id
+    }
+
+    fn bind(&self, window: &MainWindow, editor: Editor) {
+        let ui = window.global::<StemRemovalUi>();
+        let strings = |items: Vec<SharedString>| ModelRc::new(VecModel::from(items));
+        ui.set_windows(strings(WINDOWS_S.map(|s| format!("{s} s").into()).to_vec()));
+        ui.on_set_amount({
+            let editor = editor.clone();
+            move |stem, percent| {
+                let amount = f64::from(percent).round() / 100.0;
+                let Some(index) = (oxitone_stems::STEMS.iter()).position(|name| stem == *name)
+                else {
+                    return;
+                };
+                let control = Control::new("remove", index as i32);
+                editor.adjust::<StemSettings>(control, |s| {
+                    let mut amounts = s.remove.amounts();
+                    amounts[index] = amount;
+                    s.remove = oxitone_stems::Removal::from_amounts(amounts);
+                });
+            }
+        });
+        let index = |i: i32| usize::try_from(i).unwrap_or_default();
+        ui.on_set_engine({
+            let (view, editor) = (self.clone(), editor.clone());
+            move |i| {
+                // The last entry can be an engine that is not on offer.
+                let Some(&engine) = view.engines.get(index(i)) else {
+                    return;
+                };
+                editor.edit_every_group::<StemSettings>(|s| {
+                    if s.engine != engine {
+                        // The hop depends on the engine's speed.
+                        s.hop_s = StemSettings::for_engine(engine).hop_s;
+                        s.engine = engine;
+                        *s = s.clamped();
+                    }
+                });
+            }
+        });
+        ui.on_set_window({
+            let editor = editor.clone();
+            move |i| {
+                editor.edit_every_group::<StemSettings>(|s| {
+                    s.window_s = WINDOWS_S.get(index(i)).copied().unwrap_or(s.window_s);
+                    *s = s.clamped();
+                });
+            }
+        });
+        ui.on_set_shifts({
+            let editor = editor.clone();
+            move |i| {
+                editor.edit_every_group::<StemSettings>(|s| {
+                    s.shifts = index(i) + 1;
+                    *s = s.clamped();
+                });
+            }
+        });
+        let weak = window.as_weak();
+        let with_window = move |f: &dyn Fn(&MainWindow)| {
+            if let Some(window) = weak.upgrade() {
+                f(&window);
+            }
+        };
+        ui.on_preview({
+            let (view, with_window) = (self.clone(), with_window.clone());
+            move || {
+                with_window(&|window| {
+                    let settings = view.with_lengths(&window.global::<StemRemovalUi>());
+                    view.show_delay(window, &settings);
+                });
+            }
+        });
+        ui.on_set_lengths({
+            let (view, editor, with_window) = (self.clone(), editor.clone(), with_window.clone());
+            move || {
+                with_window(&|window| {
+                    let new = view.with_lengths(&window.global::<StemRemovalUi>());
+                    editor.edit_every_group::<StemSettings>(|s| {
+                        s.hop_s = new.hop_s;
+                        s.lookahead_s = new.lookahead_s;
+                        s.crossfade_s = new.crossfade_s;
+                    });
+                });
+                // A slider can show what does not fit.
+                editor.refresh();
+            }
+        });
+        ui.on_fit({
+            let (view, editor) = (self.clone(), editor.clone());
+            move || {
+                if let Status::TooSlow { shortest_hop_s } = view.host.status() {
+                    editor.edit_every_group::<StemSettings>(|s| {
+                        s.hop_s = shortest_hop_s;
+                        *s = s.clamped();
+                    });
+                }
+            }
+        });
+        let host = self.host.clone();
+        ui.on_calibrate(move || host.calibrate());
+        let host = self.host.clone();
+        ui.on_retry(move || host.retry());
+        ui.on_download({
+            let (view, with_window) = (self.clone(), with_window.clone());
+            move || with_window(&|window| view.start_download(window))
+        });
+        let view = self.clone();
+        ui.on_cancel_download(move || {
+            view.download.take();
+            with_window(&|window| view.show_state(window));
+        });
+        ui.on_checkpoint(move || editor.checkpoint());
+    }
+
+    fn show(&self, window: &MainWindow, settings: &dyn PluginSettings) {
+        let Some(s) = settings.as_any().downcast_ref::<StemSettings>() else {
+            return;
+        };
+        self.settings.set(*s);
+        let ui = window.global::<StemRemovalUi>();
+        let r = &s.remove;
+        let percent = |amount: f64| (100.0 * amount) as f32;
+        ui.set_vocals(percent(r.vocals));
+        ui.set_drums(percent(r.drums));
+        ui.set_bass(percent(r.bass));
+        ui.set_guitar(percent(r.guitar));
+        ui.set_piano(percent(r.piano));
+        ui.set_other(percent(r.other));
+
+        let mut engines: Vec<SharedString> =
+            self.engines.iter().map(|kind| name(*kind).into()).collect();
+        let index = self.engines.iter().position(|kind| *kind == s.engine);
+        if index.is_none() {
+            // From a profile made on another machine.
+            engines.push(format!("{} (not available)", name(s.engine)).into());
+        }
+        ui.set_engine(index.unwrap_or(engines.len() - 1) as i32);
+        ui.set_engines(ModelRc::new(VecModel::from(engines)));
+        ui.set_engine(index.unwrap_or(self.engines.len()) as i32);
+        ui.set_engine_note(match self.engines.contains(&EngineKind::Cuda) {
+            true => note(s.engine).into(),
+            false => format!(
+                "{} CUDA needs Nvidia's toolkit, which was not found.",
+                note(s.engine)
+            )
+            .into(),
+        });
+
+        let window_index = WINDOWS_S.iter().position(|w| (w - s.window_s).abs() < 0.05);
+        ui.set_window(window_index.unwrap_or(2) as i32);
+        ui.set_shifts(s.shifts as i32 - 1);
+        let longest = StemSettings { hop_s: 3.0, ..*s };
+        ui.set_max_hop((longest.clamped().hop_s * 1e3) as f32);
+        ui.set_hop((s.hop_s * 1e3) as f32);
+        ui.set_lookahead((s.lookahead_s * 1e3) as f32);
+        ui.set_crossfade((s.crossfade_s * 1e3) as f32);
+        self.show_state(window);
+    }
+
+    fn edited(&self, window: &MainWindow, settings: &dyn PluginSettings) {
+        let Some(new) = settings.as_any().downcast_ref::<StemSettings>() else {
+            return;
+        };
+        let old = self.settings.replace(*new);
+        if (StemSettings {
+            remove: old.remove,
+            ..*new
+        }) == old
+        {
+            // A drag of an amount: its slider shows it already.
+            self.show_state(window);
+        } else {
+            self.show(window, settings);
+        }
+    }
+}

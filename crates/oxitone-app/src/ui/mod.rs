@@ -14,6 +14,7 @@ mod shell;
 mod transfer;
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -23,11 +24,13 @@ use oxitone_core::{
     Meters, PipelineKind, Plugin, PluginSettings, Profile, Registry, Saver,
 };
 use oxitone_pw::{Device, EngineHandle, Event};
+use oxitone_stems::{Notice, StemHost, StemSettings, StemsPlugin};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::autostart::Autostart;
 use curves::CurveSet;
 use history::{Control, EditKey, History};
+use plugins::stem_removal::StemRemovalView;
 use plugins::{Editor, PluginUi};
 
 slint::include_modules!();
@@ -65,6 +68,9 @@ pub struct Context {
     /// Whether a tray host is on the bus at start.
     pub tray_host: bool,
     pub autostart: Autostart,
+    pub stems: Arc<StemHost>,
+    /// Where the separation model is or will be.
+    pub model: PathBuf,
 }
 
 thread_local! {
@@ -98,6 +104,18 @@ pub fn activate() {
 /// Shows an error in the window. Callable from any thread.
 pub fn post_error(message: String) {
     let _ = slint::invoke_from_event_loop(move || with_app(|app| app.show_message(&message)));
+}
+
+/// Delivers what stem removal reports. Callable from any thread.
+pub fn post_stems(notice: Notice) {
+    let _ = slint::invoke_from_event_loop(move || with_app(|app| app.on_stems(notice)));
+}
+
+/// Delivers the progress of the model's download. Callable from any thread.
+pub fn post_download(progress: crate::model::Progress) {
+    let _ = slint::invoke_from_event_loop(move || {
+        with_app(|app| app.with_window(|window| app.stems.on_download(window, progress)));
+    });
 }
 
 /// Reports whether a tray host is on the bus. Callable from any thread.
@@ -298,6 +316,8 @@ pub struct App {
     /// Plugin views, aligned with the registry; `None` for plugins without
     /// a view.
     views: Vec<Option<Box<dyn PluginUi>>>,
+    /// Also in `views`; it is told what the engine does.
+    stems: Rc<StemRemovalView>,
     curves: RefCell<CurveSet>,
     meters: [Arc<Meters>; 2],
     tray: Tray,
@@ -308,7 +328,8 @@ impl App {
     fn new(window: &MainWindow, tray: Tray, context: Context) -> Rc<App> {
         let mut views: Vec<Option<Box<dyn PluginUi>>> =
             context.registry.iter().map(|_| None).collect();
-        for view in plugins::all() {
+        let stems = Rc::new(StemRemovalView::new(context.stems, context.model));
+        for view in plugins::all(stems.clone()) {
             match context
                 .registry
                 .iter()
@@ -335,6 +356,7 @@ impl App {
             engine: RefCell::new(Some(context.engine)),
             model: RefCell::new(model),
             views,
+            stems,
             tray,
             autostart: context.autostart,
         });
@@ -780,6 +802,22 @@ impl App {
                 self.show_message("Not connected to PipeWire; audio is not processed.");
             }
         }
+    }
+
+    /// Shows what stem removal does, and makes a calibrated hop a setting. It
+    /// runs in the output pipeline, whichever the window shows.
+    fn on_stems(&self, notice: Notice) {
+        if let Notice::Calibrated { hop_s } = notice
+            && let Some(index) = self.registry.index_of(StemsPlugin::INFO.id)
+        {
+            let edit = &mut |settings: &mut dyn PluginSettings| {
+                if let Some(s) = settings.as_any_mut().downcast_mut::<StemSettings>() {
+                    s.hop_s = hop_s;
+                }
+            };
+            self.edit_plugin_in_every_group(PipelineKind::Output, index, edit);
+        }
+        self.with_window(|window| self.stems.on_notice(window, &notice));
     }
 
     fn with_engine(&self, f: impl FnOnce(&EngineHandle) -> Result<(), oxitone_pw::Error>) {
@@ -1257,16 +1295,20 @@ impl App {
         }
     }
 
-    /// Applies an edit to plugin `index` in every channel group of the shown
-    /// pipeline, as one undo step: for a setting the whole plugin shares.
-    fn edit_plugin_in_every_group(&self, index: usize, f: &mut dyn FnMut(&mut dyn PluginSettings)) {
+    /// Applies an edit to plugin `index` in every channel group of pipeline
+    /// `kind`, as one undo step: for a setting the whole plugin shares.
+    fn edit_plugin_in_every_group(
+        &self,
+        kind: PipelineKind,
+        index: usize,
+        f: &mut dyn FnMut(&mut dyn PluginSettings),
+    ) {
         let Some(plugin) = self.plugin(index) else {
             return;
         };
-        let (kind, settings) = {
+        let settings = {
             let mut model = self.model.borrow_mut();
-            let kind = model.tab;
-            let pipeline = model.current_mut();
+            let pipeline = model.pipeline_mut(kind);
             // All read before any is written: groups can fall back to one
             // another.
             let mut edits = Vec::new();
@@ -1293,11 +1335,11 @@ impl App {
                     log::error!("cannot edit {}: {e}", plugin.info().id);
                 }
             }
-            (kind, pipeline.shown(plugin))
+            pipeline.shown(plugin)
         };
         self.commit_profile(kind);
         if let Some(Some(view)) = self.views.get(index) {
-            self.with_window(|window| view.edited(window, settings.as_ref()));
+            self.with_tab(kind, |window| view.edited(window, settings.as_ref()));
         }
     }
 }

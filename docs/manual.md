@@ -27,6 +27,7 @@ Settings → **Manual** opens this page for the version you have installed.
 | [Compressor](manual/compressor.md) | Evening out loud and quiet passages |
 | [Limiter](manual/limiter.md) | Holding the output under a ceiling, so boosts cannot clip |
 | [Noise reduction](manual/noise-reduction.md) | Removing background noise from the microphone |
+| [Stem removal](manual/stem-removal.md) | Taking vocals, drums, bass, guitar, piano or the rest out of the music, for playing along |
 | [Noise gate](manual/noise-gate.md) | Turning the microphone down between words, with the threshold set over a live level |
 | [Parametric EQ](manual/parametric-eq.md) | Unlimited bands of eight filter types, edited in the table, with knobs or directly on the curve |
 | [Equalizer APO and AutoEQ presets](manual/equalizer-apo.md) | Importing and exporting `ParametricEQ.txt` files |

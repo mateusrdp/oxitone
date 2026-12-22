@@ -1,0 +1,324 @@
+import { Button, CheckBox, Palette, ProgressIndicator } from "std-widgets.slint";
+import { ParamRow } from "../param_row.slint";
+import { Choice } from "../choice.slint";
+
+export enum StemNotice { quiet, busy, good, warning, error }
+
+export global StemRemovalUi {
+    // Bound two-way: a drag would otherwise replace a one-way binding, and
+    // later pushes from Rust would not show. Amounts are in percent.
+    in-out property <float> vocals;
+    in-out property <float> drums;
+    in-out property <float> bass;
+    in-out property <float> guitar;
+    in-out property <float> piano;
+    in-out property <float> other;
+    in property <[string]> engines;
+    in-out property <int> engine;
+    in property <string> engine-note;
+    in property <[string]> windows;
+    in-out property <int> window;
+    // In milliseconds.
+    in-out property <float> hop;
+    in-out property <float> lookahead;
+    in-out property <float> crossfade;
+    in property <float> max-hop;
+    in-out property <int> shifts;
+    in property <string> delay;
+    in property <string> status;
+    in property <StemNotice> notice;
+    in property <bool> can-calibrate;
+    in property <bool> can-retry;
+    // Offers the shortest hop that fits.
+    in property <bool> can-fit;
+    in property <bool> needs-model;
+    in property <bool> downloading;
+    in property <float> progress;
+    // Kept here, not in the view: the view is built again whenever another
+    // plugin was selected in between.
+    in-out property <bool> advanced;
+    // By the stem's name.
+    callback set-amount(string, float);
+    callback set-engine(int);
+    callback set-window(int);
+    callback set-shifts(int);
+    // A slider moves: only the delay shown follows. New lengths start the
+    // stream anew, so they are taken once the slider is released.
+    callback preview();
+    callback set-lengths();
+    callback calibrate();
+    callback fit();
+    callback retry();
+    callback download();
+    callback cancel-download();
+    // The slider was released: its next drag is a new undo step.
+    callback checkpoint();
+}
+
+component AmountRow inherits ParamRow {
+    in property <string> stem;
+    minimum: 0;
+    maximum: 100;
+    step: 1;
+    label-width: 70px;
+    value-width: 50px;
+    value-text: Math.round(self.value) + " %";
+    changed(v) => {
+        StemRemovalUi.set-amount(self.stem, v);
+    }
+    released => {
+        StemRemovalUi.checkpoint();
+    }
+}
+
+component LengthRow inherits ParamRow {
+    minimum: 0;
+    step: 10;
+    value-text: Math.round(self.value) + " ms";
+    changed => {
+        StemRemovalUi.preview();
+    }
+    released => {
+        StemRemovalUi.set-lengths();
+    }
+}
+
+component Note inherits Text {
+    color: Palette.foreground;
+    opacity: 0.75;
+    font-size: 11px;
+    wrap: word-wrap;
+}
+
+export component View inherits VerticalLayout {
+    spacing: 8px;
+    alignment: start;
+
+    Rectangle {
+        background: Palette.alternate-background;
+        border-radius: 6px;
+
+        VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Rectangle {
+                    width: 8px;
+
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: StemRemovalUi.notice == StemNotice.good ? #3fb950
+                            : StemRemovalUi.notice == StemNotice.busy ? #4f9dff
+                            : StemRemovalUi.notice == StemNotice.warning ? #e0a030
+                            : StemRemovalUi.notice == StemNotice.error ? #f85149 : #7d8590;
+                    }
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: StemRemovalUi.status;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    color: Palette.foreground;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+
+                if StemRemovalUi.can-fit: Button {
+                    text: "Use this hop";
+                    clicked => {
+                        StemRemovalUi.fit();
+                    }
+                }
+
+                if StemRemovalUi.can-retry: Button {
+                    text: "Try again";
+                    clicked => {
+                        StemRemovalUi.retry();
+                    }
+                }
+
+                Text {
+                    text: StemRemovalUi.delay;
+                    vertical-alignment: center;
+                    color: Palette.foreground;
+                }
+            }
+
+            if StemRemovalUi.needs-model: HorizontalLayout {
+                spacing: 8px;
+
+                Note {
+                    horizontal-stretch: 1;
+                    text: "The separation model (htdemucs_6s, 55 MB) comes from its author's page on huggingface.co and is not part of OxiTone. Its licence is unclear and probably does not allow commercial use.";
+                }
+
+                VerticalLayout {
+                    alignment: center;
+
+                    Button {
+                        text: StemRemovalUi.downloading ? "Cancel" : "Download";
+                        clicked => {
+                            if StemRemovalUi.downloading {
+                                StemRemovalUi.cancel-download();
+                            } else {
+                                StemRemovalUi.download();
+                            }
+                        }
+                    }
+                }
+            }
+
+            if StemRemovalUi.downloading: ProgressIndicator {
+                progress: StemRemovalUi.progress;
+            }
+        }
+    }
+
+    Text {
+        text: "Remove";
+        font-weight: 600;
+        color: Palette.foreground;
+    }
+
+    HorizontalLayout {
+        spacing: 24px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+
+            AmountRow {
+                label: "Vocals";
+                stem: "vocals";
+                value <=> StemRemovalUi.vocals;
+            }
+
+            AmountRow {
+                label: "Drums";
+                stem: "drums";
+                value <=> StemRemovalUi.drums;
+            }
+
+            AmountRow {
+                label: "Bass";
+                stem: "bass";
+                value <=> StemRemovalUi.bass;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+
+            AmountRow {
+                label: "Guitar";
+                stem: "guitar";
+                value <=> StemRemovalUi.guitar;
+            }
+
+            AmountRow {
+                label: "Piano";
+                stem: "piano";
+                value <=> StemRemovalUi.piano;
+            }
+
+            AmountRow {
+                label: "Other";
+                stem: "other";
+                value <=> StemRemovalUi.other;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 24px;
+
+        Choice {
+            label: "Engine";
+            model: StemRemovalUi.engines;
+            index <=> StemRemovalUi.engine;
+            chosen(i) => {
+                StemRemovalUi.set-engine(i);
+            }
+        }
+
+        CheckBox {
+            text: "Advanced";
+            checked <=> StemRemovalUi.advanced;
+        }
+    }
+
+    Note {
+        text: StemRemovalUi.engine-note;
+    }
+
+    if StemRemovalUi.advanced: VerticalLayout {
+        spacing: 6px;
+
+        HorizontalLayout {
+            spacing: 24px;
+            alignment: start;
+
+            Choice {
+                label: "Window";
+                model: StemRemovalUi.windows;
+                index <=> StemRemovalUi.window;
+                chosen(i) => {
+                    StemRemovalUi.set-window(i);
+                }
+            }
+
+            Choice {
+                label: "Shifts";
+                model: ["1", "2", "3", "4"];
+                index <=> StemRemovalUi.shifts;
+                chosen(i) => {
+                    StemRemovalUi.set-shifts(i);
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            LengthRow {
+                label: "Hop";
+                minimum: 50;
+                maximum: StemRemovalUi.max-hop;
+                value <=> StemRemovalUi.hop;
+            }
+
+            Button {
+                text: "Calibrate";
+                enabled: StemRemovalUi.can-calibrate;
+                clicked => {
+                    StemRemovalUi.calibrate();
+                }
+            }
+        }
+
+        LengthRow {
+            label: "Lookahead";
+            maximum: 1000;
+            value <=> StemRemovalUi.lookahead;
+        }
+
+        LengthRow {
+            label: "Crossfade";
+            // It happens inside the lookahead.
+            maximum: Math.max(StemRemovalUi.lookahead, 1);
+            enabled: StemRemovalUi.lookahead > 0;
+            value <=> StemRemovalUi.crossfade;
+        }
+
+        Note {
+            text: "A longer window, more lookahead and more shifts can sound better. Hop and lookahead make up most of the delay. These settings and the engine hold for all channels, the amounts for the chosen channel group.";
+        }
+    }
+}
