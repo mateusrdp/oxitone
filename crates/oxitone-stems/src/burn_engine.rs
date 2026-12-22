@@ -1,0 +1,53 @@
+use burn::prelude::Backend;
+use burn::tensor::{Tensor, TensorData};
+use demucs_core::model::htdemucs::HTDemucs;
+use demucs_core::model::metadata::HTDEMUCS_6S;
+use demucs_core::weights::load::load_model;
+
+use crate::{Engine, Error, FREQ_BINS, Result, STEMS, Spectrum, frames_for, weights};
+
+/// Runs `demucs-core`'s network on a Burn backend.
+///
+/// Its own `Demucs` type pads every window to 7.8 s. The network underneath
+/// takes any length, so this calls it directly.
+pub struct BurnEngine<B: Backend> {
+    model: HTDemucs<B>,
+    device: B::Device,
+}
+
+impl<B: Backend> BurnEngine<B> {
+    /// `file` is the upstream safetensors file of `htdemucs_6s`.
+    pub fn new(file: &[u8], device: B::Device) -> Result<Self> {
+        let named = weights::with_signature(file, HTDEMUCS_6S.signatures[0])?;
+        let model = load_model(&named, &HTDEMUCS_6S, &device)
+            .map_err(|e| Error::Weights(e.to_string()))?
+            .remove(0);
+        Ok(Self { model, device })
+    }
+}
+
+impl<B: Backend> Engine for BurnEngine<B> {
+    fn run(&mut self, spectrum: Vec<f32>, wave: Vec<f32>, samples: usize) -> Result<Spectrum> {
+        let frames = frames_for(samples);
+        let spectrum = Tensor::<B, 4>::from_data(
+            TensorData::new(spectrum, [1, 4, FREQ_BINS, frames]),
+            &self.device,
+        );
+        let wave = Tensor::<B, 3>::from_data(TensorData::new(wave, [1, 2, samples]), &self.device);
+        let (spectrum, wave) = self.model.forward(spectrum, wave)?;
+        Ok(Spectrum {
+            spectrum: read(spectrum.reshape([STEMS.len() * 4 * FREQ_BINS * frames]))?,
+            wave: read(wave.reshape([STEMS.len() * 2 * samples]))?,
+        })
+    }
+}
+
+fn read<B: Backend>(tensor: Tensor<B, 1>) -> Result<Vec<f32>> {
+    let error = |e: String| Error::Engine(e);
+    tensor
+        .try_into_data()
+        .map_err(|e| error(e.to_string()))?
+        .convert::<f32>()
+        .to_vec()
+        .map_err(|e| error(format!("{e:?}")))
+}

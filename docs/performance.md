@@ -272,3 +272,152 @@ End to end, the release build with its window hidden, a mono virtual microphone 
 
 Latency the chain adds at 48 kHz: **1536 frames (32 ms)**, reported and measured. Noise reduction is 1440 of them and the limiter's lookahead 96; the other plugins add none.
 
+## Stem separation (M17)
+
+### On a desktop
+
+`stems-bench`, `htdemucs_6s` with the real weights, 44.1 kHz stereo, f32. GeForce RTX 3080 Ti (12 GB, driver 620.70.10, CUDA toolkit 13.5) that also drives the desktop, with 2.3 GB of its memory in use; Core i7-14700KF **with turbo off** (3.4 GHz), 62 GB. Time per pass in ms after three warm-up passes, one process per row, nothing else running. 200 passes on the GPU, 100 for ONNX Runtime, 50 for OpenVINO.
+
+| Engine | Window | Best | Median | 99th percentile | First pass, empty caches | First pass, filled caches |
+|---|---:|---:|---:|---:|---:|---:|
+| Burn CUDA, autotune | 5 s | 121 | 123 | 135 | about 400 s | 0.19 s |
+| Burn Vulkan, autotune, patched (D127) | 7.8 s | 338 | 428 | 580 | 65 s | 27 s |
+| | 5 s | 224 | 280 | 322 | 70 s | 22 s |
+| | 3 s | 138 | 169 | 215 | 56 s | 19 s |
+| | 2 s | 97 | 119 | 174 | 62 s | 22 s |
+| ONNX Runtime 1.32, 20 threads | 7.8 s | 1040 | 1047 | 1052 | | 1.2 s |
+| | 5 s | 580 | 586 | 721 | | 0.8 s |
+| | 3 s | 398 | 401 | 406 | | 0.5 s |
+| | 2 s | 210 | 262 | 265 | | 0.3 s |
+| OpenVINO 2026.5.1, from Python, without the transforms | 7.8 s | 793 | 798 | 833 | | |
+| | 5 s | 437 | 440 | 447 | | |
+| | 3 s | 229 | 230 | 237 | | |
+| | 2 s | 139 | 140 | 143 | | |
+
+- CUDA at the other windows was timed only in a build with D127's patch and CUDA's fast maths off: median 196, 120, 75 and 50 ms for 7.8, 5, 3 and 2 s, 99th percentile 215, 127, 77 and 54 ms.
+- Autotune is what makes the GPU fast. Without it, a 5 s window took 1949 ms on Vulkan and 1862 ms on CUDA (medians of 10). Fusion made Vulkan slower: 328 against 278 ms.
+- The caches are Burn's autotune results, its compiled CUDA kernels (off by default, `cubecl.toml`) and the driver's shader cache. Burn has no kernel cache for Vulkan, which is probably why its first pass stays slow.
+- Memory at 5 s: 1.6 GB on the card with Vulkan and 1.5 GB with CUDA, over the idle desktop. RAM: 0.9 GB with Vulkan, 0.6 GB with CUDA, 2.9 GB with ONNX Runtime.
+- ONNX Runtime at 5 s, medians of 20: 586 ms with 20 threads, 620 ms with 8, 714 ms with 28.
+- The two CPU libraries on the bare network from Python, 5 s, three fresh processes each. Start is importing, loading the model and the first pass:
+
+  | | Start | Median pass | Peak RAM |
+  |---|---:|---:|---:|
+  | ONNX Runtime | 1.1 to 1.3 s | 542 to 623 ms | 2.9 GB |
+  | OpenVINO | 1.8 to 1.9 s | 447 to 448 ms | 0.8 GB |
+  | OpenVINO, model cache filled (131 MB) | 1.0 s | 445 to 451 ms | 0.8 GB |
+- Burn's `cpu` engine did not finish one 2 s window in 100 s without autotune, or in minutes with it.
+
+Agreement with the official code: largest absolute difference over all stems, one window each of "Vibe Ace" from 0:20 and "Let's Go Fishin'" from 1:00. The limit is 1e-3.
+
+| Engine | 7.8 s | 5 s | 3 s | 2 s |
+|---|---:|---:|---:|---:|
+| Vulkan f32, no autotune | 1.5e-4 | 2.0e-4 | 8.0e-5 | 1.8e-4 |
+| Vulkan f32, autotune, as released | **2.4e-1** | 2.1e-6 | 2.2e-6 | **8.8e-3** |
+| Vulkan f32, autotune, patched (D127) | 2.8e-6 | 2.0e-6 | 3.6e-6 | 2.9e-6 |
+| CUDA f32, no autotune | **3.1e-3** | **1.2e-3** | **1.4e-3** | **1.7e-3** |
+| CUDA f32, autotune | **2.1e-3** | **1.7e-3** | **1.5e-3** | **2.3e-3** |
+| ONNX Runtime f32 | 8.0e-5 | 9.9e-5 | 3.3e-5 | 6.8e-5 |
+| Vulkan and CUDA f16 | NaN | NaN | NaN | NaN |
+
+- The row "as released" was measured with fusion on; without it, 7.8 and 2 s fail in the same way.
+- CUDA's difference is roughly 45 to 50 dB below the loudest stem's peak. Turning off its fast maths did not remove it (2.2e-3 at 5 s), nor did excluding any one family of kernels. The cause is not known. For scale, streaming with a 5 s window already leaves an error 24 to 31 dB below the mix against offline separation.
+- OpenVINO was compared with ONNX Runtime on the bare network at 5 and 2 s: at most 4e-5 apart.
+
+### In the cloud container
+
+`stems-bench`, `htdemucs_6s`, 44.1 kHz stereo, f32. Development container: Intel Xeon at 2.1 GHz (AVX-512, AMX), 2 shared vCPUs, 8 GB. Timed with random weights, which cost the same as real ones; the timings say little about a desktop CPU.
+
+Time per pass in ms after three warm-up passes. ONNX Runtime 1.32 over 100 passes:
+
+| Window | Best | Median | 99th percentile | First pass | Peak RAM |
+|---:|---:|---:|---:|---:|---:|
+| 7.8 s | 2503 | 3035 | 3536 | 3582 | 4697 MB |
+| 5 s | 1456 | 1688 | 2135 | 2109 | 2859 MB |
+| 3 s | 800 | 970 | 1198 | 1119 | 1712 MB |
+| 2 s | 523 | 666 | 839 | 738 | 1166 MB |
+
+Burn 0.20.1 NdArray (multi-threaded, SIMD): 20 898 best and 23 637 median for 2 s (10 passes), 25 586 and 27 153 for 3 s (5 passes). Too slow by a factor of over 25, so the longer windows were not timed.
+
+For comparison, from Python on the same machine, median of 30. The OpenVINO rows leave out the transforms:
+
+| Window | PyTorch 2.16 | OpenVINO f32 | OpenVINO bf16 |
+|---:|---:|---:|---:|
+| 7.8 s | 2346 | 1926 | 1271 |
+| 5 s | 1570 | 1035 | 600 |
+| 3 s | 675 | 605 | 349 |
+| 2 s | 442 | 476 | 257 |
+
+bf16 is fast here because of AMX, which desktop CPUs do not have.
+
+### Agreement with the official code
+
+Largest absolute difference over all stems, real weights (SHA-256 in the crate's README), 7.8 to 2 s of "Let's Go Fishin'" from 0:40. The limit is 1e-3.
+
+| Window | Burn NdArray | ONNX Runtime |
+|---:|---:|---:|
+| 7.8 s | 2.9e-5 | 2.9e-5 |
+| 5 s | 1.8e-5 | 1.9e-5 |
+| 3 s | 1.3e-5 | 1.4e-5 |
+| 2 s | 2.8e-6 | 2.8e-6 |
+
+Random weights with raised layer scales gave at most 2.2e-4. The difference first appears after the network's input normalisation, which sums millions of f32 values, and grows with the window.
+
+### Streaming quality
+
+`tools/stream.py` with the official code and real weights, 50 ms crossfade, on "Let's Go Fishin'" (Karissa Hobbs, CC BY; vocals, drums, bass, guitar), "Vibe Ace" (Kevin MacLeod, CC BY; piano, drums, bass) and a drum and bass excerpt of "Choice" (Admiral Bob, CC BY-NC), 20, 20 and 15 s. The reference is offline separation at the full window, not the true stems.
+
+Offline separation differs from itself when its windows start 2 s earlier. The SI-SDR columns show the loss against that, in dB, averaged over the tracks that have the stem (hop 0.5 s):
+
+| Window | Lookahead | Drums | Bass | Other | Vocals | Guitar | Piano | Mean |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 7.8 s | 1 s | −1.1 | −2.8 | −1.8 | −1.9 | −4.2 | −3.1 | −2.5 |
+| 5 s | 0.25 s | −1.3 | −3.7 | −3.9 | −2.6 | −5.4 | −3.4 | −3.4 |
+| **5 s** | **0.1 s** | −1.9 | −4.4 | −3.9 | −2.3 | −5.6 | −3.7 | −3.7 |
+| 5 s | 0 | −2.6 | −4.8 | −4.1 | −2.6 | −5.9 | −3.8 | −4.0 |
+| 3 s | 0.25 s | −4.3 | −5.7 | −9.6 | −5.8 | −7.0 | −5.1 | −6.3 |
+| 3 s | 0.1 s | −4.5 | −6.0 | −9.4 | −5.0 | −7.3 | −5.1 | −6.2 |
+| 2 s | 0.25 s | −6.7 | −8.2 | −11.6 | −5.5 | −8.6 | −6.5 | −7.9 |
+
+What is left after removing one stem, its error against the offline result relative to the mix, in dB:
+
+| Setting (hop 0.5 s) | Vocals | Guitar | Drums | Piano |
+|---|---:|---:|---:|---:|
+| offline against itself | −29.7 | −28.2 | −34.6 | −29.6 |
+| 5 s, lookahead 0.1 s | −27.5 | −24.1 | −31.2 | −25.1 |
+| 3 s, lookahead 0.1 s | −24.8 | −20.7 | −29.0 | −24.6 |
+| 2 s, lookahead 0.25 s | −24.4 | −18.5 | −26.5 | −23.4 |
+
+- By ear (the user, two songs; offline, 5 s and 3 s versions): all sound very reasonable. Piano removal is less effective, as expected, but still very acceptable.
+- The window decides the quality. 5 s is close to 7.8 s; 3 and 2 s are clearly worse.
+- Hops of 0.25, 0.5 and 1 s differ by less than 0.3 dB on average at 5 s.
+- With a hop of 0.1 s everything delivered lies near the window's end, which shows the cost of the lookahead ("Let's Go Fishin'", 10 s, 5 s window): against 0.25 s, a lookahead of 0.1 s loses up to 0.9 dB per stem, 0.05 s up to 2.0 dB, and none up to 3.6 dB.
+
+### Build cost
+
+Rust 1.97, release with LTO, clean, 2 vCPUs, dependencies already downloaded. Sizes are for `stems-bench`.
+
+| Engine | Build | Binary | Run-time libraries |
+|---|---:|---:|---|
+| ONNX Runtime | 1 min 30 s | 2.4 MB | `libonnxruntime.so`, 35 MB |
+| Burn Vulkan, with fusion and autotune | 9 min 2 s | 31 MB | the GPU driver |
+
+On the desktop (Rust 1.100, 28 threads, `tools/build.sh`):
+
+| Engine | Build | Binary | Run-time libraries |
+|---|---:|---:|---|
+| ONNX Runtime | 33 s | 2.4 MB | `libonnxruntime.so`, 35 MB |
+| Burn Vulkan, autotune | about 4 min | 25 MB | the GPU driver |
+| Burn CUDA, autotune | about 4 min | 20 MB | the GPU driver, and from the CUDA toolkit `libnvrtc` and the headers (`CUDA_PATH`) |
+| Burn `cpu` | about 3 min | 167 MB | |
+
+The Burn builds with autotune only ran next to three others, so their times are upper bounds. OpenVINO's Python package holds 175 MB of libraries. `cudarc` 0.18.2 knows CUDA up to 13.1 and stops the build if a newer `nvcc` is on the path; `CUDARC_CUDA_VERSION=13010` avoids that, and the binary runs with 13.5.
+
+Burn 0.20 declares Rust 1.89 and `ort` 2.0.0-rc.15 declares 1.92; neither was tried with those versions.
+
+### Not measured
+- AMD and Intel GPUs, and the CPU with turbo on.
+- CUDA with the libraries from PyTorch's packages in place of the toolkit.
+- Hours of continuous running, and the GPU while a game or video uses it.
+- Quality against true stems: the reference is the model's own offline output.
+- The 7.8 s window at lookaheads under 0.25 s, and a 0.1 s hop on more than one track.

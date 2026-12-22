@@ -1,0 +1,48 @@
+[package]
+name = "oxitone-stems"
+description = "Stem separation with HTDemucs for OxiTone"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/mateusrdp/oxitone"
+publish = false
+# Burn 0.20 needs 1.89 and ort 1.92.
+rust-version = "1.92"
+
+[dependencies]
+burn = { version = "0.20.1", default-features = false, features = ["std"] }
+demucs-core = { git = "https://github.com/nikhilunni/demucs-rs", rev = "9f156d08881f84201d13358510277a3028895da7" }
+clap = { version = "4", features = ["derive"] }
+half = "2"
+safetensors = "0.5"
+thiserror = "2"
+# Loads libonnxruntime at run time: the crate's own download is not used.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"], optional = true }
+
+[features]
+# Each engine is optional, so that a build only carries what it measures.
+default = []
+ndarray = ["burn/ndarray", "burn/simd", "dep:burn-ndarray"]
+cpu = ["burn/cpu"]
+vulkan = ["burn/vulkan"]
+cuda = ["burn/cuda"]
+fusion = ["burn/fusion"]
+autotune = ["burn/autotune"]
+onnx = ["dep:ort"]
+
+[dependencies.burn-ndarray]
+version = "0.20.1"
+default-features = false
+# Burn's facade has no switch for this one.
+features = ["multi-threads"]
+optional = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = true
+codegen-units = 1
+
+# Kept out of the app's workspace.
+[workspace]

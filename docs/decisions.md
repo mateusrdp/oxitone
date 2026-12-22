@@ -816,3 +816,56 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Decision:** at start-up, on activating a profile and on switching tabs, the first plugin that is on, in the profile's processing order, is selected, or none if all are off. With no selection the settings area is empty.
 - **Alternatives:** the first plugin of the default order, whether on or off; keeping the selection across profile and tab switches.
 - **Reason:** "Hide disabled" keeps the selected plugin listed, so a disabled plugin selected without the user picking it would always show.
+
+## D124: oxitone-stems stays outside the workspace while it is a study
+- **Decision:** `crates/oxitone-stems` has its own `Cargo.lock` and is excluded from the workspace. CI checks it in its own steps, without engines.
+- **Alternatives:** a workspace member (adds about 3600 lines to the app's lock file, and its Rust 1.92 applies to a workspace that promises 1.87).
+- **Reason:** nothing about the app changes unless the answer to M17 is go.
+
+## D125: the network of demucs-core is called directly
+- **Decision:** `BurnEngine` loads `HTDemucs` from `demucs-core` at commit `9f156d0` and calls its `forward`, with our own code around the transforms. Tensor names get the prefix `demucs-core` expects when the file is read.
+- **Alternatives:** patching its `Demucs` type, which pads every window to 7.8 s (needs a fork or an upstream change).
+- **Reason:** the network takes any length already, so no fork is needed, and ONNX Runtime can share the transforms.
+- **Consequence:** the first and last samples of a window do not come back, because the model drops the border frames; the official code does the same. A lookahead of any useful length covers it.
+
+## D126: OxiTone offers both CUDA and Vulkan, and the GPU comes before the CPU
+- **Decision** (user): both GPU engines are options for the user to choose from, whatever the measurements say. CUDA's small numeric difference is noted next to the option. The CPU is the fallback.
+- **Alternatives:** Vulkan alone (it passes the 1e-3 limit and covers AMD); CUDA alone (over twice as fast at 5 s, but up to 3.1e-3 off, Nvidia only).
+- **Reason:** in audio the ear decides, not the number. The GPU is faster than the CPU here and spreads the load better.
+- **Consequence:** CUDA needs the toolkit's `libnvrtc` and headers on the user's machine, so it can only be offered where they are found. Its first start takes minutes of tuning, so its caches must be kept.
+
+## D127: Burn runs with autotune, without its `DoubleUnit` matmul
+- **Decision:** `burn-cubecl` 0.20.1 is patched to leave `Strategy::DoubleUnit` out of the kernels autotune chooses from (`crates/oxitone-stems/patches`).
+- **Alternatives:** no autotune (correct, but about seven times slower); pinned autotune results (specific to one card and driver); a newer Burn (not tried, and `demucs-core` pins 0.20.1).
+- **Reason:** on an RTX 3080 Ti under Vulkan that kernel gives wrong results: up to 0.24 off at 7.8 s and 0.009 at 2 s. Excluding it alone brings every window below 4e-6 with no loss of speed.
+- **Consequence:** autotune picks by speed and never checks the output, so another card may meet another faulty kernel. The engine needs a self-test against a known result before its output is used. The fault is not reported to Burn (user).
+
+## D128: no f16, no fusion, no Burn on the CPU
+- **Decision:** the GPU engines run in f32 with autotune and without fusion. Burn's CPU backends are dropped.
+- **Reason:** f16 gives NaN on both GPU engines at every window. Fusion made Vulkan slower. NdArray needs over 20 s and `cpu` over 100 s for a 2 s window.
+
+## D129: 5 s window and 0.1 s lookahead; the hop follows the engine
+- **Decision:** hop 0.25 s for CUDA, 0.5 s for Vulkan and 1.05 s for the CPU with ONNX Runtime, with 70 % of the hop reserved for the pass. The delay is then 0.53, 0.95 and 1.9 s.
+- **Alternatives:** 7.8 s (about 1 dB better, Vulkan's delay grows to about 1.5 s); 3 s (2.5 dB worse; on the CPU the delay falls to about 1.1 s).
+- **Reason:** the shortest delay before quality falls off: a 5 s window loses 3.7 dB on average against offline separation, a 3 s window 6.2 dB. The 99th percentile pass stays below 70 % of the hop on the measured machine.
+- **Consequence:** calculated from pass times, not measured in a stream. Other machines need the calibration planned for M18. The user listened to the clips and agreed with these settings.
+
+## D130: ONNX Runtime on the CPU, and no engine loads at start-up
+- **Decision:** the CPU fallback runs on ONNX Runtime. The app never loads an engine, its library or the model when it starts: that happens in the background once the plugin is switched on, while the original keeps playing.
+- **Alternatives:** OpenVINO (17 % shorter passes on the bare network, a calculated delay of about 1.3 s against 1.9 s, and 2 GB less memory, but 175 MB of libraries, made first for Intel's CPUs, and not wired up).
+- **Reason:** the user has no preference and asked to weigh maturity, delay and start-up. ONNX Runtime is the more widely used from Rust (13.1 million recent downloads of `ort` against 0.6 million of `openvino`), is not tied to a CPU vendor, and is verified in our code at every window. Both start in about 1 s.
+- **Consequence:** `ort` 2.0 is still a release candidate, so its version stays pinned. If the CPU delay matters more later, ONNX Runtime can also run models through OpenVINO; that was not tried.
+
+## D131: all six stems can be removed, piano included
+- **Decision** (user): piano removal stays, whatever the listening test says.
+- **Alternatives:** leaving it out if it sounds too weak (upstream calls the model's piano poor).
+- **Reason:** flexibility; the user judges by ear.
+- **Consequence:** the listening test no longer decides which stems exist, only the defaults.
+
+## D132: the separation settings are user parameters
+- **Decision** (user): what affects Demucs is a setting, with D129's values as defaults.
+  - For the plugin: engine, window (up to the trained 7.8 s), hop, lookahead, crossfade, and *shifts* (Demucs' own option: average several passes over shifted audio, which costs that many times the time).
+  - Per instrument: how much of the stem is removed, from none to all, instead of a switch.
+- **Alternatives:** fixed values from calibration; an on/off switch per stem.
+- **Reason:** machines and ears differ, and quality trades against delay.
+- **Consequence:** the model itself has no settings per instrument; the amounts act on its finished stems, so they are gain ramps without a new pass. The other settings change the delay or restart the engine, and a new window means tuning the GPU again. The UI shows the resulting delay and says when the machine cannot keep up. Precision is not offered, because f16 gives NaN (D128).
