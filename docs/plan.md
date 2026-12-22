@@ -22,6 +22,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M14 | done: compressor (PR into develop, stacked on PR #38) |
 | M15 | done: noise reduction (PR into develop, stacked on PR #39) |
 | M16 | mic auto gain and compressor (PR into develop, stacked on PR #40) |
+| M17 | in progress: feasibility of stem removal (CPU speed and correctness on random weights measured; Nvidia, real weights, quality and clips open) |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -401,3 +402,20 @@ Met by (M16; live on Xvfb, PipeWire 1.0.5 and WirePlumber 0.4.17, a virtual mono
 - Pipeline, defaults and built-ins: `tests/profiles.rs`, `presets.rs` and `plugin.rs`. Gated groups: `oxitone-dsp/tests/auto_gain.rs`. Allocation: `tests/voice_chain_no_alloc.rs`.
 - Latency: 1536 frames reported (`pw-dump`) and measured (chirp pulses recorded before and after the chain) at 48 kHz.
 - CPU: `docs/performance.md`.
+
+## M17: stem removal, feasibility and engine choice (M)
+Can Demucs remove vocals, drums, bass, guitar, piano or other from what is playing, for playing along, and with how much delay? The result is measurements and a decision, not a plugin.
+
+- **Reference:** `github.com/adefossez/demucs` v4.1.0 with `htdemucs_6s`, weights from the author's Hugging Face repository. The weights are never committed: their licence is unclear and probably non-commercial.
+- **Crate:** `oxitone-stems` wraps `demucs-core` (`github.com/nikhilunni/demucs-rs`) at a pinned commit and has a benchmark binary, `stems-bench`. The app does not depend on it.
+- **Engines:** Burn on Vulkan and CUDA (f32 and f16), Burn's CPU backends, and ONNX Runtime on the CPU.
+- **Hardware order:** Nvidia GPU, Intel CPU, AMD GPU, AMD CPU. Nothing may need root.
+
+Acceptance criteria
+- With the real weights and a full 7.8 s window, every stem is within 1e-3 of the official code.
+- The window length is a parameter, and shorter windows match the official code with `use_train_segment=False` within 1e-3.
+- Best and 99th percentile time per pass after warm-up, first-use time, and peak RAM and VRAM are recorded for windows of 7.8, 5, 3 and 2 s.
+- Streaming is simulated offline for those windows and lookaheads of 0.25, 0.5 and 1 s, on at least three freely licensed tracks, and compared with full-window separation (SI-SDR per stem). Listening clips exist for the promising settings.
+- Binary size, clean build time, run-time libraries and the minimum Rust version are recorded.
+- One GPU engine and one CPU engine are chosen, each with a window, hop and lookahead. Vulkan is preferred unless CUDA is at least 1.5 times as fast. The 99th percentile pass stays below 70 % of the hop.
+- Decisions are in `docs/decisions.md` and measurements in `docs/performance.md`. All existing tests pass; fmt, clippy `-D warnings` and CI are green.
