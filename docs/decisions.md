@@ -855,3 +855,17 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Alternatives:** OpenVINO (17 % shorter passes on the bare network, a calculated delay of about 1.3 s against 1.9 s, and 2 GB less memory, but 175 MB of libraries, made first for Intel's CPUs, and not wired up).
 - **Reason:** the user has no preference and asked to weigh maturity, delay and start-up. ONNX Runtime is the more widely used from Rust (13.1 million recent downloads of `ort` against 0.6 million of `openvino`), is not tied to a CPU vendor, and is verified in our code at every window. Both start in about 1 s.
 - **Consequence:** `ort` 2.0 is still a release candidate, so its version stays pinned. If the CPU delay matters more later, ONNX Runtime can also run models through OpenVINO; that was not tried.
+
+## D131: all six stems can be removed, piano included
+- **Decision** (user): piano removal stays, whatever the listening test says.
+- **Alternatives:** leaving it out if it sounds too weak (upstream calls the model's piano poor).
+- **Reason:** flexibility; the user judges by ear.
+- **Consequence:** the listening test no longer decides which stems exist, only the defaults.
+
+## D132: the separation settings are user parameters
+- **Decision** (user): what affects Demucs is a setting, with D129's values as defaults.
+  - For the plugin: engine, window (up to the trained 7.8 s), hop, lookahead, crossfade, and *shifts* (Demucs' own option: average several passes over shifted audio, which costs that many times the time).
+  - Per instrument: how much of the stem is removed, from none to all, instead of a switch.
+- **Alternatives:** fixed values from calibration; an on/off switch per stem.
+- **Reason:** machines and ears differ, and quality trades against delay.
+- **Consequence:** the model itself has no settings per instrument; the amounts act on its finished stems, so they are gain ramps without a new pass. The other settings change the delay or restart the engine, and a new window means tuning the GPU again. The UI shows the resulting delay and says when the machine cannot keep up. Precision is not offered, because f16 gives NaN (D128).
