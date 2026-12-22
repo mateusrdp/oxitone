@@ -22,7 +22,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M14 | done: compressor (PR into develop, stacked on PR #38) |
 | M15 | done: noise reduction (PR into develop, stacked on PR #39) |
 | M16 | mic auto gain and compressor (PR into develop, stacked on PR #40) |
-| M17 | in progress: feasibility of stem removal (correctness with the real weights, streaming quality and a first CPU's speed measured; Nvidia, a desktop CPU and the listening test open) |
+| M17 | measured: stem removal is feasible, recommendation go (engines and settings in D126 to D129); open: the CPU library and the listening test |
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -419,3 +419,14 @@ Acceptance criteria
 - Binary size, clean build time, run-time libraries and the minimum Rust version are recorded.
 - One GPU engine and one CPU engine are chosen, each with a window, hop and lookahead. Vulkan is preferred unless CUDA is at least 1.5 times as fast. The 99th percentile pass stays below 70 % of the hop.
 - Decisions are in `docs/decisions.md` and measurements in `docs/performance.md`. All existing tests pass; fmt, clippy `-D warnings` and CI are green.
+
+Met by:
+- **Correctness:** `tools/measure.sh compare` with the real weights on two tracks, table in `docs/performance.md`. Vulkan with D127's patch stays within 4e-6 and ONNX Runtime within 1e-4 at every window. **Not met by CUDA** (up to 3.1e-3); it is offered all the same (D126).
+- **Speed and memory:** `stems-bench speed` on an RTX 3080 Ti and an i7-14700KF. At 5 s, medians of 123 ms (CUDA), 280 ms (Vulkan) and 586 ms (ONNX Runtime).
+- **Streaming quality:** `tools/stream.py` on three tracks, against offline separation.
+- **Build cost:** `tools/build.sh`.
+- **Choice:** CUDA and Vulkan, 5 s window, 0.1 s lookahead, for a calculated delay of 0.53 and 0.95 s (D126, D129).
+
+Open:
+- The CPU engine is the user's decision, because both candidates add a C++ library. ONNX Runtime (35 MB) is wired up and gives about 1.9 s. OpenVINO (175 MB in its Python package) ran the network 25 % faster and would give about 1.2 s; it is not wired up.
+- The listening test.

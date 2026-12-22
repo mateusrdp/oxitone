@@ -272,7 +272,52 @@ End to end, the release build with its window hidden, a mono virtual microphone 
 
 Latency the chain adds at 48 kHz: **1536 frames (32 ms)**, reported and measured. Noise reduction is 1440 of them and the limiter's lookahead 96; the other plugins add none.
 
-## Stem separation (M17, in progress)
+## Stem separation (M17)
+
+### On a desktop
+
+`stems-bench`, `htdemucs_6s` with the real weights, 44.1 kHz stereo, f32. GeForce RTX 3080 Ti (12 GB, driver 620.70.10, CUDA toolkit 13.5) that also drives the desktop, with 2.3 GB of its memory in use; Core i7-14700KF **with turbo off** (3.4 GHz), 62 GB. Time per pass in ms after three warm-up passes, one process per row, nothing else running. 200 passes on the GPU, 100 for ONNX Runtime, 50 for OpenVINO.
+
+| Engine | Window | Best | Median | 99th percentile | First pass, empty caches | First pass, filled caches |
+|---|---:|---:|---:|---:|---:|---:|
+| Burn CUDA, autotune | 5 s | 121 | 123 | 135 | about 400 s | 0.19 s |
+| Burn Vulkan, autotune, patched (D127) | 7.8 s | 338 | 428 | 580 | 65 s | 27 s |
+| | 5 s | 224 | 280 | 322 | 70 s | 22 s |
+| | 3 s | 138 | 169 | 215 | 56 s | 19 s |
+| | 2 s | 97 | 119 | 174 | 62 s | 22 s |
+| ONNX Runtime 1.32, 20 threads | 7.8 s | 1040 | 1047 | 1052 | | 1.2 s |
+| | 5 s | 580 | 586 | 721 | | 0.8 s |
+| | 3 s | 398 | 401 | 406 | | 0.5 s |
+| | 2 s | 210 | 262 | 265 | | 0.3 s |
+| OpenVINO 2026.5.1, from Python, without the transforms | 7.8 s | 793 | 798 | 833 | | |
+| | 5 s | 437 | 440 | 447 | | |
+| | 3 s | 229 | 230 | 237 | | |
+| | 2 s | 139 | 140 | 143 | | |
+
+- CUDA at the other windows was timed only in a build with D127's patch and CUDA's fast maths off: median 196, 120, 75 and 50 ms for 7.8, 5, 3 and 2 s, 99th percentile 215, 127, 77 and 54 ms.
+- Autotune is what makes the GPU fast. Without it, a 5 s window took 1949 ms on Vulkan and 1862 ms on CUDA (medians of 10). Fusion made Vulkan slower: 328 against 278 ms.
+- The caches are Burn's autotune results, its compiled CUDA kernels (off by default, `cubecl.toml`) and the driver's shader cache. Burn has no kernel cache for Vulkan, which is probably why its first pass stays slow.
+- Memory at 5 s: 1.6 GB on the card with Vulkan and 1.5 GB with CUDA, over the idle desktop. RAM: 0.9 GB with Vulkan, 0.6 GB with CUDA, 2.9 GB with ONNX Runtime.
+- ONNX Runtime at 5 s, medians of 20: 586 ms with 20 threads, 620 ms with 8, 714 ms with 28.
+- Burn's `cpu` engine did not finish one 2 s window in 100 s without autotune, or in minutes with it.
+
+Agreement with the official code: largest absolute difference over all stems, one window each of "Vibe Ace" from 0:20 and "Let's Go Fishin'" from 1:00. The limit is 1e-3.
+
+| Engine | 7.8 s | 5 s | 3 s | 2 s |
+|---|---:|---:|---:|---:|
+| Vulkan f32, no autotune | 1.5e-4 | 2.0e-4 | 8.0e-5 | 1.8e-4 |
+| Vulkan f32, autotune, as released | **2.4e-1** | 2.1e-6 | 2.2e-6 | **8.8e-3** |
+| Vulkan f32, autotune, patched (D127) | 2.8e-6 | 2.0e-6 | 3.6e-6 | 2.9e-6 |
+| CUDA f32, no autotune | **3.1e-3** | **1.2e-3** | **1.4e-3** | **1.7e-3** |
+| CUDA f32, autotune | **2.1e-3** | **1.7e-3** | **1.5e-3** | **2.3e-3** |
+| ONNX Runtime f32 | 8.0e-5 | 9.9e-5 | 3.3e-5 | 6.8e-5 |
+| Vulkan and CUDA f16 | NaN | NaN | NaN | NaN |
+
+- The row "as released" was measured with fusion on; without it, 7.8 and 2 s fail in the same way.
+- CUDA's difference is roughly 45 to 50 dB below the loudest stem's peak. Turning off its fast maths did not remove it (2.2e-3 at 5 s), nor did excluding any one family of kernels. The cause is not known. For scale, streaming with a 5 s window already leaves an error 24 to 31 dB below the mix against offline separation.
+- OpenVINO was compared with ONNX Runtime on the bare network at 5 and 2 s: at most 4e-5 apart.
+
+### In the cloud container
 
 `stems-bench`, `htdemucs_6s`, 44.1 kHz stereo, f32. Development container: Intel Xeon at 2.1 GHz (AVX-512, AMX), 2 shared vCPUs, 8 GB. Timed with random weights, which cost the same as real ones; the timings say little about a desktop CPU.
 
@@ -349,11 +394,23 @@ Rust 1.97, release with LTO, clean, 2 vCPUs, dependencies already downloaded. Si
 | ONNX Runtime | 1 min 30 s | 2.4 MB | `libonnxruntime.so`, 35 MB |
 | Burn Vulkan, with fusion and autotune | 9 min 2 s | 31 MB | the GPU driver |
 
+On the desktop (Rust 1.100, 28 threads, `tools/build.sh`):
+
+| Engine | Build | Binary | Run-time libraries |
+|---|---:|---:|---|
+| ONNX Runtime | 33 s | 2.4 MB | `libonnxruntime.so`, 35 MB |
+| Burn Vulkan, autotune | about 4 min | 25 MB | the GPU driver |
+| Burn CUDA, autotune | about 4 min | 20 MB | the GPU driver, and from the CUDA toolkit `libnvrtc` and the headers (`CUDA_PATH`) |
+| Burn `cpu` | about 3 min | 167 MB | |
+
+The Burn builds with autotune only ran next to three others, so their times are upper bounds. OpenVINO's Python package holds 175 MB of libraries. `cudarc` 0.18.2 knows CUDA up to 13.1 and stops the build if a newer `nvcc` is on the path; `CUDARC_CUDA_VERSION=13010` avoids that, and the binary runs with 13.5.
+
 Burn 0.20 declares Rust 1.89 and `ort` 2.0.0-rc.15 declares 1.92; neither was tried with those versions.
 
 ### Not measured
-- Anything on a GPU. The Vulkan build compiles and a software driver was too slow to finish one pass; the CUDA build was only type-checked.
-- Burn's CubeCL CPU backend: its LLVM download was blocked.
+- AMD and Intel GPUs, and the CPU with turbo on.
+- CUDA with the libraries from PyTorch's packages in place of the toolkit.
+- Hours of continuous running, and the GPU while a game or video uses it.
 - Quality against true stems: the reference is the model's own offline output.
 - The 7.8 s window at lookaheads under 0.25 s, and a 0.1 s hop on more than one track.
 - By ear: the clips have not been judged yet.
