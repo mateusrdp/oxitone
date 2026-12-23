@@ -7,7 +7,6 @@
 use std::ffi::{CString, c_char, c_void};
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use libspa_sys as spa_sys;
 use oxitone_core::{Chain, ChannelLayout, SliceTable, StateReceiver, StateSender, handover};
@@ -18,6 +17,7 @@ use pipewire::spa::pod::{Object, Pod, Property, Value, serialize::PodSerializer}
 use pipewire_sys as pw_sys;
 
 use crate::Error;
+use crate::rate::{GraphRate, RateSignal};
 
 /// Connection state of a filter, as reported on the main loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +52,7 @@ pub struct FilterConfig<'a> {
 pub struct DspFilter {
     raw: NonNull<pw_sys::pw_filter>,
     layout: ChannelLayout,
-    observed_rate: Arc<AtomicU32>,
+    rate: Arc<GraphRate>,
     // Referenced by the C side until `pw_filter_destroy`; dropped after it.
     _rt: Box<RtData>,
     _status: Box<StatusData>,
@@ -61,12 +61,14 @@ pub struct DspFilter {
 
 impl DspFilter {
     /// Creates and connects a filter whose ports follow `layout`, running
-    /// `chain`. `on_state` is called on the main loop for every state change.
+    /// `chain`. `on_state` is called on the main loop for every state change,
+    /// and `rate_changed` is raised when [`Self::observed_rate`] changes.
     pub fn new(
         core: &CoreRc,
         config: &FilterConfig<'_>,
         layout: ChannelLayout,
         chain: Box<Chain>,
+        rate_changed: RateSignal,
         on_state: impl Fn(FilterState) + 'static,
     ) -> Result<(Self, StateSender<Chain>), Error> {
         let props = properties! {
@@ -90,14 +92,14 @@ impl DspFilter {
         let raw = NonNull::new(raw).ok_or(Error::Create("pw_filter"))?;
 
         let (chain_sender, updates) = handover();
-        let observed_rate = Arc::new(AtomicU32::new(0));
+        let rate = Arc::new(GraphRate::new(rate_changed));
         let rt = Box::new(RtData {
             inputs: Vec::with_capacity(layout.channels()),
             outputs: Vec::with_capacity(layout.channels()),
             chain,
             updates,
             slices: SliceTable::with_capacity(layout.channels()),
-            observed_rate: observed_rate.clone(),
+            rate: rate.clone(),
         });
         let status = Box::new(StatusData {
             on_state: Box::new(on_state),
@@ -105,7 +107,7 @@ impl DspFilter {
         let mut filter = DspFilter {
             raw,
             layout,
-            observed_rate,
+            rate,
             _rt: rt,
             _status: status,
             _hooks: [zeroed_hook(), zeroed_hook()],
@@ -228,10 +230,7 @@ impl DspFilter {
     /// Sample rate of the graph as last seen by the process callback, or
     /// `None` if it has not run yet.
     pub fn observed_rate(&self) -> Option<u32> {
-        match self.observed_rate.load(Ordering::Relaxed) {
-            0 => None,
-            rate => Some(rate),
-        }
+        self.rate.get()
     }
 }
 
@@ -284,7 +283,7 @@ struct RtData {
     chain: Box<Chain>,
     updates: StateReceiver<Chain>,
     slices: SliceTable,
-    observed_rate: Arc<AtomicU32>,
+    rate: Arc<GraphRate>,
 }
 
 impl RtData {
@@ -308,7 +307,7 @@ impl RtData {
         };
         let frames = position.clock.duration as u32;
         let rate = position.clock.rate.denom;
-        self.observed_rate.store(rate, Ordering::Relaxed);
+        self.rate.observe(rate);
 
         let mut buffers = self.slices.take();
         let mut complete = true;
