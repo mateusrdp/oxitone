@@ -815,7 +815,7 @@ A PipeWire server without its link factory, 5 s: before, 1 025 998 lines of log 
 ### Not measured
 
 - Real sound cards, 5.1, Wayland, AMD, Intel and other Nvidia cards, and a real screen reader.
-- An output port without a buffer, which could not be provoked live. The test covers the buffer handling only.
+- An output port without a buffer, which could not be provoked live and has no test.
 - A real download of a model. Its cancelling, its number and its part file are tested with local data.
 - An hour of playing after the changes. M18 to M21 did that, and the engine and its passes are the same.
 - Moving the window between screens of different scale (B8).
