@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use oxitone_stems::Model;
@@ -42,8 +42,21 @@ pub fn paths(data: &Path) -> HashMap<Model, PathBuf> {
     Model::ALL.map(|model| (model, path(model))).into()
 }
 
+/// Longest time for a whole file. A line that takes longer is slower than
+/// 25 kB/s, or has stalled.
+const LONGEST: Duration = Duration::from_secs(3600);
+
+/// What happened to one download.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Progress {
+pub struct Progress {
+    /// The number of the [`Download`], because one that was cancelled can still
+    /// report when the next one runs.
+    pub download: u64,
+    pub state: State,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum State {
     Percent(u8),
     Done,
     Cancelled,
@@ -51,11 +64,14 @@ pub enum Progress {
 }
 
 /// Runs on a thread of its own until it ends or is dropped.
-pub struct Download(Arc<AtomicBool>);
+pub struct Download {
+    number: u64,
+    cancel: Arc<AtomicBool>,
+}
 
 impl Drop for Download {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.cancel.store(true, Ordering::Relaxed);
     }
 }
 
@@ -65,13 +81,21 @@ impl Download {
         target: PathBuf,
         report: impl Fn(Progress) + Send + 'static,
     ) -> Self {
+        static NUMBER: AtomicU64 = AtomicU64::new(0);
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let report = move |state| {
+            report(Progress {
+                download: number,
+                state,
+            });
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         let cancelled = cancel.clone();
         let run = move || {
-            let end = match fetch(&source, &target, &cancelled, &report) {
-                Ok(true) => Progress::Done,
-                Ok(false) => Progress::Cancelled,
-                Err(error) => Progress::Failed(error),
+            let end = match fetch(&source, &target, number, &cancelled, &report) {
+                Ok(true) => State::Done,
+                Ok(false) => State::Cancelled,
+                Err(error) => State::Failed(error),
             };
             log::info!("download of {}: {end:?}", target.display());
             report(end);
@@ -80,7 +104,11 @@ impl Download {
             .name("oxitone-model".into())
             .spawn(run)
             .expect("spawning the download thread");
-        Download(cancel)
+        Download { number, cancel }
+    }
+
+    pub fn number(&self) -> u64 {
+        self.number
     }
 }
 
@@ -88,30 +116,40 @@ impl Download {
 fn fetch(
     source: &Source,
     target: &Path,
+    number: u64,
     cancelled: &AtomicBool,
-    report: &dyn Fn(Progress),
+    report: &dyn Fn(State),
 ) -> Result<bool, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_recv_body(Some(LONGEST))
         .build()
         .into();
     let response = agent.get(source.url).call().map_err(|e| e.to_string())?;
     let body = response.into_body().into_reader();
-    save(body, target, (source.size, source.hash), cancelled, report)
+    save(
+        body,
+        target,
+        number,
+        (source.size, source.hash),
+        cancelled,
+        report,
+    )
 }
 
 /// Writes `body` next to `target`, and gives it that name only once its size
-/// and hash are right.
+/// and hash are right. The `number` keeps two downloads out of one file.
 fn save(
     mut body: impl Read,
     target: &Path,
+    number: u64,
     (size, hash): (u64, &str),
     cancelled: &AtomicBool,
-    report: &dyn Fn(Progress),
+    report: &dyn Fn(State),
 ) -> Result<bool, String> {
     let folder = target.parent().ok_or("no folder for the model")?;
-    let part = target.with_extension("part");
+    let part = target.with_extension(format!("part{number}"));
     let result = (|| -> std::io::Result<Option<bool>> {
         fs::create_dir_all(folder)?;
         let mut file = File::create(&part)?;
@@ -131,7 +169,7 @@ fn save(
             let percent = (done * 100 / size) as u8;
             if told != Some(percent) {
                 told = Some(percent);
-                report(Progress::Percent(percent));
+                report(State::Percent(percent));
             }
         }
         let found: String = hasher
@@ -168,8 +206,9 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("oxitone-model-{}", std::process::id()));
         let target = &paths(&folder)[&Model::FourStems];
         let (go, stop) = (AtomicBool::new(false), AtomicBool::new(true));
-        let run =
-            |body: &[u8], cancelled: &AtomicBool| save(body, target, (3, ABC), cancelled, &|_| {});
+        let run = |body: &[u8], cancelled: &AtomicBool| {
+            save(body, target, 0, (3, ABC), cancelled, &|_| {})
+        };
         assert!(run(b"abd", &go).is_err());
         assert!(run(b"ab", &go).is_err());
         assert!(run(b"abcd", &go).is_err());
@@ -182,6 +221,33 @@ mod tests {
         );
         assert_eq!(run(b"abc", &go), Ok(true));
         assert_eq!(fs::read(target).unwrap(), b"abc");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A body that starts another download of the same model while it is read,
+    /// and is cancelled then.
+    struct Slow<'a>(&'a Path, &'a AtomicBool);
+
+    impl Read for Slow<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let go = AtomicBool::new(false);
+            let second = save(&b"abc"[..], self.0, 1, (3, ABC), &go, &|_| {});
+            assert_eq!(second, Ok(true));
+            self.1.store(true, Ordering::Relaxed);
+            buffer[0] = b'x';
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn a_cancelled_download_leaves_the_next_one_alone() {
+        let folder = std::env::temp_dir().join(format!("oxitone-two-{}", std::process::id()));
+        let target = &folder.join("model.safetensors");
+        let cancel = AtomicBool::new(false);
+        let first = save(Slow(target, &cancel), target, 0, (3, ABC), &cancel, &|_| {});
+        assert_eq!(first, Ok(false));
+        assert_eq!(fs::read(target).unwrap(), b"abc");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
         fs::remove_dir_all(folder).unwrap();
     }
 }

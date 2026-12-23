@@ -42,15 +42,15 @@ impl LookaheadDelay {
         self.delay
     }
 
-    /// Sets the delay in frames (limited to the largest). The audio jumps
-    /// by the difference at that point, so the host changes it only where
-    /// it hides the step: a latency change always comes with one.
+    /// Sets the delay in frames (limited to the largest). For a new line
+    /// only: a running one would play stale audio.
     pub fn set_delay(&mut self, frames: usize) {
         self.delay = frames.min(self.max_delay());
     }
 
     /// Delays every channel in place. Without a delay it does nothing.
-    pub fn process(&mut self, buffers: &mut [&mut [f32]]) {
+    #[cfg(test)]
+    fn process(&mut self, buffers: &mut [&mut [f32]]) {
         let frames = buffers.first().map_or(0, |b| b.len());
         self.process_range(buffers, 0, frames);
     }
@@ -63,24 +63,6 @@ impl LookaheadDelay {
         }
         for (c, buffer) in buffers.iter_mut().take(self.channels).enumerate() {
             self.delay_channel(c, &mut buffer[start..start + frames]);
-        }
-        self.write = (self.write + frames) % self.capacity;
-    }
-
-    /// [`LookaheadDelay::process_range`] for the buffers at `members`, which
-    /// take the lines in that order.
-    pub fn process_channels(
-        &mut self,
-        buffers: &mut [&mut [f32]],
-        members: &[usize],
-        start: usize,
-        frames: usize,
-    ) {
-        if self.delay == 0 || frames == 0 {
-            return;
-        }
-        for (line, &c) in members.iter().take(self.channels).enumerate() {
-            self.delay_channel(line, &mut buffers[c][start..start + frames]);
         }
         self.write = (self.write + frames) % self.capacity;
     }
@@ -101,11 +83,6 @@ impl LookaheadDelay {
                 w = 0;
             }
         }
-    }
-
-    /// Fills the lines with silence.
-    pub fn clear(&mut self) {
-        self.rings.fill(0.0);
     }
 }
 

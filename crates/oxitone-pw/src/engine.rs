@@ -25,8 +25,9 @@ use oxitone_core::{
 };
 
 use crate::Error;
+use crate::device::Defaults;
 use crate::graph::{Graph, LinkInfo, NodeInfo, PortDirection, PortInfo};
-use crate::pipeline::{Defaults, Pipeline, Spec};
+use crate::pipeline::{Pipeline, Spec};
 use crate::rate::RateSignal;
 use crate::{card, volume};
 

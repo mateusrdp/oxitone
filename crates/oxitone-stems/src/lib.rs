@@ -25,7 +25,9 @@ mod worker;
 
 pub use burn_engine::BurnEngine;
 pub use calibrate::PassTimes;
-pub use cards::{CARD_VARIABLE, Card, CardKind, card_names, card_wish, cards, choose_card};
+pub use cards::{
+    CARD_VARIABLE, Card, CardCheck, CardKind, card_names, card_wish, cards, choose_card,
+};
 pub use engines::{Engines, cuda_toolkit, prepare_environment};
 pub use hops::Hops;
 pub use model::Model;
@@ -36,7 +38,7 @@ pub use processor::{Amounts, Link, Pair, StemProcessor};
 pub use separator::{Engine, FREQ_BINS, Separator, Spectrum, StemAudio, frames_for};
 pub use settings::{
     EngineKind, EngineSpec, PASS_SHARE, SHIFT_RANGE, Settings, SettingsError, StreamFormat, Timing,
-    WINDOWS,
+    WINDOWS, window_s,
 };
 pub use tuning::{Choice, Tuning};
 pub use worker::{Event, Loader, StemRemover, is_engine_thread};

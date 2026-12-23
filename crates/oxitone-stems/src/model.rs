@@ -1,3 +1,5 @@
+//! The two models on offer, and which stems each has.
+
 use demucs_core::model::metadata::{HTDEMUCS, HTDEMUCS_6S, ModelInfo};
 use serde::{Deserialize, Serialize};
 

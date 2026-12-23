@@ -11,6 +11,10 @@ impl BiquadPlugin for ParametricEq {
     /// The sample rate is all the design needs.
     type Designer = f64;
 
+    fn clamped(settings: ParametricSettings) -> ParametricSettings {
+        settings.clamped()
+    }
+
     const INFO: PluginInfo = PluginInfo {
         id: "parametric_eq",
         name: "Parametric EQ",

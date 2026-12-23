@@ -1,3 +1,14 @@
+//! The network on Burn, which computes on the graphics card through CUDA or
+//! Vulkan.
+//!
+//! UNTESTED: every card but the RTX 3080 Ti.
+//! - Done: two families of kernels that were wrong there are left out (D127,
+//!   D163), and [`crate::selftest`] refuses an engine that calculates wrongly.
+//! - Known: Vulkan and CUDA are right on that card, at every window.
+//! - Unknown: whether another card or driver prefers a kernel that nobody has
+//!   checked.
+//! - Left: steps 1 and 2 of "What is left to do" in `docs/gpu-support.md`.
+
 use burn::prelude::Backend;
 use burn::tensor::{Tensor, TensorData};
 use demucs_core::model::htdemucs::HTDemucs;

@@ -107,3 +107,19 @@ fn export_round_trips() {
     assert!(import.warnings.is_empty());
     assert_eq!(import.settings, settings);
 }
+
+#[test]
+fn values_out_of_range_are_limited_with_a_warning() {
+    let import = apo::import(
+        "Preamp: 5000 dB\nFilter 1: ON PK Fc 1000 Hz Gain -5000 dB Q 1\n\
+         Filter 2: ON PK Fc 90000 Hz Gain 3 dB Q 1000\nFilter 3: ON PK Fc 1000 Hz Gain 3 dB Q 1",
+    )
+    .unwrap();
+    assert_eq!(import.settings.preamp_db, 24.0);
+    let bands = &import.settings.bands;
+    assert_eq!((bands[0].gain_db, bands[0].q), (-24.0, 1.0));
+    assert_eq!((bands[1].freq, bands[1].q), (22_000.0, 40.0));
+    let mut lines: Vec<usize> = import.warnings.iter().map(|w| w.line).collect();
+    lines.sort();
+    assert_eq!(lines, [1, 2, 3]);
+}

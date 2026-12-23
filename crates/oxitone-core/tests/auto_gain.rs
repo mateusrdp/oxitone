@@ -270,3 +270,30 @@ fn the_volume_ahead_of_the_chain_reaches_running_and_later_chains() {
     controller.set_source_volume(0.5);
     assert!((loudness(&mut first, 0.5) - expected).abs() < 0.1);
 }
+
+#[test]
+fn a_rebuilt_chain_carries_on_from_each_groups_own_gain() {
+    let s = [Target::Quiet, Target::Loud].map(|target| AutoGainSettings {
+        max_boost_db: 30.0,
+        ..settings(target)
+    });
+    let meters = Meters::new(1);
+    let mut old = Rig::with_meters("FL,FR", Some((&s, &[0, 1])), meters.clone());
+    let end = |out: &[Vec<f32>], c: usize| {
+        let tail = &out[c][out[c].len() - BLOCK..];
+        20.0 * tail.iter().fold(0.0f32, |m, s| m.max(s.abs())).log10()
+    };
+    let before = old.tone(&[AMPLITUDE; 2], 8.0);
+    assert!(end(&before, 1) - end(&before, 0) > 8.0);
+
+    let mut new = Rig::with_meters("FL,FR", Some((&s, &[0, 1])), meters.clone());
+    let after = new.tone(&[AMPLITUDE; 2], 0.05);
+    for c in 0..2 {
+        assert!((end(&after, c) - end(&before, c)).abs() < 0.05);
+    }
+
+    // By position, not by index: the right channel comes first here.
+    let mut turned = Rig::with_meters("FR,FL", Some((&s, &[1, 0])), meters);
+    let after = turned.tone(&[AMPLITUDE; 2], 0.05);
+    assert!((end(&after, 0) - end(&before, 1)).abs() < 0.05);
+}

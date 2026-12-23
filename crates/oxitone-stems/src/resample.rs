@@ -1,3 +1,5 @@
+//! Between the stream's rate and the network's 44.1 kHz, on the worker's thread.
+
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler, WindowFunction};
 

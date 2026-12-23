@@ -38,6 +38,9 @@ export global StemRemovalUi {
     in property <bool> can-retry;
     // Offers the shortest hop that fits.
     in property <bool> can-fit;
+    // About a graphics card that nobody has tested, or that is missing. Empty
+    // where there is nothing to say.
+    in property <string> card-warning;
     in property <bool> needs-model;
     in property <bool> downloading;
     in property <float> progress;
@@ -48,6 +51,7 @@ export global StemRemovalUi {
     callback set-amount(string, float);
     callback set-model(int);
     callback set-engine(int);
+    callback use-cpu();
     callback set-window(int);
     callback set-shifts(int);
     // A slider moves: only the delay shown follows. New lengths start the
@@ -177,6 +181,39 @@ export component View inherits VerticalLayout {
 
             if StemRemovalUi.downloading: ProgressIndicator {
                 progress: StemRemovalUi.progress;
+            }
+        }
+    }
+
+    if StemRemovalUi.card-warning != "": Rectangle {
+        border-width: 1px;
+        border-color: #e0a030;
+        border-radius: 6px;
+        background: #e0a03022;
+
+        HorizontalLayout {
+            padding: 8px;
+            spacing: 12px;
+
+            Text {
+                horizontal-stretch: 1;
+                text: StemRemovalUi.card-warning;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                color: Palette.foreground;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                Button {
+                    text: "Use the CPU engine";
+                    clicked => {
+                        StemRemovalUi.use-cpu();
+                    }
+                }
             }
         }
     }
@@ -329,7 +366,7 @@ export component View inherits VerticalLayout {
 
             Info {
                 about: "calibrating";
-                text: "Times 100 passes while music plays, and sets the shortest hop that this computer keeps up with: the least delay, at the highest load. The quality hardly changes.";
+                text: "Times 100 passes while music plays, and sets the shortest hop that this computer keeps up with, plus a tenth to spare: little delay, at a high load. The quality hardly changes.";
             }
         }
 
