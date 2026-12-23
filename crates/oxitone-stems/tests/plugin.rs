@@ -2,7 +2,7 @@
 //! them, with stand-in engines.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,8 +18,14 @@ use oxitone_stems::{
 const BLOCK: usize = 1024;
 const ID: &str = StemsPlugin::INFO.id;
 
-/// Returns the input as the drums.
-struct Copy;
+/// Returns the input as the drums, and tells when it is freed.
+struct Copy(Sender<()>);
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
 
 impl Engine for Copy {
     fn run(&mut self, mut spectrum: Vec<f32>, wave: Vec<f32>, _: usize) -> Result<Spectrum> {
@@ -40,6 +46,7 @@ struct Rig {
     layout: ChannelLayout,
     notices: Receiver<Notice>,
     loads: Arc<AtomicUsize>,
+    freed: Receiver<()>,
     played: usize,
 }
 
@@ -51,14 +58,15 @@ impl Rig {
     fn new(layout: &str) -> Self {
         let loads = Arc::new(AtomicUsize::new(0));
         let count = loads.clone();
-        Self::with_loader(
-            layout,
-            loads,
-            Box::new(move |_| {
-                count.fetch_add(1, Ordering::Relaxed);
-                Ok(Box::new(Copy))
-            }),
-        )
+        let (sender, freed) = channel();
+        let loader: Loader = Box::new(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Ok(Box::new(Copy(sender.clone())))
+        });
+        Self {
+            freed,
+            ..Self::with_loader(layout, loads, loader)
+        }
     }
 
     fn with_loader(layout: &str, loads: Arc<AtomicUsize>, loader: Loader) -> Self {
@@ -90,6 +98,7 @@ impl Rig {
             layout,
             notices,
             loads,
+            freed: channel().1,
             played: 0,
         }
     }
@@ -137,6 +146,12 @@ impl Rig {
                 _ => {}
             }
         }
+    }
+
+    /// `Off` comes before the worker has looked. Switched on again by then, it
+    /// keeps the engine.
+    fn wait_until_freed(&self) {
+        self.freed.recv_timeout(Duration::from_secs(60)).unwrap();
     }
 
     /// The same tone in every channel. Slow enough for the worker to follow.
@@ -206,6 +221,7 @@ fn nothing_loads_until_it_is_switched_on_and_bypass_frees_it() {
     let out = rig.play(5);
     assert!((0..out[0].len()).all(|i| out[0][i] == tone(from + i)));
     assert_eq!(rig.loads.load(Ordering::Relaxed), 1);
+    rig.wait_until_freed();
     rig.bypass(false);
     rig.wait_for(Status::Running);
     assert_eq!(rig.loads.load(Ordering::Relaxed), 2, "it was freed before");
@@ -274,7 +290,7 @@ fn failures_are_told_and_a_retry_recovers() {
     let loader: Loader = Box::new(move |_| match stage.load(Ordering::Relaxed) {
         0 => Err(Error::NoModel),
         1 => panic!("out of memory"),
-        _ => Ok(Box::new(Copy)),
+        _ => Ok(Box::new(Copy(channel().0))),
     });
     let mut rig = Rig::with_loader("FL,FR", Arc::default(), loader);
     rig.set("all", drums(1.0));
@@ -310,6 +326,7 @@ fn a_released_pipeline_frees_the_engine_and_an_unknown_rate_is_refused() {
     rig.wait_for(Status::Running);
     rig.controller.release();
     rig.wait_for(Status::Off);
+    rig.wait_until_freed();
     rig.rebuild(48_000.0);
     rig.wait_for(Status::Running);
     assert_eq!(rig.loads.load(Ordering::Relaxed), 2);
