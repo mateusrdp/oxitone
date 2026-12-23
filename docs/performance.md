@@ -726,7 +726,7 @@ The best passes agree within 6 %, and none is slower now. Single runs of either 
 
 ## Report for other graphics cards (M20)
 
-`stems-bench report` on the RTX 3080 Ti, driver 620.70.10, Vulkan, six stems, on an otherwise idle desktop. The whole report took 6 minutes. Its caches were empty at first, the driver's own included.
+`stems-bench report` on the RTX 3080 Ti, driver 620.70.10, Vulkan, six stems, on an otherwise idle desktop. Two reports, the second from a fresh clone; each took 6 minutes. Their caches were empty at first, the driver's own included. The start times are from the first, and the second differed by at most 4 s.
 
 | Window | First start | Later start | Self-test |
 |---|---:|---:|---:|
@@ -737,11 +737,11 @@ The best passes agree within 6 %, and none is slower now. Single runs of either 
 
 | | First stream | Second stream | Recorded before |
 |---|---:|---:|---:|
-| Pass, median | 230 ms | 227 ms after calibrating | 231 ms (M18) |
-| Late hops | 3 | 0 | 2 to 4 at a first start, then 0 (M21) |
-| Slowest passes since the start | 53rd to 57th, up to 549 ms | 17th to 21st, up to 595 ms | around the 50th at the second start, 17th to 20th from the third on (D140) |
-| Delay, reported and measured | 48608 frames, 1013 ms | 35552 frames after calibrating | 1013 ms (M18) |
-| Shortest hop | | 0.347 s | |
+| Pass, median | 230, 280 ms | 227, 231 ms after calibrating | 231 ms (M18) |
+| Late hops | 3, 3 | 0, 0 | 2 to 4 at a first start, then 0 (M21) |
+| Slowest passes since the start | 53rd to 57th, 92nd to 95th, up to 676 ms | 17th to 21st in both, up to 619 ms | around the 80th at the first start, the 50th at the second, and 17th to 20th from the third on (D140) |
+| Delay, reported and measured | 48608 frames, 1013 ms | 35552, 38816 frames after calibrating | 1013 ms (M18) |
+| Shortest hop | | 0.347, 0.387 s | |
 
 The same report with `--engine cuda`: first starts of 341, 101, 29 and 45 s at 5, 2, 3 and 7.8 s, later ones of 1.6 to 2.1 s, errors up to 1.2e-4, a median pass of 134 ms (134 before, "Bad tunings on CUDA"), no late hop, and a delay of 27936 frames, reported and measured. Calibration gave a hop of 0.227 s; 13 s later the stream reported that hop as too slow and offered 0.267 s, still without a late hop. A calibration has no margin above the slowest passes it saw, while that warning adds 10 %.
 
