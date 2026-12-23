@@ -28,8 +28,9 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M20 | planned: groundwork for AMD and Intel GPUs, to be continued by someone who has one (decision D144) |
 | M21 | done (measured live on one Nvidia card with null sinks; listening is open) |
 | M22 | done: a change of the graph's rate is noticed at once (measured live with null sinks under PipeWire 1.6.12) |
+| M23 | planned, after M20: full code review, a warning on untested hardware, credits, and the README and documentation brought up to date |
 
-Order of the open work: the part of M20 that needs no AMD or Intel card, then the listening tests; see the end of this page.
+Order of the open work: the part of M20 that needs no AMD or Intel card, then M23, then the listening tests; see the end of this page.
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -590,6 +591,45 @@ Met by (details in `docs/performance.md`, "Changes of the graph's rate"; decisio
 - **Stem removal:** reported and measured delay are equal after each of five changes, and the engine is loaded once.
 - **Audio thread:** one `write` per pipeline and change, none while the rate stays the same.
 - **Tests:** `rate::tests` in `oxitone-pw`: only a change raises the signal, and a change on another thread wakes a main loop that nothing else wakes. No test runs a real filter, because CI has no PipeWire server.
+
+## M23: full code review, hardware warnings and credits (L)
+The user asked for one review of the whole program once the open work is in, with the README and the documentation brought up to date at the end. It comes after M20, so that it covers the groundwork for AMD and Intel cards, and before the listening tests, so that they hear the final code.
+
+**1. Review**
+- **Scope:** every crate, the UI, the packaging scripts and CI. Of the vendored crates, only our own patches.
+- **What to look for:** bugs; performance (audio thread, memory, start-up, redraws); code that can be simpler and more elegant, beginning with the largest files (`ui/mod.rs`, `pipeline.rs`); and the GUI (clarity, consistency, keyboard and screen reader use, narrow windows, both colour schemes).
+- **Result first:** `docs/review.md` lists each finding with its place, what it causes, the proposed change and its size. The user chooses among the GUI changes, with a picture of each, and among anything that changes sound, delay, profiles or defaults. Bugs and simplifications that change none of these are fixed without asking.
+- **Fixes:** small commits, grouped into one PR per area. A bug gets a test that fails without the fix, where one is feasible. A performance change is measured before and after, and dropped if it gains nothing.
+
+**2. Documentation in the code**
+- Each crate and module begins with a few lines: what it is for, how it fits in, and which thread runs it. Types and functions that are not obvious get a sentence. No comment repeats the code. The rule on comments in `CLAUDE.md` is widened to allow this.
+- **Code that could not be tested says so where it stands**, in one form that can be searched for (`UNTESTED:`): what is done, what is known to work, what is known not to, what nobody knows, and what is left to do. This is needed above all for AMD and Intel cards (M20, D144), but also for real sound cards, 5.1 and older PipeWire versions where they apply. Each note about a card points to its step in `docs/gpu-support.md`, which stays the one full list for contributors.
+
+**3. Warning on unsupported hardware**
+- Stem removal on a GPU engine with a card that nobody has tested shows a clear, visible warning, not only a tooltip: the card's name, that OxiTone was not tested on it, and that the CPU engine is the better tested way. A button switches to the CPU engine.
+- It comes before the engine is loaded for the first time on that card, and stays in the view while the engine is in use. It does not block: the user can go on, which is how reports from other cards come about (D144).
+- Whether a card counts as tested comes from a short list in one place in the code, so that a contributor's report can extend it. The software renderer (`llvmpipe`, `lavapipe`) counts as untested. If no card can be used at all, the message offers the CPU engine as well.
+- The text does not promise more than is known: the CPU engine too was only measured on one processor, and it needs a fast one.
+
+**4. README, documentation and credits**
+- **`docs/Credits.md`**, linked from the README and the manual. In one part, projects whose code was ported, adapted or included, each with what was taken, where it is and its licence. In another, every library used directly, with its licence. The model's authors and the published formulas are credited too. The list is made from the manifests and a search through the code, not from memory. To start with:
+  - included or patched: RNNoise, `burn-cubecl`, `cubecl-wgpu`, ONNX Runtime (in the packages);
+  - used for stem removal: Demucs (HTDemucs) and its authors, `demucs-core` from demucs-rs, Burn, CubeCL, `ort`;
+  - all other direct dependencies, such as Slint, `pipewire-rs`, `rubato`, `ebur128`, `rtrb`, `tiny-skia` and `zbus`;
+  - formats and formulas: Equalizer APO, AutoEQ, the RBJ Audio EQ Cookbook.
+- **EasyEffects is not named as an inspiration** anywhere: the README's two mentions go, and entries in `docs/decisions.md` that lean on it give OxiTone's own reason. `apo.rs` follows its `equalizer_apo.cpp` in edge cases; the review settles whether code was ported there. If so, it is credited as a source, as its licence asks, and only there.
+- **Licences:** the packages carry every notice that the licences ask for. What is missing is added.
+- **README:** rewritten for what OxiTone is today. It still describes an equalizer and the first stage of a larger app, and its status ends at M7. The package descriptions and AppStream data are changed to match, and the screenshots renewed if the view changed.
+- **Everything else:** the manual, `architecture.md`, `performance.md`, `decisions.md`, `releasing.md` and `crates/oxitone-stems/README.md` are read against the code, and what no longer holds is corrected.
+
+Acceptance criteria
+- Every finding in `docs/review.md` is marked fixed, declined with a reason, or left for later with a place in this plan.
+- Output is bit-identical to before for every plugin where no intended change was made, and no benchmark or pass time is slower beyond its noise.
+- Searching for `UNTESTED:` finds every part that `docs/gpu-support.md` lists as open in the code, and each note says what is done, known, unknown and left to do.
+- With a card that is not on the list (simulated in a test, and live by leaving the RTX 3080 Ti off it), the warning appears before the first load and its button changes to the CPU engine. With the tested card it never appears.
+- `docs/Credits.md` names every direct dependency in the manifests and every included or ported piece of code, each with its licence. A check in CI fails if a direct dependency is missing.
+- No text names EasyEffects as an inspiration. No statement says that an untested card works.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green.
 
 ## Listening tests, once the work above is done
 On the user's desktop, with a real sound card. Nobody has listened to stem removal in the app yet.
