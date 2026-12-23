@@ -1,7 +1,7 @@
 //! The plugin in chains built by a controller, as the PipeWire side builds
 //! them, with stand-in engines.
 
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -47,8 +47,6 @@ struct Rig {
     notices: Receiver<Notice>,
     loads: Arc<AtomicUsize>,
     freed: Receiver<()>,
-    /// The worker's thread, once it has loaded an engine.
-    worker: Arc<AtomicI32>,
     played: usize,
 }
 
@@ -71,14 +69,7 @@ impl Rig {
         }
     }
 
-    fn with_loader(layout: &str, loads: Arc<AtomicUsize>, mut loader: Loader) -> Self {
-        let worker = Arc::new(AtomicI32::new(0));
-        let thread = worker.clone();
-        let loader: Loader = Box::new(move |spec| {
-            // SAFETY: plain system call.
-            thread.store(unsafe { libc::gettid() }, Ordering::Relaxed);
-            loader(spec)
-        });
+    fn with_loader(layout: &str, loads: Arc<AtomicUsize>, loader: Loader) -> Self {
         let (sender, notices) = channel();
         let sender = Mutex::new(sender);
         let host = StemHost::with_loader(loader, move |notice| {
@@ -108,7 +99,6 @@ impl Rig {
             notices,
             loads,
             freed: channel().1,
-            worker,
             played: 0,
         }
     }
@@ -164,20 +154,11 @@ impl Rig {
         self.freed.recv_timeout(Duration::from_secs(60)).unwrap();
     }
 
-    /// The worker sleeps only when nothing is left to do, and a block that
-    /// needs it has woken it by now. A fixed pause was too short on a busy
-    /// machine: the stems came late, and the original was heard.
+    /// Without this, the stems come late on a busy machine, and the original
+    /// is heard.
     fn wait_for_the_worker(&self) {
-        let thread = self.worker.load(Ordering::Relaxed);
-        if thread == 0 {
-            return;
-        }
         let start = Instant::now();
-        loop {
-            let stat = std::fs::read_to_string(format!("/proc/self/task/{thread}/stat")).unwrap();
-            if stat.rsplit(") ").next().unwrap().starts_with('S') {
-                return;
-            }
+        while !self.host.is_caught_up() {
             assert!(start.elapsed().as_secs() < 60, "the worker is stuck");
             std::thread::sleep(Duration::from_micros(200));
         }

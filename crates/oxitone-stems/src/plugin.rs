@@ -284,6 +284,13 @@ impl StemHost {
         self.inner().remover.is_some()
     }
 
+    /// Whether the worker has nothing left to do, for tests without a clock.
+    #[doc(hidden)]
+    pub fn is_caught_up(&self) -> bool {
+        let inner = self.inner();
+        inner.remover.as_ref().is_none_or(StemRemover::is_caught_up)
+    }
+
     fn inner(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }

@@ -68,6 +68,9 @@ struct Desk {
     link: Option<Link>,
     /// The engine whose stems the audio thread hears or waits for.
     running: Option<EngineSpec>,
+    /// The input position up to which the worker has nothing to do, or `None`
+    /// while it has.
+    rests_until: Option<u64>,
 }
 
 struct Control {
@@ -146,6 +149,7 @@ impl StemRemover {
         };
         let timing = settings.map(|s| Timing::new(format, &s)).transpose()?;
         desk.generation += 1;
+        desk.rests_until = None;
         desk.settings = settings;
         if link.is_some() {
             desk.link = link;
@@ -227,6 +231,15 @@ impl StemRemover {
     pub fn take_least_slack(&self) -> Option<i64> {
         let slack = self.shared(|shared| shared.slack.swap(i64::MAX, Ordering::Relaxed))?;
         (slack != i64::MAX).then_some(slack)
+    }
+
+    /// Whether the worker has done all that the settings and the audio so far
+    /// ask for. For tests that play faster than in real time.
+    pub(crate) fn is_caught_up(&self) -> bool {
+        let desk = self.control.desk();
+        let input = desk.link.as_ref().and_then(|link| link.input.as_ref());
+        let end = input.map_or(0, |input| input.end());
+        desk.rests_until.is_some_and(|until| end < until)
     }
 
     /// Ends the worker and waits for it. Dropping does not wait, because an
@@ -312,6 +325,8 @@ impl Worker {
                 link.taps.collect();
             }
             let waits = desk.generation == self.seen;
+            let next_wake = self.stream.as_ref().map_or(u64::MAX, Stream::next_wake);
+            desk.rests_until = waits.then_some(next_wake);
             drop(desk);
             if waits {
                 self.wake.wait();
