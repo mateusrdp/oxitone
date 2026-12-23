@@ -62,7 +62,7 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
     let start = Instant::now();
     let (remover, mut processor) = StemRemover::new(format, settings, engines.loader(), report)?;
     for name in &args.remove {
-        let stem = STEMS.iter().position(|stem| stem == name);
+        let stem = settings.model.stems().iter().position(|stem| stem == name);
         remover.set_amount(stem.ok_or(Error::Engine(format!("no stem {name}")))?, 1.0);
     }
     // An engine that settles needs audio to do so.
@@ -223,7 +223,7 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
 }
 
 fn changed(settings: Settings, count: u32) -> Settings {
-    let fresh = Settings::new(settings.engine);
+    let fresh = Settings::new(settings.engine, settings.model);
     match count % 7 {
         1 => Settings {
             hop_s: fresh.hop_s * 1.6,

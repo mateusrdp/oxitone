@@ -1,4 +1,4 @@
-"""Shared by the reference and export scripts: loads htdemucs_6s from the official code."""
+"""Shared by the reference and export scripts: loads htdemucs_6s or htdemucs from the official code."""
 from fractions import Fraction
 from pathlib import Path
 

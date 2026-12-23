@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use counting::{calls, counted};
 use oxitone_core::{ChainController, ChannelLayout, Meters, PipelineKind, Profile, Registry};
-use oxitone_stems::{EngineKind, Notice, Removal, Status, StemHost, StemSettings, StemsPlugin};
+use oxitone_stems::{
+    EngineKind, Model, Notice, Removal, Status, StemHost, StemSettings, StemsPlugin,
+};
 
 const ID: &str = StemsPlugin::INFO.id;
 
@@ -18,7 +20,7 @@ fn chains_with_the_plugin_do_not_allocate() {
     let (sender, notices) = channel();
     let sender = Mutex::new(sender);
     let host = StemHost::with_loader(
-        Box::new(|_, _| Ok(Box::new(counting::Silence))),
+        Box::new(|spec| Ok(Box::new(counting::Silence(spec.model)))),
         move |notice| drop(sender.lock().unwrap().send(notice)),
     );
     let mut registry = Registry::builtin();
@@ -33,7 +35,7 @@ fn chains_with_the_plugin_do_not_allocate() {
             vocals,
             ..Removal::default()
         },
-        ..StemSettings::for_engine(EngineKind::Cuda)
+        ..StemSettings::defaults(EngineKind::Cuda, Model::SixStems)
     };
     let start = Box::new(settings(1.0, 1.0));
     profile

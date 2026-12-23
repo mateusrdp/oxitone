@@ -999,6 +999,40 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Alternatives:** the distribution's package (Debian and Fedora ship other versions, AlmaLinux none); linking it (a build from source); another download button.
 - **Consequence:** 35 MB more installed. It needs glibc 2.28, less than the AppImage's 2.34. A build started with `cargo run` has no CPU engine unless `ORT_DYLIB_PATH` is set.
 
+## D157: the number of stems follows the model, the amounts stay six
+- **Decision:** `Model` (`htdemucs_6s`, the default, or `htdemucs`) belongs to the settings. The rings, the network's outputs, the self-test and the ONNX graphs take their number of stems from it. The amounts are always six, on the audio thread and in the profile. The model is one value for the whole plugin (D151), and a profile without one means six stems, so the version of the settings stays 1.
+- **Alternatives:** amounts per model (switching would lose or duplicate vocals, drums, bass and other); a type parameter for the number of stems (two copies of the stream, and the model is chosen at run time).
+- **Reason:** `htdemucs` gives drums, bass, other and vocals, which are the first four of `htdemucs_6s` in the same order. The audio thread therefore only needs to know how many stems the ring holds.
+- **Consequence:** the amounts for guitar and piano are kept, unused and unseen, while four stems are chosen. An engine is loaded anew exactly when its kind, model or window changes (`EngineSpec`), always after the previous one is gone (D147).
+
+## D158: each model is a download of its own
+- **Decision:** D155 applies to each model separately: its own file, source, fixed revision, size, SHA-256, licence note, progress and failure. A download goes on when the user looks at the other model. The file is named after the model.
+- **Alternatives:** both at once (84 MB more for people who never use it); one list of downloads in the Settings (away from the message that a model is missing).
+
+## D159: "Restore defaults", and the hop when the model changes
+- **Decision:** the button puts window, shifts, hop, lookahead and crossfade back to `Settings::new(engine, model)`, and leaves engine, model and amounts. Changing the model keeps every setting, except that a hop still at the old model's default moves to the new one's.
+- **Alternatives:** also resetting engine and model (they are choices about the machine and the music); resetting everything when the model changes, as a change of engine resets the hop (a calibrated hop would be lost although the models differ by less than 20 %).
+- **Reason:** both models have the same defaults on every engine today: with four stems at 5 s, a pass takes 102 ms on CUDA, 268 ms on Vulkan and 656 ms on the CPU, and the default hops allow 175, 350 and 735 ms.
+
+## D160: information is behind an icon, not beside the control
+- **Decision** (user): in the stem removal view, explanations are tooltips of a small "i" next to the control. That includes where a model comes from and its licence, next to Download. States and failures stay visible as text.
+- **Alternatives:** captions below the controls, as before (user: never); a help page (the manual is one, but it is not next to the control).
+- **Consequence:** `ui/info.slint` can be used by any view; the captions in other views are unchanged. A tooltip needs a pointer. Screen readers get its text as the icon's description.
+
+## D161: what trades quality, delay or load and is not a setting
+Window, shifts, hop, lookahead and crossfade are settings (D132). The rest of the code was searched for anything else of the kind. None of it became a setting:
+- **A pass may take 70 % of the hop** (`PASS_SHARE`, D136). It is a margin against late hops and does not touch the separation. Hop and Calibrate cover the same ground, and a smaller margin fails only later and at random.
+- **The fade to the original when a pass is late, 10 ms.** Shorter clicks. It costs 10 ms of a delay of 600 or more.
+- **The resampler's block, 13.3 ms.** A shorter one costs treble in the stems, for a few milliseconds.
+- **The longest block, 2048 frames, 43 ms** (D153). A smaller one drops out when a player asks for more.
+- **The crossfade lies inside the lookahead** (D136). Outside it, the same delay would buy about 0.1 dB; the lookahead setting buys it as well.
+- **How far shifted passes are displaced, up to 0.5 s.** The official value.
+- **Windows of 2, 3, 5 and 7.8 s and nothing between.** The self-test has stored results only for these (D138).
+- **32-bit floats.** 16-bit gives NaN (D128).
+- **The threads of ONNX Runtime, one per physical core.** They do not change the result, and fewer make each pass longer; a longer hop or a shorter window is what lightens the load.
+- **30 unheard hops on Vulkan** (D140) and **the worker's nice level of 10.** Start-up and scheduling, not quality.
+- **Surround channels separated in pairs** (D152, user).
+
 ## D162: the audio thread reports a new graph rate over an `eventfd`
 - **Decision:** the process callback compares the graph's rate with the last one. Only when it differs does it store it and write to an `eventfd`, which the PipeWire main loop waits for like for any of its descriptors. The main loop then prepares the chain. One descriptor serves both pipelines. It is the only thing that starts a chain for a new rate; the reconciliation no longer looks at the rate.
 - **Alternatives:** `pw_loop_signal_event` (the same system call, but its handle in `pipewire-rs` is tied to the loop's thread); `pipewire::channel` (locks and allocates); `spa_loop_invoke` (copies into a queue shared with others); following the driver node's `Format` or the `clock.force-rate` metadata (tells what was asked for, not what the filter runs at, and the two pipelines can differ); reading the atomic once more after some time (a timer).

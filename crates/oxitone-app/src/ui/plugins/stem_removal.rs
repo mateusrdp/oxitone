@@ -1,49 +1,59 @@
 //! Stem removal view: an amount per instrument, the engine's settings, the
-//! delay they give, what the engine is doing, and the model's download.
+//! delay they give, what the engine is doing, and the models' downloads.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use oxitone_core::PluginSettings;
 use oxitone_stems::{
-    EngineKind, Notice, Status, StemHost, StemSettings, StemsPlugin, cuda_toolkit,
+    EngineKind, Model, Notice, Status, StemHost, StemSettings, StemsPlugin, cuda_toolkit,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::{Editor, PluginUi};
-use crate::model::{Download, Progress};
+use crate::model::{self, Download, Progress};
 use crate::ui::history::Control;
 use crate::ui::{MainWindow, StemNotice, StemRemovalUi};
 
 const WINDOWS_S: [f64; 4] = [2.0, 3.0, 5.0, 7.8];
 
+/// The latest download of one model.
+#[derive(Default)]
+struct Transfer {
+    /// While it runs.
+    download: Option<Download>,
+    percent: u8,
+    /// Why it failed.
+    failure: Option<String>,
+}
+
 pub struct StemRemovalView {
     host: Arc<StemHost>,
-    model: PathBuf,
+    /// Where each model is or will be.
+    models: HashMap<Model, PathBuf>,
     /// CUDA is offered only where its toolkit is.
     engines: Vec<EngineKind>,
     /// Those of the shown channel group, for the delay and the status.
     settings: Cell<StemSettings>,
-    download: RefCell<Option<Download>>,
-    /// Why the last download failed.
-    failure: RefCell<Option<String>>,
+    /// They go on when another model is chosen.
+    transfers: RefCell<HashMap<Model, Transfer>>,
 }
 
 impl StemRemovalView {
-    pub fn new(host: Arc<StemHost>, model: PathBuf) -> Self {
+    pub fn new(host: Arc<StemHost>, models: HashMap<Model, PathBuf>) -> Self {
         let mut engines = vec![EngineKind::Vulkan, EngineKind::Cpu];
         if cuda_toolkit().is_some() {
             engines.insert(0, EngineKind::Cuda);
         }
         StemRemovalView {
             host,
-            model,
+            models,
             engines,
             settings: Cell::default(),
-            download: RefCell::default(),
-            failure: RefCell::default(),
+            transfers: RefCell::default(),
         }
     }
 
@@ -52,27 +62,36 @@ impl StemRemovalView {
         self.show_state(window);
     }
 
-    pub fn on_download(&self, window: &MainWindow, progress: Progress) {
+    pub fn on_download(&self, window: &MainWindow, model: Model, progress: Progress) {
+        let mut transfers = self.transfers.borrow_mut();
+        let transfer = transfers.entry(model).or_default();
         if let Progress::Percent(percent) = progress {
-            let ui = window.global::<StemRemovalUi>();
-            ui.set_progress(f32::from(percent) / 100.0);
-            return;
+            transfer.percent = percent;
+        } else {
+            transfer.download = None;
         }
-        self.download.take();
         if let Progress::Failed(error) = &progress {
-            self.failure.replace(Some(error.clone()));
+            transfer.failure = Some(error.clone());
         }
-        if progress == Progress::Done {
+        drop(transfers);
+        let waiting = matches!(self.host.status(), Status::ModelMissing | Status::Failed(_));
+        if progress == Progress::Done && waiting {
             self.host.retry();
         }
-        self.show_state(window);
+        if model == self.settings.get().model {
+            self.show_state(window);
+        }
     }
 
     fn start_download(&self, window: &MainWindow) {
-        self.failure.take();
-        window.global::<StemRemovalUi>().set_progress(0.0);
-        let download = Download::start(self.model.clone(), crate::ui::post_download);
-        self.download.replace(Some(download));
+        let model = self.settings.get().model;
+        let report = move |progress| crate::ui::post_download(model, progress);
+        let download = Download::start(model::source(model), self.models[&model].clone(), report);
+        let transfer = Transfer {
+            download: Some(download),
+            ..Transfer::default()
+        };
+        self.transfers.borrow_mut().insert(model, transfer);
         self.show_state(window);
     }
 
@@ -87,10 +106,17 @@ impl StemRemovalView {
         let status = self.host.status();
         let settings = self.settings.get();
         self.show_delay(window, &settings);
-        let missing = status == Status::ModelMissing || !self.model.exists();
-        let downloading = self.download.borrow().is_some();
-        let (text, notice) = match self.failure.borrow().as_ref() {
-            _ if downloading => ("Downloading the model…".into(), StemNotice::Busy),
+        let missing = status == Status::ModelMissing || !self.models[&settings.model].exists();
+        let transfers = self.transfers.borrow();
+        let transfer = transfers.get(&settings.model);
+        let downloading = transfer.is_some_and(|transfer| transfer.download.is_some());
+        let percent = transfer.map_or(0, |transfer| transfer.percent);
+        ui.set_progress(f32::from(percent) / 100.0);
+        let (text, notice) = match transfer.and_then(|transfer| transfer.failure.as_ref()) {
+            _ if downloading => (
+                format!("Downloading the {} model…", kind(settings.model)),
+                StemNotice::Busy,
+            ),
             Some(error) if missing => (format!("Download failed: {error}"), StemNotice::Error),
             _ if missing => describe(&Status::ModelMissing, &settings, 1.0),
             _ => describe(
@@ -120,6 +146,24 @@ impl StemRemovalView {
         }
         .clamped()
     }
+}
+
+fn kind(model: Model) -> &'static str {
+    match model {
+        Model::SixStems => "six-stem",
+        Model::FourStems => "four-stem",
+    }
+}
+
+fn origin(model: Model) -> String {
+    format!(
+        "The {} model ({}, {:.0} MB) comes from its author's page on huggingface.co and is checked \
+         after the download. It is not part of OxiTone. Its licence is unclear and probably does \
+         not allow commercial use.",
+        kind(model),
+        model.name(),
+        model::source(model).size as f64 / 1e6,
+    )
 }
 
 fn name(kind: EngineKind) -> &'static str {
@@ -155,7 +199,10 @@ fn describe(status: &Status, settings: &StemSettings, hop_s: f64) -> (String, St
             StemNotice::Quiet,
         ),
         Status::ModelMissing => (
-            "The model is missing. The original plays.".into(),
+            format!(
+                "The {} model is missing. The original plays.",
+                kind(settings.model)
+            ),
             StemNotice::Warning,
         ),
         Status::Loading(EngineKind::Cuda) => (
@@ -177,7 +224,7 @@ fn describe(status: &Status, settings: &StemSettings, hop_s: f64) -> (String, St
             ),
             StemNotice::Busy,
         ),
-        Status::Running if settings.remove.amounts() == [0.0; 6] => {
+        Status::Running if !settings.removes() => {
             ("Running. Nothing is removed yet.".into(), StemNotice::Good)
         }
         Status::Running => ("Running.".into(), StemNotice::Good),
@@ -209,6 +256,7 @@ impl PluginUi for Rc<StemRemovalView> {
         let ui = window.global::<StemRemovalUi>();
         let strings = |items: Vec<SharedString>| ModelRc::new(VecModel::from(items));
         ui.set_windows(strings(WINDOWS_S.map(|s| format!("{s} s").into()).to_vec()));
+        ui.set_models(strings(vec!["Six stems".into(), "Four stems".into()]));
         ui.on_set_amount({
             let editor = editor.clone();
             move |stem, percent| {
@@ -226,6 +274,19 @@ impl PluginUi for Rc<StemRemovalView> {
             }
         });
         let index = |i: i32| usize::try_from(i).unwrap_or_default();
+        ui.on_set_model({
+            let editor = editor.clone();
+            move |i| {
+                let Some(&model) = Model::ALL.get(index(i)) else {
+                    return;
+                };
+                editor.edit_every_group::<StemSettings>(|s| *s = s.with_model(model));
+            }
+        });
+        ui.on_restore_defaults({
+            let editor = editor.clone();
+            move || editor.edit_every_group::<StemSettings>(|s| *s = s.restored())
+        });
         ui.on_set_engine({
             let (view, editor) = (self.clone(), editor.clone());
             move |i| {
@@ -236,7 +297,7 @@ impl PluginUi for Rc<StemRemovalView> {
                 editor.edit_every_group::<StemSettings>(|s| {
                     if s.engine != engine {
                         // The hop depends on the engine's speed.
-                        s.hop_s = StemSettings::for_engine(engine).hop_s;
+                        s.hop_s = StemSettings::defaults(engine, s.model).hop_s;
                         s.engine = engine;
                         *s = s.clamped();
                     }
@@ -312,7 +373,8 @@ impl PluginUi for Rc<StemRemovalView> {
         });
         let view = self.clone();
         ui.on_cancel_download(move || {
-            view.download.take();
+            let model = view.settings.get().model;
+            view.transfers.borrow_mut().remove(&model);
             with_window(&|window| view.show_state(window));
         });
         ui.on_checkpoint(move || editor.checkpoint());
@@ -332,6 +394,11 @@ impl PluginUi for Rc<StemRemovalView> {
         ui.set_guitar(percent(r.guitar));
         ui.set_piano(percent(r.piano));
         ui.set_other(percent(r.other));
+
+        let model = Model::ALL.iter().position(|model| *model == s.model);
+        ui.set_model(model.unwrap_or_default() as i32);
+        ui.set_has_guitar_and_piano(s.model.stems().contains(&"guitar"));
+        ui.set_model_source(origin(s.model).into());
 
         let mut engines: Vec<SharedString> =
             self.engines.iter().map(|kind| name(*kind).into()).collect();

@@ -26,10 +26,10 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M18 | done: the streaming engine works (decisions D133 to D143) |
 | M19 | done (measured live on one Nvidia card with null sinks; listening, and AMD and Intel cards, are open) |
 | M20 | planned: groundwork for AMD and Intel GPUs, to be continued by someone who has one (decision D144) |
-| M21 | planned, next: four stems as an option besides six |
+| M21 | done (measured live on one Nvidia card with null sinks; listening is open) |
 | M22 | done: a change of the graph's rate is noticed at once (measured live with null sinks under PipeWire 1.6.12) |
 
-Order of the open work: M21, M22, then the part of M20 that needs no AMD or Intel card. The listening tests follow once all of it is done; see the end of this page.
+Order of the open work: the part of M20 that needs no AMD or Intel card, then the listening tests; see the end of this page.
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -562,6 +562,16 @@ Acceptance criteria
 - No allocation, lock or log on the audio thread. The growth of the program and packages is recorded.
 - All existing tests pass; fmt, clippy `-D warnings` and CI are green.
 
+Met by (details in `docs/performance.md`, "Four stems"; decisions D157 to D161)
+- **Accuracy:** at most 1.1e-6 from the official code on Vulkan and 8.8e-5 on ONNX Runtime. CUDA differs by up to 1.5e-3, less than with six stems.
+- **Six stems:** the same delay and the same pass times as before on all three engines.
+- **Live:** 30 minutes on CUDA and on Vulkan and 10 on the CPU without a late hop. On Vulkan this took a second run: the first had two late hops, 22 s after the stems were first heard. That is the first start with a driver cache that is not filled yet (D140), and `develop` does the same with six stems. Measured delay equals reported, to the frame.
+- **Changes while playing:** a sine recorded through every change showed no click, and the card never held more than one engine.
+- **Failures and profiles:** a missing, damaged and truncated file of each model, live; `tests/plugin.rs`.
+- **Audio thread:** `tests/no_alloc.rs` changes models as it runs; `strace` shows one `write` per hop.
+- **Defaults:** the same for both models. No engine needs a longer hop for four stems.
+- **Found on the way, not fixed:** a fresh tuning on CUDA can choose kernels that calculate wrongly. The self-test refuses the engine, but the choice stays on disk until the cache is deleted. It concerns both models and is older than M21.
+
 ## M22: notice a change of the graph's rate at once (S)
 Under PipeWire 1.6.12, forcing another rate while audio plays (`pw-metadata -n settings 0 clock.force-rate 96000`) reaches OxiTone's control side late. The chain for the new rate is prepared only when some other event arrives, seconds later, and the audio passes unprocessed until then. This was found during M19 and is older than it. With PipeWire 1.0.5, M6 found no such fault.
 
@@ -591,4 +601,5 @@ On the user's desktop, with a real sound card. Nobody has listened to stem remov
 5. CUDA against Vulkan at the same settings.
 6. Switching on and off, where about a second repeats or is skipped.
 7. A 5.1 film with vocals removed, if there are speakers for it.
-8. Four stems against six (M21): vocals, drums and bass removed from the same songs.
+8. Four stems against six (M21): vocals, drums and bass removed from the same songs. Also a quiet, steady tone (a held organ or synthesizer note) with other removed: the four-stem network leaves tiny steps in it that the six-stem one does not (`docs/performance.md`, "Four stems").
+9. Changing the model while a song plays, both ways, and "Restore defaults".

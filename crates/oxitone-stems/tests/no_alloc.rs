@@ -7,7 +7,9 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use counting::{Silence, calls, counted};
-use oxitone_stems::{Engine, EngineKind, Event, Settings, StemRemover, StreamFormat, WINDOWS};
+use oxitone_stems::{
+    Engine, EngineKind, EngineSpec, Event, Model, Settings, StemRemover, StreamFormat, WINDOWS,
+};
 
 #[test]
 fn process_does_not_allocate() {
@@ -18,10 +20,10 @@ fn process_does_not_allocate() {
     };
     let settings = Settings {
         window: WINDOWS[0],
-        ..Settings::new(EngineKind::Cuda)
+        ..Settings::new(EngineKind::Cuda, Model::SixStems)
     };
     let (sender, events) = channel();
-    let loader = Box::new(|_, _| Ok(Box::new(Silence) as Box<dyn Engine>));
+    let loader = Box::new(|spec: EngineSpec| Ok(Box::new(Silence(spec.model)) as Box<dyn Engine>));
     let report = move |event| drop(sender.send(event));
     let (remover, mut processor) = StemRemover::new(format, settings, loader, report).unwrap();
     let wait = |passes: bool| loop {
@@ -46,6 +48,7 @@ fn process_does_not_allocate() {
         remover
             .set_settings(Settings {
                 hop_s: 0.2 + 0.05 * round as f64,
+                model: Model::ALL[round / 2 % 2],
                 ..settings
             })
             .unwrap();

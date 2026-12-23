@@ -8,7 +8,7 @@ use oxitone_core::{StateReceiver, StateSender, handover};
 use crate::ring::{Ring, load};
 use crate::settings::Timing;
 use crate::wake::Wake;
-use crate::{STEM_CHANNELS, STEMS, StreamFormat};
+use crate::{STEMS, StreamFormat};
 
 /// How long a change of a removal amount takes.
 const AMOUNT_RAMP_S: f32 = 0.02;
@@ -25,7 +25,8 @@ pub type Pair = [usize; 2];
 
 /// What the audio thread tells the other threads.
 pub(crate) struct Shared {
-    /// Removal amounts of each channel, as `f32` bits.
+    /// Removal amounts of each channel, as `f32` bits. Those of stems that the
+    /// model does not have are never read.
     pub amounts: Box<[[AtomicU32; STEMS.len()]]>,
     pub delay: AtomicU64,
     pub late: AtomicU64,
@@ -72,6 +73,8 @@ pub(crate) struct Tap {
     wake: Option<Arc<Wake>>,
     delay: u64,
     stems: Option<Arc<Ring>>,
+    /// Of one pair.
+    stem_channels: usize,
     hop: u64,
     /// Input position at which the worker is woken next.
     next_wake: u64,
@@ -90,6 +93,7 @@ impl Tap {
             wake,
             delay: 0,
             stems: None,
+            stem_channels: 0,
             hop: 1,
             next_wake: u64::MAX,
             gain: 0.0,
@@ -104,6 +108,7 @@ impl Tap {
             input: Some(input),
             delay: timing.delay() as u64,
             hop: timing.hop() as u64,
+            stem_channels: timing.stem_channels,
             step: 1.0 / timing.late_fade as f32,
             ..Self::bypass(Some(wake))
         }
@@ -164,6 +169,7 @@ impl Tap {
         Frame {
             original: input.frame(position),
             stems,
+            stem_channels: self.stem_channels,
             gain: self.gain,
         }
     }
@@ -173,6 +179,7 @@ impl Tap {
 struct Frame<'a> {
     original: &'a [AtomicU32],
     stems: &'a [AtomicU32],
+    stem_channels: usize,
     gain: f32,
 }
 
@@ -183,7 +190,7 @@ impl Frame<'_> {
         };
         let mut out = load(original);
         if self.gain > 0.0 {
-            let stems = &self.stems[side / 2 * STEM_CHANNELS..][..STEM_CHANNELS];
+            let stems = &self.stems[side / 2 * self.stem_channels..][..self.stem_channels];
             for (stem, amount) in stems.as_chunks::<2>().0.iter().zip(amounts) {
                 out -= self.gain * amount * load(&stem[side % 2]);
             }

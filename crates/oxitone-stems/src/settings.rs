@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{SAMPLE_RATE, TRAINED_WINDOW};
+use crate::{Model, SAMPLE_RATE, TRAINED_WINDOW};
 
 /// Windows on offer, in frames at 44.1 kHz: 2, 3, 5 and 7.8 s. The self-test
 /// has a stored result for each, and a new window means tuning the GPU again.
@@ -33,9 +33,19 @@ pub enum EngineKind {
     Cpu,
 }
 
+/// What an engine is loaded for. Any other needs loading anew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EngineSpec {
+    pub kind: EngineKind,
+    pub model: Model,
+    /// In frames at 44.1 kHz.
+    pub window: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub engine: EngineKind,
+    pub model: Model,
     /// One of [`WINDOWS`].
     pub window: usize,
     /// For one pair of channels. Every further pair lengthens it by as much,
@@ -50,9 +60,10 @@ pub struct Settings {
 
 impl Settings {
     /// D129's values.
-    pub fn new(engine: EngineKind) -> Self {
+    pub fn new(engine: EngineKind, model: Model) -> Self {
         Self {
             engine,
+            model,
             window: 220_500,
             hop_s: match engine {
                 EngineKind::Cuda => 0.25,
@@ -62,6 +73,14 @@ impl Settings {
             lookahead_s: 0.1,
             crossfade_s: 0.05,
             shifts: 1,
+        }
+    }
+
+    pub fn spec(&self) -> EngineSpec {
+        EngineSpec {
+            kind: self.engine,
+            model: self.model,
+            window: self.window,
         }
     }
 }
@@ -109,6 +128,8 @@ pub struct Timing {
     pub(crate) crossfade: usize,
     pub(crate) shifts: usize,
     pub(crate) pairs: usize,
+    /// Two for each of the model's stems.
+    pub(crate) stem_channels: usize,
     /// Both resamplers together, at the stream's rate.
     pub(crate) resampling: usize,
     pub(crate) late_fade: usize,
@@ -174,6 +195,7 @@ impl Timing {
             crossfade: (settings.crossfade_s * f64::from(SAMPLE_RATE)) as usize,
             shifts: settings.shifts,
             pairs,
+            stem_channels: 2 * settings.model.stems().len(),
             resampling,
             late_fade,
             delay,
@@ -237,7 +259,8 @@ mod tests {
     fn lengths_are_exact_at_both_rates() {
         for rate in [32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
             let format = StreamFormat { rate, ..FORMAT };
-            let timing = Timing::new(format, &Settings::new(EngineKind::Cuda)).unwrap();
+            let timing =
+                Timing::new(format, &Settings::new(EngineKind::Cuda, Model::SixStems)).unwrap();
             assert_eq!(timing.unit * 44_100, timing.unit_44k * rate as usize);
             assert_eq!((timing.unit % 2, timing.unit_44k % 2), (0, 0));
             assert!((timing.hop_s() - 0.25).abs() < 0.015, "{rate}");
@@ -248,7 +271,7 @@ mod tests {
                     rate: 48_001,
                     ..FORMAT
                 },
-                &Settings::new(EngineKind::Cuda)
+                &Settings::new(EngineKind::Cuda, Model::SixStems)
             ),
             Err(SettingsError::Rate(48_001))
         );
@@ -256,7 +279,8 @@ mod tests {
 
     #[test]
     fn the_delay_is_the_sum_of_its_parts() {
-        let timing = Timing::new(FORMAT, &Settings::new(EngineKind::Vulkan)).unwrap();
+        let timing =
+            Timing::new(FORMAT, &Settings::new(EngineKind::Vulkan, Model::SixStems)).unwrap();
         // 38 and 8 blocks of 640 frames.
         assert_eq!(timing.hop(), 24_320);
         assert_eq!(timing.delay(), 24_320 + 5_120 + 17_024 + 640 + 480 + 1024);
@@ -264,14 +288,14 @@ mod tests {
 
     #[test]
     fn every_pair_lengthens_the_hop() {
-        let settings = Settings::new(EngineKind::Cuda);
+        let settings = Settings::new(EngineKind::Cuda, Model::SixStems);
         let hop = |pairs| {
             Timing::new(StreamFormat { pairs, ..FORMAT }, &settings)
                 .unwrap()
                 .hop_s()
         };
         assert!((hop(3) - 0.75).abs() < 0.015);
-        let settings = Settings::new(EngineKind::Cpu);
+        let settings = Settings::new(EngineKind::Cpu, Model::SixStems);
         let surround = StreamFormat { pairs: 5, ..FORMAT };
         let timing = Timing::new(surround, &settings).unwrap();
         assert!(timing.hop_s() <= LONGEST_SHARED_HOP_S);
@@ -283,7 +307,7 @@ mod tests {
 
     #[test]
     fn a_calibrated_hop_is_rounded_up_and_accepted() {
-        let settings = Settings::new(EngineKind::Vulkan);
+        let settings = Settings::new(EngineKind::Vulkan, Model::SixStems);
         let timing = Timing::new(FORMAT, &settings).unwrap();
         for seconds in [0.0, 0.21, 0.5, 2.9, 100.0] {
             let hop_s = timing.hop_from(seconds);
@@ -307,7 +331,7 @@ mod tests {
 
     #[test]
     fn impossible_settings_are_refused() {
-        let good = Settings::new(EngineKind::Cuda);
+        let good = Settings::new(EngineKind::Cuda, Model::SixStems);
         let error = |settings| Timing::new(FORMAT, &settings).unwrap_err();
         assert_eq!(
             error(Settings {

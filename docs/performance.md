@@ -569,6 +569,88 @@ Changing the device or forcing the graph's rate interrupts the audio, on `develo
 - 5.1 for longer than a few minutes.
 - CUDA's first start inside the app to its end. M18 measured 521 s.
 
+## Four stems (M21)
+
+`htdemucs` besides `htdemucs_6s`, on the desktop of M17's measurements, driver 620.70.10. The language-model server was loaded and idle. "Before" is `develop` at 54c1b2a.
+
+### Agreement with the official code
+
+Largest absolute difference over the four stems, two tracks as in M17. The limit is 1e-3.
+
+| Engine | 7.8 s | 5 s | 3 s | 2 s | Self-test, all windows |
+|---|---:|---:|---:|---:|---:|
+| Vulkan | 9.5e-7 | 1.1e-6 | 8.6e-7 | 9.2e-7 | ≤ 7.6e-8 |
+| ONNX Runtime | 8.8e-5 | 2.5e-5 | 2.2e-5 | 1.4e-5 | ≤ 4.6e-6 |
+| CUDA | **1.5e-3** | 8.9e-4 | 8.4e-4 | 4.9e-4 | ≤ 1.2e-4 |
+
+CUDA is closer than with six stems (up to 2.3e-3).
+
+**A fresh tuning on CUDA can go wrong.** One of the tunings made for this comparison gave stems that were up to 0.5 off at 3 s. The self-test refuses it (0.022; the limit is 5e-4). Two choices of Burn's autotune cause it together, and neither does alone: a 1×1 convolution done as a matrix product (`conv_im2col_1x1`), and the kernel `ordered_double_mma` with 8 rows for the product that results (1024×64 by 64×1024, transposed). With the same tuning, the 5 s window then ended in a kernel that does not compile. This has nothing to do with the number of stems and can happen to either model. The choice is stored, so the engine fails again until `~/.cache/oxitone/stems` is deleted. Leaving the kernel out as in D127 would discard every tuning on every machine and may change the speed of six stems, so it was left for a decision.
+
+### Time per pass
+
+5 s window, `stems-bench speed`, median of 25 passes on the CPU, 100 on CUDA and 130 on Vulkan.
+
+| Engine | Six stems, before | Six stems | Four stems | The default hop allows |
+|---|---:|---:|---:|---:|
+| CUDA | 120, 123 ms | 123, 122 ms | 102, 103 ms | 175 ms |
+| Vulkan | 236 ms | 237 ms | 269 ms (best 212) | 350 ms |
+| ONNX Runtime | 615, 606 ms | 617, 606 ms | 654, 658 ms | 735 ms |
+
+- Four stems takes 7 % longer on the CPU, 14 % longer on Vulkan and 17 % less on CUDA. So the default hops hold for both.
+- Vulkan's times jump between two states, about 215 to 235 and 270 to 285 ms, for the driver compiles the kernels again while they run (D140). One run of 60 passes can show either.
+- Memory of the process with four stems: 0.8 GB with CUDA, 0.9 with Vulkan, 3.0 with ONNX Runtime; with six 0.7, 0.8 and 2.9.
+
+### Live
+
+As in "Stem removal in the app": a session of its own, null sinks at 48 kHz, music throughout, and nothing removed while the delay is measured.
+
+| Defaults, four stems | Reported | Measured | |
+|---|---:|---:|---:|
+| CUDA | 28960 | 28960 | 603 ms |
+| Vulkan | 49632 | 49632 | 1034 ms |
+| CPU | 94240 | 94240 | 1963 ms |
+
+The same as with six stems. With nothing removed, output and input are identical in every sample.
+
+| Long runs, four stems | Vulkan, 30 min | CUDA, 30 min | CPU, 10 min |
+|---|---:|---:|---:|
+| Late hops | 0 (2 in a first run, see below) | 0 | 0 |
+| Resident memory, start and last minute | 965, 975 MiB | 799, 800 MiB | 3211, 3231 MiB |
+| Card memory | 1968 MiB | 1568 MiB | |
+| Load average of the whole machine | 0.6–1.3 | 0.6–1.7 | 5–8 |
+| CPU time | 0.52 cores | 0.45 cores | 7.2 cores |
+
+**The first start on Vulkan has late hops, with either model.** The first 30-minute run had two, 22 s after the stems were first heard, and none in the 29 minutes after. This is the driver compiling its kernels again (D140), which comes after the 30 unheard hops when its cache knows little of the program. Checked with 75 s per start:
+
+| Driver's cache | Start 1 | Start 2 | Start 3 |
+|---|---:|---:|---:|
+| Emptied, four stems | 4 late | 0 | 0 |
+| Emptied, six stems, `develop` | 2 late | 0 | 0 |
+
+With a filled cache, five starts with four stems and three with six had none. The 30 minutes in the table are a second run with a filled cache.
+
+- **Changes while playing** (CUDA, a 220 Hz sine, nothing removed, steps larger than 1.1 times the sine's own): none through model six → four → six, window, shifts, hop, lookahead, crossfade and "Restore defaults"; the largest was 1.04. The same with three stems at 78 % and the six-stem model, old and new build. The card held at most 1.6 GB for the program at any moment, which is one engine. The original plays for 0.5 to 3 s while a model loads with a filled cache.
+- **The four-stem network itself makes steps.** With "other" partly removed from a pure sine, single samples jump by up to 0.02, always at the same place in the network's grid (513 modulo 1024). The official code gives the same steps at the same samples (0.0181 in both), and the six-stem network does not. In music they were not looked for.
+- **Failures:** a missing, a damaged and a truncated file of either model leave the original playing at the reported delay, with the reason in the view.
+- **Audio thread**, CPU engine, 12 s: 11 writes to the plugin's `eventfd`, one per hop, and PipeWire's own wake-ups.
+
+### Size
+
+| | Before | M21 |
+|---|---:|---:|
+| Binary | 55.0 MB | 55.9 MB |
+| Binary, compressed with `xz -6` as an estimate for the packages | 16.6 MB | 17.3 MB |
+
+The networks without weights for the four windows are 0.7 MB of it.
+
+### Not measured
+
+- AMD and Intel cards, and a real sound card. No one has listened to four stems yet.
+- 5.1 with four stems, and rates other than 48 kHz.
+- CUDA's first start with an empty cache inside the app, with four stems.
+- How often a fresh tuning on CUDA goes wrong.
+
 ## Changes of the graph's rate (M22)
 
 PipeWire 1.6.12 and WirePlumber 0.5.21, a session of its own with null sinks and a null source, both pipelines running with music playing and an app recording. The rate was forced with `pw-metadata -n settings 0 clock.force-rate`, in the order 44.1, 96, 48, 96, 44.1 and 48 kHz. The command itself takes 5 to 7 ms.

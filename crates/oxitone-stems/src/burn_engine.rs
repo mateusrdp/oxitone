@@ -1,10 +1,9 @@
 use burn::prelude::Backend;
 use burn::tensor::{Tensor, TensorData};
 use demucs_core::model::htdemucs::HTDemucs;
-use demucs_core::model::metadata::HTDEMUCS_6S;
 use demucs_core::weights::load::load_model;
 
-use crate::{Engine, Error, FREQ_BINS, Result, STEMS, Spectrum, frames_for, weights};
+use crate::{Engine, Error, FREQ_BINS, Model, Result, Spectrum, frames_for, weights};
 
 /// Runs `demucs-core`'s network on a Burn backend.
 ///
@@ -13,18 +12,21 @@ use crate::{Engine, Error, FREQ_BINS, Result, STEMS, Spectrum, frames_for, weigh
 pub struct BurnEngine<B: Backend> {
     /// Only empty while it is dropped.
     model: Option<HTDemucs<B>>,
+    stems: usize,
     device: B::Device,
 }
 
 impl<B: Backend> BurnEngine<B> {
-    /// `file` is the upstream safetensors file of `htdemucs_6s`.
-    pub fn new(file: &[u8], device: B::Device) -> Result<Self> {
-        let named = weights::with_signature(file, HTDEMUCS_6S.signatures[0])?;
-        let model = load_model(&named, &HTDEMUCS_6S, &device)
+    /// `file` is the upstream safetensors file of `model`.
+    pub fn new(file: &[u8], model: Model, device: B::Device) -> Result<Self> {
+        let info = model.info();
+        let named = weights::with_signature(file, info.signatures[0])?;
+        let network = load_model(&named, info, &device)
             .map_err(|e| Error::Weights(e.to_string()))?
             .remove(0);
         Ok(Self {
-            model: Some(model),
+            model: Some(network),
+            stems: model.stems().len(),
             device,
         })
     }
@@ -59,8 +61,8 @@ impl<B: Backend> Engine for BurnEngine<B> {
         let wave = Tensor::<B, 3>::from_data(TensorData::new(wave, [1, 2, samples]), &self.device);
         let (spectrum, wave) = self.model()?.forward(spectrum, wave)?;
         Ok(Spectrum {
-            spectrum: read(spectrum.reshape([STEMS.len() * 4 * FREQ_BINS * frames]))?,
-            wave: read(wave.reshape([STEMS.len() * 2 * samples]))?,
+            spectrum: read(spectrum.reshape([self.stems * 4 * FREQ_BINS * frames]))?,
+            wave: read(wave.reshape([self.stems * 2 * samples]))?,
         })
     }
 }

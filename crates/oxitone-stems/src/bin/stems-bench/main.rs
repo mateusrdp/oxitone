@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use oxitone_stems::{
-    BurnEngine, Engine, EngineKind, Engines, Error, Result, SAMPLE_RATE, STEMS, Separator,
-    Settings, StemAudio, WINDOWS, prepare_environment, selftest,
+    BurnEngine, Engine, EngineKind, EngineSpec, Engines, Error, Model, Result, SAMPLE_RATE,
+    Separator, Settings, StemAudio, WINDOWS, prepare_environment, selftest,
 };
 use safetensors::SafeTensors;
 
@@ -27,6 +27,9 @@ struct Args {
     /// The author's safetensors file.
     #[arg(long)]
     weights: PathBuf,
+    /// The one that the weights belong to.
+    #[arg(long, value_enum, default_value = "htdemucs_6s")]
+    model: Network,
     /// Where `self-test` and `play` keep tuning results and compiled kernels.
     #[arg(long, default_value = "target/m18/cache")]
     cache: PathBuf,
@@ -70,6 +73,23 @@ enum Kind {
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
+enum Network {
+    #[value(name = "htdemucs_6s")]
+    SixStems,
+    #[value(name = "htdemucs")]
+    FourStems,
+}
+
+impl From<Network> for Model {
+    fn from(network: Network) -> Self {
+        match network {
+            Network::SixStems => Model::SixStems,
+            Network::FourStems => Model::FourStems,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
 enum Precision {
     F32,
     F16,
@@ -81,7 +101,7 @@ fn main() -> Result<()> {
     // SAFETY: no thread was started yet.
     unsafe { prepare_environment(&cache) };
     let engines = Engines {
-        weights: args.weights.clone(),
+        weights: [(args.model.into(), args.weights.clone())].into(),
         cache,
         onnx_runtime: None,
     };
@@ -91,7 +111,11 @@ fn main() -> Result<()> {
         Task::SelfTest { window } => self_test(&args, &engines, *window),
         Task::TestSignal { out } => test_signal(out),
         Task::Signatures { references, out } => signatures(references, out),
-        Task::Play(task) => play::play(task, engines, Settings::new(args.engine.shipped()?)),
+        Task::Play(task) => play::play(
+            task,
+            engines,
+            Settings::new(args.engine.shipped()?, args.model.into()),
+        ),
     }
 }
 
@@ -103,22 +127,21 @@ fn load(args: &Args, window: usize) -> Result<Separator<Box<dyn Engine>>> {
 fn engine(args: &Args, window: usize) -> Result<Box<dyn Engine>> {
     match (args.engine, args.precision) {
         #[cfg(feature = "ndarray")]
-        (Kind::Ndarray, Precision::F32) => burn::<burn::backend::NdArray<f32>>(&args.weights),
+        (Kind::Ndarray, Precision::F32) => burn::<burn::backend::NdArray<f32>>(args),
         #[cfg(feature = "cpu")]
-        (Kind::Cpu, Precision::F32) => burn::<burn::backend::Cpu<f32, i32>>(&args.weights),
+        (Kind::Cpu, Precision::F32) => burn::<burn::backend::Cpu<f32, i32>>(args),
         #[cfg(feature = "vulkan")]
-        (Kind::Vulkan, Precision::F32) => burn::<burn::backend::Vulkan<f32, i32>>(&args.weights),
+        (Kind::Vulkan, Precision::F32) => burn::<burn::backend::Vulkan<f32, i32>>(args),
         #[cfg(feature = "vulkan")]
-        (Kind::Vulkan, Precision::F16) => {
-            burn::<burn::backend::Vulkan<half::f16, i32>>(&args.weights)
-        }
+        (Kind::Vulkan, Precision::F16) => burn::<burn::backend::Vulkan<half::f16, i32>>(args),
         #[cfg(feature = "cuda")]
-        (Kind::Cuda, Precision::F32) => burn::<burn::backend::Cuda<f32, i32>>(&args.weights),
+        (Kind::Cuda, Precision::F32) => burn::<burn::backend::Cuda<f32, i32>>(args),
         #[cfg(feature = "cuda")]
-        (Kind::Cuda, Precision::F16) => burn::<burn::backend::Cuda<half::f16, i32>>(&args.weights),
+        (Kind::Cuda, Precision::F16) => burn::<burn::backend::Cuda<half::f16, i32>>(args),
         #[cfg(feature = "onnx")]
         (Kind::Onnx, Precision::F32) => Ok(Box::new(oxitone_stems::OnnxEngine::new(
             &read(&args.weights)?,
+            args.model.into(),
             window,
             args.threads,
             None,
@@ -130,12 +153,13 @@ fn engine(args: &Args, window: usize) -> Result<Box<dyn Engine>> {
 }
 
 #[allow(dead_code, reason = "unused without a Burn backend")]
-fn burn<B: burn::prelude::Backend>(weights: &Path) -> Result<Box<dyn Engine>>
+fn burn<B: burn::prelude::Backend>(args: &Args) -> Result<Box<dyn Engine>>
 where
     BurnEngine<B>: 'static,
 {
     Ok(Box::new(BurnEngine::<B>::new(
-        &read(weights)?,
+        &read(&args.weights)?,
+        args.model.into(),
         Default::default(),
     )?))
 }
@@ -156,11 +180,16 @@ impl Kind {
 }
 
 fn self_test(args: &Args, engines: &Engines, window: usize) -> Result<()> {
+    let spec = EngineSpec {
+        kind: args.engine.shipped()?,
+        model: args.model.into(),
+        window,
+    };
     let start = Instant::now();
-    let engine = engines.load_untested(args.engine.shipped()?, window)?;
+    let engine = engines.load_untested(spec)?;
     let loading = start.elapsed();
     let start = Instant::now();
-    let error = selftest::check(&mut Separator::new(engine), window)?;
+    let error = selftest::check(&mut Separator::new(engine), spec.model, window)?;
     println!(
         "{:?} {window}: error {error:.1e}, load {:.2} s, first pass {:.2} s",
         args.engine,
@@ -231,7 +260,8 @@ fn compare(args: &Args, references: &[PathBuf]) -> Result<()> {
         let stems = load(args, window)?.separate(left, right)?;
 
         println!("{window} frames ({:.1} s)", seconds(window));
-        for ((name, stem), expected) in STEMS
+        for ((name, stem), expected) in Model::from(args.model)
+            .stems()
             .iter()
             .zip(&stems)
             .zip(expected.chunks_exact(2 * window))

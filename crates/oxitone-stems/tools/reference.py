@@ -1,6 +1,6 @@
 """Runs the official code on one window per length and stores input and stems.
 
-Each output holds `mix` [2, n] and `stems` [6, 2, n] as f32. The windows shorter
+Each output holds `mix` [2, n] and `stems` [6 or 4, 2, n] as f32. The windows shorter
 than 7.8 s run with use_train_segment=False, so nothing is padded.
 """
 import argparse
