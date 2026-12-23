@@ -517,7 +517,7 @@ The project has no such card (D144). This milestone builds what does not need on
 
 **Without the card**
 - **Report:** `stems-bench report` runs everything a contributor should send, in one command: the card, driver and Vulkan version, the self-test's largest difference per window, first and later start times, 60 s of `play` with pass times and late hops, the slowest passes of the first 100 hops with their number, and the result of `calibrate`. It writes one text file without user names, paths or serial numbers, and sends nothing.
-- **A refused engine still tells something:** the report continues after a failed self-test and prints the difference per stem and the kernels autotune chose, which is what finding D127's kernel needed.
+- **A refused engine still tells something:** the report continues after a failed self-test and prints the difference per stem and the kernels autotune chose, which is what finding D127's kernel needed. Since D165 a refused tuning is made anew, at most twice, so it prints them for every attempt.
 - **Choice of card:** a machine with a built-in and a separate GPU uses the separate one. The report lists every card found and which one was used, and documents how to choose another (`CUBECL_WGPU_DEFAULT_DEVICE`).
 - **Mesa in general:** a self-test on lavapipe, Mesa's Vulkan on the CPU, behind a switch of `stems-bench` only. It checks the kernels under Mesa, but neither RADV's compiler nor speed. If it does not run there, that is written down and the switch dropped.
 - **Guide:** `docs/gpu-support.md` with what is known, what is assumed, how to build and run the report, how to read it, and the steps below. An issue template asks for the report.
@@ -525,7 +525,7 @@ The project has no such card (D144). This milestone builds what does not need on
 
 **With the card, for a contributor**
 1. Run the report on the Vulkan engine. If the self-test passes at every window, correctness is settled.
-2. If it fails, leave out autotune's matmul strategies one at a time, as D127 did, and add the faulty one to the patch in `vendor/burn-cubecl`.
+2. If it fails at all three attempts (D165), leave out autotune's matmul strategies one at a time, as D127 and D163 did, and add the faulty one to `vendor/burn-cubecl`, with a patch file. `DoubleUnit` and `OrderedDouble` are gone already. Each engine, model and window has its own tuning (D164), so each has to pass on its own.
 3. Check whether passes slow down once after a start. If they do not, limit the 30 unheard hops to Nvidia (D140).
 4. Stream for one hour without a late hop, and record hop, delay and memory in `docs/performance.md`.
 5. Only if Vulkan turns out wrong or too slow on AMD: try Burn's `rocm` backend as another engine. It needs AMD's ROCm libraries on the user's machine, as CUDA needs its toolkit, and has not been tried.
