@@ -819,3 +819,39 @@ A PipeWire server without its link factory, 5 s: before, 1 025 998 lines of log 
 - A real download of a model. Its cancelling, its number and its part file are tested with local data.
 - An hour of playing after the changes. M18 to M21 did that, and the engine and its passes are the same.
 - Moving the window between screens of different scale (B8).
+
+## After the listening tests
+
+RTX 3080 Ti, driver 620.70.10, with the desktop and an idle language-model server running.
+
+### The 7.8 s window on CUDA (D178)
+
+`stems-bench play`, 40 s of "Let's Go Fishin'" at 48 kHz stereo:
+
+| Model | Window, hop | Median pass | 99th percentile | Shortest hop | Late hops |
+|---|---|---:|---:|---:|---:|
+| Six stems | 5 s, 0.25 s | 136 ms | 150 ms | 0.215 s | 0 |
+| **Six stems** | **7.8 s, 0.4 s** | 217 ms | 234 ms | 0.336 s | 0 |
+| Four stems | 5 s, 0.25 s | 116 ms | 126 ms | 0.182 s | 0 |
+| **Four stems** | **7.8 s, 0.4 s** | 191 ms | 203 ms | 0.291 s | 0 |
+
+In the app the delay is 853 ms, and the card's memory in use 1662 MiB, against 1532 at 5 s.
+
+### Treble
+
+The app's output against its input, 20 s of the same track, CUDA, six stems, in dB:
+
+| Removed | Window, hop, lookahead | 1–4 kHz | 4–8 kHz | 8–12 kHz | 12–18 kHz |
+|---|---|---:|---:|---:|---:|
+| Vocals | 5 s, 0.25 s, 0.1 s | −8.2 | −8.0 | −10.9 | −11.0 |
+| Vocals | 5 s, 0.25 s, **0.3 s** | −8.1 | −7.9 | −10.8 | −10.9 |
+| Vocals | **7.8 s, 0.4 s**, 0.1 s | −8.1 | −7.8 | −10.8 | −10.9 |
+| Guitar | 5 s, 0.25 s, 0.1 s | −0.7 | −1.0 | −0.8 | −0.8 |
+| Guitar | **7.8 s, 0.4 s**, 0.1 s | −0.7 | −1.0 | −0.9 | −0.9 |
+| Guitar | **7.8 s, 2 s**, 0.1 s | −0.4 | −2.0 | −2.4 | −2.6 |
+
+- The user heard a longer lookahead as darker and a hop above 2 s as brighter, on other songs. This track shows neither: the lookahead changes less than 0.15 dB, and the long hop takes more treble away. The levels say nothing about which instrument the treble belonged to, and one track settles nothing.
+
+### "Too slow" with the desktop in use
+
+Twice, after 5 s on CUDA at a hop of 0.25 s and after 22 s on Vulkan at 0.5 s, the view called the hop too slow; one hop was late. Until 100 passes are in, the 99th percentile is the slowest single pass, so one slow pass is enough. Why those passes were slow is not known: it did not happen on the idle desktop.

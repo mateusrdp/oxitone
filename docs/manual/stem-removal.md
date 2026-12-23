@@ -24,6 +24,8 @@ Each model is a download of its own, from its author's page, and is checked afte
 
 With four stems, guitar and piano are part of other. Their sliders disappear, and their amounts are kept for when you go back to six stems.
 
+Which one sounds better depends on what you remove. In a listening test by one person, six stems kept the guitars cleaner with the vocals removed, and four stems kept them much cleaner with drums and bass removed.
+
 Four stems is **not necessarily lighter**. On the computer OxiTone was tested on (RTX 3080 Ti, Core i7-14700), a pass took 7 % longer than with six stems on the CPU, 14 % longer on Vulkan, and 17 % less on CUDA. To make stem removal lighter, choose a shorter window.
 
 You can change the model while music plays. The other one is loaded in place of the first, and the original plays meanwhile.
@@ -32,26 +34,34 @@ You can change the model while music plays. The other one is loaded in place of 
 
 Point at the small **i** next to a control to see what it does and what it costs.
 
-- **Remove**: how much of each instrument is taken away, from 0 to 100 %. Changes are heard after the delay, at most. The amounts change neither the delay nor the load.
-- **Model** and **Engine**: see above and below. Changing the engine sets the hop that suits it.
+- **Remove**: how much of each instrument is taken away, from 0 to 100 %. To play along and still hear a hint of the original, try 85 to 90 %; at 70 % most of the instrument is still there. Changes are heard after the delay, at most. The amounts change neither the delay nor the load.
+- **Model** and **Engine**: see above and below. Changing the engine sets the hop that suits it, and its window too, unless you chose another one.
 - **Advanced** shows the settings that trade quality, delay and load against each other. They are the same for both models.
 
 | Setting | What it is | More of it gives | More of it costs |
 |---|---|---|---|
-| **Window** (2, 3, 5 or 7.8 s) | How much music the network looks at in one pass | Quality: 5 s comes close to 7.8 s, while 3 and 2 s leave clearly more behind | Load, and delay if the hop has to grow with it |
+| **Window** (2, 3, 5 or 7.8 s) | How much music the network looks at in one pass | Quality: 7.8 s sounds a little more open and clear than 5 s, though a little more of a voice can stay; 3 and 2 s leave clearly more behind | Load, and delay if the hop has to grow with it |
 | **Shifts** (1 to 4) | How often each passage is separated, slightly displaced each time, and averaged | Quality, a little on average; single instruments can get worse | Load: every shift takes as much work as the first. Delay, where the hop has to grow for it |
 | **Hop** | How much new music comes with each pass | Less load. The quality hardly changes | Delay. A hop that is too short lets the original through when a pass is late |
 | **Lookahead** | How much music after a passage the network hears before that passage is played | Quality where one pass meets the next | Delay, exactly as much as you add. No load |
 | **Crossfade** | How long one pass takes to blend into the next, inside the lookahead | Less audible seams between passes | A trace of quality. No delay, no load |
 
-- **Calibrate** measures your computer while music plays and sets the shortest hop that it can keep up with, plus a tenth to spare: nearly the least delay, at a high load. It takes 100 passes, which is 25 seconds of music on CUDA and 50 on Vulkan with the default hops.
+- **Calibrate** measures your computer while music plays and sets the shortest hop that it can keep up with, plus a tenth to spare: nearly the least delay, at a high load. It takes 100 passes, which is 40 seconds of music on CUDA and 50 on Vulkan with the default hops.
 - **Restore defaults** puts these five settings back to the best values found for the chosen engine and model. The amounts stay.
 
-The defaults are a window of 5 s, one shift, 0.1 s of lookahead, 0.05 s of crossfade, and a hop of 0.25 s on CUDA, 0.5 s on Vulkan and 1.05 s on the CPU, for both models.
+The defaults, for both models, are one shift, 0.1 s of lookahead, 0.05 s of crossfade, and these:
+
+| Engine | Window | Hop |
+|---|---:|---:|
+| CUDA | 7.8 s | 0.4 s |
+| Vulkan | 5 s | 0.5 s |
+| CPU | 5 s | 1.05 s |
+
+Profiles from before keep the window and hop that they were saved with. For CUDA's new defaults, click **Restore defaults**.
 
 ## Delay
 
-The network needs to hear ahead, so the music is delayed by about half a second to two seconds; the delay is shown at the top right and changes with the settings. OxiTone reports it to PipeWire, so players that take it into account keep video in step. For live sound, such as calls or games, switch the plugin off: then it adds no delay.
+The network needs to hear ahead, so the music is delayed by about one to two seconds with the defaults; the delay is shown at the top right and changes with the settings. OxiTone reports it to PipeWire, so players that take it into account keep video in step. For live sound, such as calls or games, switch the plugin off: then it adds no delay.
 
 When you switch it on, the last moment of the music is heard a second time, because the delayed music takes over from the live music. When you switch it off, that much is skipped.
 
@@ -59,7 +69,7 @@ When you switch it on, the last moment of the music is heard a second time, beca
 
 | Engine | Needs | Usual delay (stereo) | Notes |
 |---|---|---|---|
-| CUDA | An Nvidia card and Nvidia's CUDA toolkit | 600 ms | Offered only where the toolkit is found. Its results differ very slightly (by up to 0.003) from the original program's |
+| CUDA | An Nvidia card and Nvidia's CUDA toolkit | 850 ms | Offered only where the toolkit is found. Its results differ very slightly (by up to 0.003) from the original program's |
 | Vulkan | A graphics card with a Vulkan driver | 1030 ms | Tested on one card only, an Nvidia GeForce RTX 3080 Ti. **AMD, Intel and other Nvidia cards are untested**; see [below](#graphics-cards) |
 | CPU | A fast processor | 1960 ms | Keeps several cores busy |
 
@@ -95,7 +105,7 @@ The original plays in every state but Running. If an engine keeps failing for la
 
 ## Channels
 
-All channels are processed: front left with front right, each other left and right pair together, and single channels such as the centre on their own. Every pair is a separation of its own, so 5.1 costs four times as much as stereo. Its hop is four times as long, and the delay grows to about 1.9 s on CUDA, 3.6 s on Vulkan and 7.3 s on the CPU.
+All channels are processed: front left with front right, each other left and right pair together, and single channels such as the centre on their own. Every pair is a separation of its own, so 5.1 costs four times as much as stereo. Its hop is four times as long, and the delay grows to about 2.9 s on CUDA, 3.6 s on Vulkan and 7.3 s on the CPU.
 
 With [channel groups](channel-groups.md) split, each group has its own amounts. The engine and the advanced settings are shared by all channels.
 

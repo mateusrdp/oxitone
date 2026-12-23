@@ -649,17 +649,27 @@ Met by (details in `docs/review.md` and in `docs/performance.md`, "After the cod
 - **Credits:** `packaging/notices.py check` in CI; the packages carry the notices of all 463 linked libraries.
 - **Open:** a real download, two screens of different scale, a real screen reader and Wayland were not tried.
 
-## Listening tests, once the work above is done
-On the user's desktop, with a real sound card. Nobody has listened to stem removal in the app yet.
+## Listening tests
+Done by the user on 23 and 24 December 2026, with a Scarlett 2i2 in stereo, the merged M23 and CUDA unless noted. One listener, a few songs.
 
-1. Vocals removed completely from a familiar song: leftovers, and damage to the rest.
-2. The instrument being practised at 100 % and at about 70 %.
-3. One, two and four shifts on the same passage, and whether the difference is worth the longer delay.
-4. Windows of 5 and 7.8 s, then lookaheads of 100 and 300 ms: a flutter at each hop.
-5. CUDA against Vulkan at the same settings.
-6. Switching on and off, where about a second repeats or is skipped.
-7. A 5.1 film with vocals removed, if there are speakers for it.
-8. Four stems against six (M21): vocals, drums and bass removed from the same songs. Also a quiet, steady tone (a held organ or synthesizer note) with other removed: the four-stem network leaves tiny steps in it that the six-stem one does not (`docs/performance.md`, "Four stems").
-9. Changing the model while a song plays, both ways, and "Restore defaults".
-10. *Calibrate* (M23): the shorter delay it leaves, for five minutes or more on each engine. The status must not say that the hop is too slow, and the original must not come through.
-11. Auto gain with grouping "By role" (M23), if there are speakers for it: no jump in any group when the rate, the device's layout or the order of the plugins changes.
+| What | Heard |
+|---|---|
+| Vocals removed | 99 % gone. Guitars slightly damaged, but acceptable; piano, bass and drums good |
+| Guitar removed | Basically gone. The rest a bit muddy, with a fair bit of top end lost |
+| Guitar at less than 100 %, to play along | 70 % useless, 80 % not enough, 85 % ok, 90 % useful, 95 % too much |
+| One, two and four shifts | Four: guitars better, a little more voice left. Two: not commented on |
+| Window of 7.8 s against 5 s | Better almost every time, more open and clear, guitars better; a little more voice left. Now CUDA's default (D178) |
+| Lookahead of 300 ms against 100 | A bit darker. No flutter was mentioned |
+| CUDA against Vulkan | Basically the same |
+| Four stems against six, vocals removed | Guitars worse |
+| Four stems against six, drums and bass removed | Four much better: six distorts the guitars' mid range |
+| Other removed, both models | Keyboards suffer a little, mostly piano; a little hum at most |
+| Switching on and off, changing the model | No clicks |
+| *Calibrate*, on CUDA and Vulkan | The hop was never called too slow, and the original never came through |
+
+**Not tested**
+- 5.1, for stem removal and for auto gain by role. The user decided to leave it: it is unusual for music, the main use.
+- *Calibrate* for five minutes in one go: by the log, the music went on for 20 s after it on CUDA and for almost two minutes on Vulkan.
+
+**Open**
+- "Too slow" can appear in the first 100 passes because of one slow pass (`docs/performance.md`, "After the listening tests"). A second slow pass could be required before it does.
