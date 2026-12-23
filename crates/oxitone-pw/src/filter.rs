@@ -62,12 +62,14 @@ pub struct DspFilter {
 impl DspFilter {
     /// Creates and connects a filter whose ports follow `layout`, running
     /// `chain`. `on_state` is called on the main loop for every state change,
-    /// and `rate_changed` is raised when [`Self::observed_rate`] changes.
+    /// `max_frames` is the longest cycle a port without a buffer is made up
+    /// for, and `rate_changed` is raised when [`Self::observed_rate`] changes.
     pub fn new(
         core: &CoreRc,
         config: &FilterConfig<'_>,
         layout: ChannelLayout,
         chain: Box<Chain>,
+        max_frames: usize,
         rate_changed: RateSignal,
         on_state: impl Fn(FilterState) + 'static,
     ) -> Result<(Self, StateSender<Chain>), Error> {
@@ -99,6 +101,7 @@ impl DspFilter {
             chain,
             updates,
             slices: SliceTable::with_capacity(layout.channels()),
+            unheard: vec![vec![0.0; max_frames]; layout.channels()],
             rate: rate.clone(),
         });
         let status = Box::new(StatusData {
@@ -283,6 +286,8 @@ struct RtData {
     chain: Box<Chain>,
     updates: StateReceiver<Chain>,
     slices: SliceTable,
+    /// Stands in for the output of a port that has no buffer.
+    unheard: Vec<Vec<f32>>,
     rate: Arc<GraphRate>,
 }
 
@@ -311,7 +316,9 @@ impl RtData {
 
         let mut buffers = self.slices.take();
         let mut complete = true;
-        for (&input, &output) in self.inputs.iter().zip(&self.outputs) {
+        let ports = self.inputs.iter().zip(&self.outputs);
+        let mut heard = false;
+        for ((&input, &output), unheard) in ports.zip(&mut self.unheard) {
             // SAFETY: port pointers come from `pw_filter_add_port` and stay
             // valid while connected; DSP buffers hold `frames` f32 samples.
             let (src, dst) = unsafe {
@@ -320,12 +327,18 @@ impl RtData {
                     pw_sys::pw_filter_get_dsp_buffer(output, frames).cast::<f32>(),
                 )
             };
-            if dst.is_null() {
+            // A port that nothing is linked to has no buffer. The chain still
+            // needs its channel, or the others would go unprocessed.
+            let out = if !dst.is_null() {
+                heard = true;
+                // SAFETY: see above; input and output buffers never alias.
+                unsafe { std::slice::from_raw_parts_mut(dst, frames as usize) }
+            } else if let Some(out) = unheard.get_mut(..frames as usize) {
+                out
+            } else {
                 complete = false;
                 continue;
-            }
-            // SAFETY: see above; input and output buffers never alias.
-            let out = unsafe { std::slice::from_raw_parts_mut(dst, frames as usize) };
+            };
             if src.is_null() {
                 out.fill(0.0);
             } else {
@@ -336,7 +349,7 @@ impl RtData {
         }
         // Until the control side has rebuilt the chain for a new sample rate,
         // pass audio through unchanged rather than filter at the wrong rate.
-        if complete && self.chain.sample_rate() as u32 == rate {
+        if heard && complete && self.chain.sample_rate() as u32 == rate {
             self.chain.process(&mut buffers);
         }
         self.slices.put_back(buffers);
