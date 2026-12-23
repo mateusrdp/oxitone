@@ -26,7 +26,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M18 | done: the streaming engine works (decisions D133 to D143) |
 | M19 | done (measured live on one Nvidia card with null sinks; listening, and AMD and Intel cards, are open) |
 | M20 | planned: groundwork for AMD and Intel GPUs, to be continued by someone who has one (decision D144) |
-| M21 | planned, next: a choice of stem model, four stems besides six |
+| M21 | planned, next: four stems as an option besides six |
 | M22 | planned, after M21: notice a change of the graph's rate at once under PipeWire 1.6 |
 
 Order of the open work: M21, M22, then the part of M20 that needs no AMD or Intel card. The listening tests follow once all of it is done; see the end of this page.
@@ -535,40 +535,32 @@ Acceptance criteria
 - Someone who has not worked on the crate can follow the guide from a fresh clone to a finished report.
 - No statement anywhere says that AMD or Intel GPUs work. All existing tests pass; fmt, clippy `-D warnings` and CI are green.
 
-## M21: a choice of stem model (M)
-An option to separate into fewer stems than six, to make stem removal lighter. The candidate is the official `htdemucs`, with four stems: vocals, drums, bass and other. Guitar and piano are then part of other.
+## M21: four stems as an option (M)
+The stem removal plugin offers the official `htdemucs` with four stems (vocals, drums, bass, other) besides `htdemucs_6s`. Guitar and piano are then part of other. The user decided to add it as an option without comparing the two first.
 
-**Known so far: it has fewer stems but is not lighter.** Its transformer is wider (512 channels against 384).
+It is not a lighter model: 42.0 M parameters against 27.4 M, and about 15 % longer per pass (official code, random weights, i7-14700KF: 700 against 610 ms at 5 s, 358 against 314 ms at 3 s). The manual says so. A shorter window is what makes stem removal lighter.
 
-| Official code, random weights, PyTorch on the i7-14700KF | Six stems | Four stems |
-|---|---:|---:|
-| Parameters | 27.4 M | 42.0 M |
-| Median pass, 5 s window (10 passes) | 610 ms | 700 ms |
-| Median pass, 3 s window (10 passes) | 314 ms | 358 ms |
-
-A shorter window, which exists already, halves the time instead. What four stems may offer is better quality, which has not been measured here.
-
-First, measure and decide
-- Four stems against six on CUDA, Vulkan and ONNX Runtime, at each window: pass times, memory and the shortest hop.
-- Quality with the real weights: what is left of the music when vocals, drums or bass are removed, on the tracks of M17 and with material that has true stems if a freely usable set is found.
-- A short look for a network that really is lighter, with three or four stems: speed, quality, licence of code and weights, and whether Burn or ONNX Runtime can run it. No training, and no new engine.
-- The user chooses with these figures: four stems for quality, a lighter network, both, or neither. Nothing below is built before that.
-
-Then, for the chosen model
-- **Setting:** a model choice for the whole plugin, like the engine. Six stems stays the default, and old profiles load unchanged.
+Model
+- **Setting:** six or four stems, one value for the whole plugin, like the engine. Six stays the default, and old profiles load unchanged.
 - **Amounts:** the view shows only the stems the model has. The amounts for guitar and piano are kept and come back with the six-stem model.
 - **Change of model:** loads the engine again, like a change of window, without a click. The original plays meanwhile.
 - **Download:** each model has its own file, SHA-256, size and licence note, and its own missing state. Weights are never committed or bundled.
 - **Engine:** the number of stems comes from the model instead of the constant `STEMS`. The self-test's stored results and the ONNX graphs without weights exist for each model and window.
 
+Quality settings
+- Window, lookahead, hop, crossfade and shifts have been the user's to set since M19 (D132), and stay so for both models. Nothing that trades quality against delay or load is fixed in the code without a setting; anything found is made one or listed with the reason.
+- The defaults are the best values found on the RTX 3080 Ti and i7-14700KF (D129): a window of 5 s, 0.1 s of lookahead, 0.05 s of crossfade, one shift, and a hop of 0.25 s on CUDA, 0.5 s on Vulkan and 1.05 s on the CPU. The four-stem model uses the same, with a longer hop only on an engine that does not keep up.
+- A button puts these defaults back for the chosen engine and model, and leaves the amounts alone.
+- Each setting's text in the view and the manual says what it costs and what it gives: quality, delay or load.
+
 Acceptance criteria
-- Every stem is within 1e-3 of the official code at every window, on Vulkan and ONNX Runtime. CUDA's difference is recorded (D126).
+- Every stem of the four-stem model is within 1e-3 of the official code at every window, on Vulkan and ONNX Runtime. CUDA's difference is recorded (D126).
 - With the six-stem model, output, delay and pass times are the same as before.
-- Live on all three engines: the measured delay equals the reported one, and 30 minutes on CUDA and on Vulkan and 10 on the CPU pass without a late hop.
-- Changing the model while audio plays gives no click or crash, and never two engines at once.
-- Profiles round-trip the model. A missing or damaged file for either model leaves the original playing and shows the reason.
+- Live with the four-stem model on all three engines at its defaults: the measured delay equals the reported one, and 30 minutes on CUDA and on Vulkan and 10 on the CPU pass without a late hop.
+- Changing the model, any quality setting, or going back to the defaults while audio plays gives no click or crash, and there are never two engines at once.
+- Profiles round-trip the model and every setting. A missing or damaged file for either model leaves the original playing and shows the reason.
 - No allocation, lock or log on the audio thread. The growth of the program and packages is recorded.
-- The manual describes when to choose which model. All existing tests pass; fmt, clippy `-D warnings` and CI are green.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green.
 
 ## M22: notice a change of the graph's rate at once (S)
 Under PipeWire 1.6.12, forcing another rate while audio plays (`pw-metadata -n settings 0 clock.force-rate 96000`) reaches OxiTone's control side late. The chain for the new rate is prepared only when some other event arrives, seconds later, and the audio passes unprocessed until then. This was found during M19 and is older than it. With PipeWire 1.0.5, M6 found no such fault.
@@ -592,4 +584,4 @@ On the user's desktop, with a real sound card. Nobody has listened to stem remov
 5. CUDA against Vulkan at the same settings.
 6. Switching on and off, where about a second repeats or is skipped.
 7. A 5.1 film with vocals removed, if there are speakers for it.
-8. The models of M21 against each other, if one is added.
+8. Four stems against six (M21): vocals, drums and bass removed from the same songs.
