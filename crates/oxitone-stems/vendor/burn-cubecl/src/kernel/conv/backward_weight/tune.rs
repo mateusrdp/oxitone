@@ -7,7 +7,7 @@ use cubecl::{
 use cubek::convolution::AcceleratedTileKind;
 
 use crate::{
-    CubeAutotuneKey, CubeRuntime, CubeTuneId,
+    CubeAutotuneKey, CubeRuntime, ScopedTuneId,
     kernel::conv::{
         ConvAutotuneKey,
         backward_weight::{fallback::conv_weight_backward_fallback, implicit_gemm::*},
@@ -24,7 +24,7 @@ pub fn wgrad_autotune<R: CubeRuntime, const N: usize>(
 ) -> CubeTensor<R> {
     let client = input.client.clone();
 
-    static TUNER: LocalTuner<CubeAutotuneKey, CubeTuneId> = local_tuner!();
+    static TUNER: LocalTuner<CubeAutotuneKey, ScopedTuneId> = local_tuner!();
 
     let tunables = TUNER.init(|| {
         TunableSet::new(create_key::<R, N>, create_wgrad_input::<R, N>)
@@ -71,7 +71,7 @@ pub fn wgrad_autotune<R: CubeRuntime, const N: usize>(
     });
 
     TUNER.execute(
-        &CubeTuneId::new(&input.client, &input.device),
+        &ScopedTuneId::new(&input.client, &input.device),
         &client,
         tunables,
         (input, out_grad, weight_shape, options),

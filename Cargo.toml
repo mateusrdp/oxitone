@@ -55,7 +55,8 @@ opt-level = 2
 [profile.dev.package.rustfft]
 opt-level = 2
 
-# burn-cubecl 0.20.1 without its faulty matmul (D127), cubecl-wgpu with a store
+# burn-cubecl 0.20.1 without its faulty matmuls and with a
+# tuning per network (D127, D163, D164), cubecl-wgpu with a store
 # for compiled kernels (D134), and an empty stand-in for a backend that is never
 # built and locks a vulnerable `zip` (D145).
 [patch.crates-io]

@@ -1,5 +1,5 @@
 use crate::{
-    CubeRuntime, CubeTuneId,
+    CubeRuntime, ScopedTuneId,
     kernel::matmul::{launch_matmul, launch_matmul_naive, utils::init_matmul_output},
     tensor::CubeTensor,
 };
@@ -34,7 +34,7 @@ pub fn matmul_autotune<R: CubeRuntime>(
 
     let client = lhs.client.clone();
 
-    static TUNER: LocalTuner<MatmulAutotuneKey, CubeTuneId> = local_tuner!();
+    static TUNER: LocalTuner<MatmulAutotuneKey, ScopedTuneId> = local_tuner!();
 
     let tunables = TUNER.init(|| {
         const PRIORITY_MAX: i8 = 3;
@@ -333,7 +333,7 @@ pub fn matmul_autotune<R: CubeRuntime>(
     });
 
     TUNER.execute(
-        &CubeTuneId::new(&lhs.client, &lhs.device),
+        &ScopedTuneId::new(&lhs.client, &lhs.device),
         &client,
         tunables,
         (lhs, rhs, output.clone()),
