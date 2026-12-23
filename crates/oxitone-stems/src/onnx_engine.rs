@@ -7,7 +7,9 @@ use ort::environment::{self, Environment};
 use ort::session::Session;
 use ort::value::TensorRef;
 
-use crate::{Engine, Error, FREQ_BINS, Result, Spectrum, TRAINED_WINDOW, frames_for, weights};
+use crate::{
+    Engine, Error, FREQ_BINS, Model, Result, Spectrum, TRAINED_WINDOW, frames_for, weights,
+};
 
 /// `ort` allows one environment per process, even after the first is dropped.
 static ENVIRONMENT: Mutex<Option<Environment>> = Mutex::new(None);
@@ -18,10 +20,16 @@ pub struct OnnxEngine {
 }
 
 impl OnnxEngine {
-    /// `file` is the upstream safetensors file. The networks written by
+    /// `file` is the upstream safetensors file of `model`. The networks written by
     /// `tools/export_onnx.py` hold no weights and refer to them by position.
-    pub fn new(file: &[u8], window: usize, threads: usize, library: Option<&Path>) -> Result<Self> {
-        let network = network(window)
+    pub fn new(
+        file: &[u8],
+        model: Model,
+        window: usize,
+        threads: usize,
+        library: Option<&Path>,
+    ) -> Result<Self> {
+        let network = network(model, window)
             .ok_or_else(|| Error::Engine(format!("no network for a window of {window} frames")))?;
         let mut graph = Vec::new();
         GzDecoder::new(network).read_to_end(&mut graph)?;
@@ -42,12 +50,17 @@ impl OnnxEngine {
     }
 }
 
-fn network(window: usize) -> Option<&'static [u8]> {
-    Some(match window {
-        88_200 => include_bytes!("networks/88200.onnx.gz"),
-        132_300 => include_bytes!("networks/132300.onnx.gz"),
-        220_500 => include_bytes!("networks/220500.onnx.gz"),
-        TRAINED_WINDOW => include_bytes!("networks/343980.onnx.gz"),
+fn network(model: Model, window: usize) -> Option<&'static [u8]> {
+    use Model::{FourStems, SixStems};
+    Some(match (model, window) {
+        (SixStems, 88_200) => include_bytes!("networks/htdemucs_6s/88200.onnx.gz"),
+        (SixStems, 132_300) => include_bytes!("networks/htdemucs_6s/132300.onnx.gz"),
+        (SixStems, 220_500) => include_bytes!("networks/htdemucs_6s/220500.onnx.gz"),
+        (SixStems, TRAINED_WINDOW) => include_bytes!("networks/htdemucs_6s/343980.onnx.gz"),
+        (FourStems, 88_200) => include_bytes!("networks/htdemucs/88200.onnx.gz"),
+        (FourStems, 132_300) => include_bytes!("networks/htdemucs/132300.onnx.gz"),
+        (FourStems, 220_500) => include_bytes!("networks/htdemucs/220500.onnx.gz"),
+        (FourStems, TRAINED_WINDOW) => include_bytes!("networks/htdemucs/343980.onnx.gz"),
         _ => return None,
     })
 }

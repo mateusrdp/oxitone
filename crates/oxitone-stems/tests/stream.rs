@@ -7,20 +7,21 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use oxitone_stems::{
-    Engine, EngineKind, Error, Event, Loader, Result, STEMS, Settings, Spectrum, StemProcessor,
-    StemRemover, StreamFormat, Timing, WINDOWS,
+    Engine, EngineKind, Error, Event, Loader, Model, Result, STEMS, Settings, Spectrum,
+    StemProcessor, StemRemover, StreamFormat, Timing, WINDOWS,
 };
 
 /// Delivers the input as the first stem, times a factor, and silence as the others.
-struct Model {
+struct StandIn {
     factor: f32,
+    model: Model,
     /// Passes begun.
     passes: Arc<AtomicU64>,
     /// If set, a pass waits here first.
     gate: Option<Arc<Mutex<Receiver<()>>>>,
 }
 
-impl Engine for Model {
+impl Engine for StandIn {
     fn run(&mut self, mut spectrum: Vec<f32>, wave: Vec<f32>, _samples: usize) -> Result<Spectrum> {
         self.passes.fetch_add(1, Ordering::Relaxed);
         if let Some(gate) = &self.gate {
@@ -28,10 +29,10 @@ impl Engine for Model {
         }
         let (spectrum_len, wave_len) = (spectrum.len(), wave.len());
         spectrum.iter_mut().for_each(|value| *value *= self.factor);
-        spectrum.resize(spectrum_len * STEMS.len(), 0.0);
+        spectrum.resize(spectrum_len * self.model.stems().len(), 0.0);
         Ok(Spectrum {
             spectrum,
-            wave: vec![0.0; wave_len * STEMS.len()],
+            wave: vec![0.0; wave_len * self.model.stems().len()],
         })
     }
 }
@@ -56,8 +57,9 @@ impl Player {
             format,
             settings,
             passes,
-            Box::new(move |_, _| {
-                Ok(Box::new(Model {
+            Box::new(move |spec| {
+                Ok(Box::new(StandIn {
+                    model: spec.model,
                     factor,
                     passes: counter.clone(),
                     gate: None,
@@ -180,7 +182,7 @@ const FILLED: usize = 2 * 1024 + 4800;
 fn quick() -> Settings {
     Settings {
         window: WINDOWS[0],
-        ..Settings::new(EngineKind::Cuda)
+        ..Settings::new(EngineKind::Cuda, Model::SixStems)
     }
 }
 
@@ -222,9 +224,10 @@ fn silent_stems_leave_the_input_delayed_by_exactly_the_reported_latency() {
         let passes = Arc::new(AtomicU64::new(0));
         let (open, gate): (Sender<()>, _) = channel();
         let counter = passes.clone();
-        let loader: Loader = Box::new(move |_, _| {
+        let loader: Loader = Box::new(move |spec| {
             let _ = gate.recv();
-            Ok(Box::new(Model {
+            Ok(Box::new(StandIn {
+                model: spec.model,
                 factor: 0.0,
                 passes: counter.clone(),
                 gate: None,
@@ -295,8 +298,9 @@ fn a_late_worker_fades_to_the_original_at_the_same_delay_and_back() {
     let (open, gate): (Sender<()>, _) = channel();
     let gate = Arc::new(Mutex::new(gate));
     let counter = passes.clone();
-    let loader: Loader = Box::new(move |_, _| {
-        Ok(Box::new(Model {
+    let loader: Loader = Box::new(move |spec| {
+        Ok(Box::new(StandIn {
+            model: spec.model,
             factor: 1.0,
             passes: counter.clone(),
             gate: Some(gate.clone()),
@@ -347,9 +351,10 @@ fn every_setting_changes_while_audio_plays_without_a_click() {
     let passes = Arc::new(AtomicU64::new(0));
     let (open, gate): (Sender<()>, _) = channel();
     let counter = passes.clone();
-    let loader: Loader = Box::new(move |_, _| {
+    let loader: Loader = Box::new(move |spec| {
         let _ = gate.recv();
-        Ok(Box::new(Model {
+        Ok(Box::new(StandIn {
+            model: spec.model,
             factor: 1.0,
             passes: counter.clone(),
             gate: None,
@@ -383,6 +388,10 @@ fn every_setting_changes_while_audio_plays_without_a_click() {
             ..start
         },
         Settings {
+            model: Model::FourStems,
+            ..start
+        },
+        Settings {
             engine: EngineKind::Vulkan,
             ..start
         },
@@ -391,7 +400,7 @@ fn every_setting_changes_while_audio_plays_without_a_click() {
     let mut before = start;
     for settings in changes {
         player.remover.set_settings(settings).unwrap();
-        if (settings.engine, settings.window) != (before.engine, before.window) {
+        if settings.spec() != before.spec() {
             // The original plays while the new engine loads. Without a clock, the
             // old stems could run out before the worker gets to run.
             while !matches!(player.event(), Event::Loading(_)) {}
@@ -433,10 +442,11 @@ fn a_failing_engine_leaves_the_original_and_new_settings_recover() {
     }
     let passes = Arc::new(AtomicU64::new(0));
     let counter = passes.clone();
-    let loader: Loader = Box::new(move |kind, _| match kind {
+    let loader: Loader = Box::new(move |spec| match spec.kind {
         EngineKind::Cuda => Err(Error::Engine("no toolkit".into())),
         EngineKind::Vulkan => Ok(Box::new(Panics)),
-        EngineKind::Cpu => Ok(Box::new(Model {
+        EngineKind::Cpu => Ok(Box::new(StandIn {
+            model: spec.model,
             factor: 1.0,
             passes: counter.clone(),
             gate: None,

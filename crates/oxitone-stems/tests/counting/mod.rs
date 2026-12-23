@@ -3,7 +3,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use oxitone_stems::{Engine, Result, STEMS, Spectrum};
+use oxitone_stems::{Engine, Model, Result, Spectrum};
 
 struct CountingAllocator;
 
@@ -37,13 +37,13 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 
-pub struct Silence;
+pub struct Silence(pub Model);
 
 impl Engine for Silence {
     fn run(&mut self, spectrum: Vec<f32>, wave: Vec<f32>, _: usize) -> Result<Spectrum> {
         Ok(Spectrum {
-            spectrum: vec![0.0; spectrum.len() * STEMS.len()],
-            wave: vec![0.0; wave.len() * STEMS.len()],
+            spectrum: vec![0.0; spectrum.len() * self.0.stems().len()],
+            wave: vec![0.0; wave.len() * self.0.stems().len()],
         })
     }
 }

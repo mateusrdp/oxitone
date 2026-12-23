@@ -2,24 +2,30 @@
 //! them, with stand-in engines.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oxitone_core::plugins::Limiter;
 use oxitone_core::{
     Chain, ChainController, ChannelLayout, Grouping, Meters, PipelineKind, Profile, Registry,
 };
 use oxitone_stems::{
-    Engine, EngineKind, Error, Loader, Notice, Removal, Result, STEMS, Spectrum, Status, StemHost,
-    StemSettings, StemsPlugin,
+    Engine, EngineKind, Error, Loader, Model, Notice, Removal, Result, STEMS, Spectrum, Status,
+    StemHost, StemSettings, StemsPlugin,
 };
 
 const BLOCK: usize = 1024;
 const ID: &str = StemsPlugin::INFO.id;
 
-/// Returns the input as the drums.
-struct Copy;
+/// Returns the input as the drums, and tells when it is freed.
+struct Copy(Sender<()>);
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
 
 impl Engine for Copy {
     fn run(&mut self, mut spectrum: Vec<f32>, wave: Vec<f32>, _: usize) -> Result<Spectrum> {
@@ -40,6 +46,7 @@ struct Rig {
     layout: ChannelLayout,
     notices: Receiver<Notice>,
     loads: Arc<AtomicUsize>,
+    freed: Receiver<()>,
     played: usize,
 }
 
@@ -51,14 +58,15 @@ impl Rig {
     fn new(layout: &str) -> Self {
         let loads = Arc::new(AtomicUsize::new(0));
         let count = loads.clone();
-        Self::with_loader(
-            layout,
-            loads,
-            Box::new(move |_, _| {
-                count.fetch_add(1, Ordering::Relaxed);
-                Ok(Box::new(Copy))
-            }),
-        )
+        let (sender, freed) = channel();
+        let loader: Loader = Box::new(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Ok(Box::new(Copy(sender.clone())))
+        });
+        Self {
+            freed,
+            ..Self::with_loader(layout, loads, loader)
+        }
     }
 
     fn with_loader(layout: &str, loads: Arc<AtomicUsize>, loader: Loader) -> Self {
@@ -90,6 +98,7 @@ impl Rig {
             layout,
             notices,
             loads,
+            freed: channel().1,
             played: 0,
         }
     }
@@ -98,7 +107,7 @@ impl Rig {
     fn settings() -> StemSettings {
         StemSettings {
             window_s: 2.0,
-            ..StemSettings::for_engine(EngineKind::Cuda)
+            ..StemSettings::defaults(EngineKind::Cuda, Model::SixStems)
         }
     }
 
@@ -139,7 +148,23 @@ impl Rig {
         }
     }
 
-    /// The same tone in every channel. Slow enough for the worker to follow.
+    /// `Off` comes before the worker has looked. Switched on again by then, it
+    /// keeps the engine.
+    fn wait_until_freed(&self) {
+        self.freed.recv_timeout(Duration::from_secs(60)).unwrap();
+    }
+
+    /// Without this, the stems come late on a busy machine, and the original
+    /// is heard.
+    fn wait_for_the_worker(&self) {
+        let start = Instant::now();
+        while !self.host.is_caught_up() {
+            assert!(start.elapsed().as_secs() < 60, "the worker is stuck");
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+
+    /// The same tone in every channel.
     fn play(&mut self, blocks: usize) -> Vec<Vec<f32>> {
         let mut out = vec![Vec::new(); self.layout.channels()];
         for _ in 0..blocks {
@@ -152,7 +177,7 @@ impl Rig {
             for (out, data) in out.iter_mut().zip(data) {
                 out.extend(data);
             }
-            std::thread::sleep(Duration::from_millis(4));
+            self.wait_for_the_worker();
         }
         out
     }
@@ -206,6 +231,7 @@ fn nothing_loads_until_it_is_switched_on_and_bypass_frees_it() {
     let out = rig.play(5);
     assert!((0..out[0].len()).all(|i| out[0][i] == tone(from + i)));
     assert_eq!(rig.loads.load(Ordering::Relaxed), 1);
+    rig.wait_until_freed();
     rig.bypass(false);
     rig.wait_for(Status::Running);
     assert_eq!(rig.loads.load(Ordering::Relaxed), 2, "it was freed before");
@@ -271,10 +297,10 @@ fn every_channel_has_the_same_delay_and_its_groups_amount() {
 fn failures_are_told_and_a_retry_recovers() {
     let broken = Arc::new(AtomicUsize::new(0));
     let stage = broken.clone();
-    let loader: Loader = Box::new(move |_, _| match stage.load(Ordering::Relaxed) {
+    let loader: Loader = Box::new(move |_| match stage.load(Ordering::Relaxed) {
         0 => Err(Error::NoModel),
         1 => panic!("out of memory"),
-        _ => Ok(Box::new(Copy)),
+        _ => Ok(Box::new(Copy(channel().0))),
     });
     let mut rig = Rig::with_loader("FL,FR", Arc::default(), loader);
     rig.set("all", drums(1.0));
@@ -310,6 +336,7 @@ fn a_released_pipeline_frees_the_engine_and_an_unknown_rate_is_refused() {
     rig.wait_for(Status::Running);
     rig.controller.release();
     rig.wait_for(Status::Off);
+    rig.wait_until_freed();
     rig.rebuild(48_000.0);
     rig.wait_for(Status::Running);
     assert_eq!(rig.loads.load(Ordering::Relaxed), 2);
@@ -325,6 +352,7 @@ fn profiles_keep_the_settings_and_old_ones_load_unchanged() {
     let mut profile = Profile::flat();
     let settings = StemSettings {
         engine: EngineKind::Cpu,
+        model: Model::FourStems,
         window_s: 7.8,
         hop_s: 1.5,
         lookahead_s: 0.4,
@@ -345,6 +373,29 @@ fn profiles_keep_the_settings_and_old_ones_load_unchanged() {
     assert_eq!(again, profile);
     assert_eq!(again.settings::<StemSettings>(ID, "all"), Some(&settings));
 
+    // As M19 wrote them.
+    let plugin = rig.registry.get(ID).unwrap();
+    let old = serde_json::json!({
+        "engine": "cuda", "window_s": 3.0, "hop_s": 0.3, "lookahead_s": 0.2,
+        "crossfade_s": 0.05, "shifts": 2,
+        "remove": { "drums": 0.0, "bass": 0.0, "other": 0.0, "vocals": 1.0,
+                    "guitar": 0.5, "piano": 0.0 },
+    });
+    let decoded = plugin.decode_settings(1, old).unwrap();
+    let expected = StemSettings {
+        window_s: 3.0,
+        hop_s: 0.3,
+        lookahead_s: 0.2,
+        shifts: 2,
+        remove: Removal {
+            vocals: 1.0,
+            guitar: 0.5,
+            ..Removal::default()
+        },
+        ..StemSettings::defaults(EngineKind::Cuda, Model::SixStems)
+    };
+    assert_eq!(decoded.as_any().downcast_ref(), Some(&expected));
+
     let old = serde_json::json!({
         "version": 1, "grouping": "linked",
         "plugins": { "limiter": { "settings_version": 1, "bypass": false, "groups": {} } },
@@ -362,4 +413,124 @@ fn profiles_keep_the_settings_and_old_ones_load_unchanged() {
     );
     let input = profile.chain_order(&rig.registry, PipelineKind::Input);
     assert!(!input.contains(&rig.registry.index_of(ID).unwrap()));
+}
+
+/// Counts how many of it exist. The input is its guitar, or its other if it has
+/// no guitar.
+struct Guitarist {
+    stems: usize,
+    alive: Arc<AtomicUsize>,
+}
+
+impl Engine for Guitarist {
+    fn run(&mut self, spectrum: Vec<f32>, wave: Vec<f32>, _: usize) -> Result<Spectrum> {
+        let input = if self.stems > 4 { 4 } else { 2 };
+        let mut stems = vec![0.0; spectrum.len() * self.stems];
+        stems[input * spectrum.len()..][..spectrum.len()].copy_from_slice(&spectrum);
+        Ok(Spectrum {
+            spectrum: stems,
+            wave: vec![0.0; wave.len() * self.stems],
+        })
+    }
+}
+
+impl Drop for Guitarist {
+    fn drop(&mut self) {
+        self.alive.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn another_model_replaces_the_engine_and_keeps_the_amounts() {
+    let alive = Arc::new(AtomicUsize::new(0));
+    let loads = Arc::new(AtomicUsize::new(0));
+    let (count, engines) = (loads.clone(), alive.clone());
+    let loader: Loader = Box::new(move |spec| {
+        count.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(engines.fetch_add(1, Ordering::SeqCst), 0, "one at a time");
+        Ok(Box::new(Guitarist {
+            stems: spec.model.stems().len(),
+            alive: engines.clone(),
+        }))
+    });
+    let mut rig = Rig::with_loader("FL,FR,FC", loads, loader);
+    let six = StemSettings {
+        remove: Removal {
+            guitar: 1.0,
+            piano: 0.3,
+            ..Removal::default()
+        },
+        ..Rig::settings()
+    };
+    let four = StemSettings {
+        model: Model::FourStems,
+        ..six
+    };
+    assert!(six.removes() && !four.removes());
+    rig.set("all", six);
+    rig.bypass(false);
+    rig.wait_for(Status::Running);
+    let delay = rig.controller.latency();
+    rig.play(140);
+    let mut out = rig.play(10);
+    for channel in &out {
+        assert!(level(channel) < 5e-3, "the guitar is removed");
+    }
+
+    // The four-stem model has it in its other, which stays.
+    rig.set("all", four);
+    out = rig.play(60);
+    rig.wait_for(Status::Running);
+    let from = rig.played;
+    let later = rig.play(60);
+    for (out, later) in out.iter_mut().zip(later) {
+        let same = |i: usize| (later[i] - tone(from + i - delay)).abs() < 1e-6;
+        assert!((0..later.len()).all(same));
+        out.extend(later);
+        // The tone's own steps are 0.01, and a fade adds its slope.
+        assert!(largest_step(out) < 0.0105, "{}", largest_step(out));
+    }
+    assert_eq!(rig.controller.latency(), delay);
+    rig.set(
+        "all",
+        StemSettings {
+            remove: Removal {
+                other: 1.0,
+                ..four.remove
+            },
+            ..four
+        },
+    );
+    rig.play(10);
+    assert!(rig.play(10).iter().all(|channel| level(channel) < 5e-3));
+
+    rig.set("all", six);
+    rig.wait_for(Status::Running);
+    rig.play(140);
+    assert!(rig.play(10).iter().all(|channel| level(channel) < 5e-3));
+    assert_eq!(rig.loads.load(Ordering::Relaxed), 3);
+    assert_eq!(alive.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_defaults_come_back_and_leave_the_amounts() {
+    for model in Model::ALL {
+        for engine in [EngineKind::Cuda, EngineKind::Vulkan, EngineKind::Cpu] {
+            let defaults = StemSettings::defaults(engine, model);
+            let changed = StemSettings {
+                window_s: 2.0,
+                hop_s: 0.9,
+                lookahead_s: 0.5,
+                crossfade_s: 0.3,
+                shifts: 3,
+                remove: drums(0.4).remove,
+                ..defaults
+            };
+            let restored = changed.restored();
+            assert_eq!(restored.remove, changed.remove);
+            let remove = defaults.remove;
+            assert_eq!(StemSettings { remove, ..restored }, defaults);
+            assert_eq!(restored.clamped(), restored, "a default that fits");
+        }
+    }
 }

@@ -14,6 +14,7 @@ mod shell;
 mod transfer;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -69,8 +70,8 @@ pub struct Context {
     pub tray_host: bool,
     pub autostart: Autostart,
     pub stems: Arc<StemHost>,
-    /// Where the separation model is or will be.
-    pub model: PathBuf,
+    /// Where each separation model is or will be.
+    pub models: HashMap<oxitone_stems::Model, PathBuf>,
 }
 
 thread_local! {
@@ -111,10 +112,10 @@ pub fn post_stems(notice: Notice) {
     let _ = slint::invoke_from_event_loop(move || with_app(|app| app.on_stems(notice)));
 }
 
-/// Delivers the progress of the model's download. Callable from any thread.
-pub fn post_download(progress: crate::model::Progress) {
+/// Delivers the progress of a model's download. Callable from any thread.
+pub fn post_download(model: oxitone_stems::Model, progress: crate::model::Progress) {
     let _ = slint::invoke_from_event_loop(move || {
-        with_app(|app| app.with_window(|window| app.stems.on_download(window, progress)));
+        with_app(|app| app.with_window(|window| app.stems.on_download(window, model, progress)));
     });
 }
 
@@ -328,7 +329,7 @@ impl App {
     fn new(window: &MainWindow, tray: Tray, context: Context) -> Rc<App> {
         let mut views: Vec<Option<Box<dyn PluginUi>>> =
             context.registry.iter().map(|_| None).collect();
-        let stems = Rc::new(StemRemovalView::new(context.stems, context.model));
+        let stems = Rc::new(StemRemovalView::new(context.stems, context.models));
         for view in plugins::all(stems.clone()) {
             match context
                 .registry

@@ -1,6 +1,7 @@
 import { Button, CheckBox, Palette, ProgressIndicator } from "std-widgets.slint";
 import { ParamRow } from "../param_row.slint";
 import { Choice } from "../choice.slint";
+import { Info } from "../info.slint";
 
 export enum StemNotice { quiet, busy, good, warning, error }
 
@@ -13,6 +14,12 @@ export global StemRemovalUi {
     in-out property <float> guitar;
     in-out property <float> piano;
     in-out property <float> other;
+    in property <[string]> models;
+    in-out property <int> model;
+    // Whether the model tells guitar and piano apart.
+    in property <bool> has-guitar-and-piano: true;
+    // Where the chosen model comes from, and its licence.
+    in property <string> model-source;
     in property <[string]> engines;
     in-out property <int> engine;
     in property <string> engine-note;
@@ -39,6 +46,7 @@ export global StemRemovalUi {
     in-out property <bool> advanced;
     // By the stem's name.
     callback set-amount(string, float);
+    callback set-model(int);
     callback set-engine(int);
     callback set-window(int);
     callback set-shifts(int);
@@ -47,6 +55,8 @@ export global StemRemovalUi {
     callback preview();
     callback set-lengths();
     callback calibrate();
+    // Every setting but the amounts goes back to the engine's and model's.
+    callback restore-defaults();
     callback fit();
     callback retry();
     callback download();
@@ -81,13 +91,6 @@ component LengthRow inherits ParamRow {
     released => {
         StemRemovalUi.set-lengths();
     }
-}
-
-component Note inherits Text {
-    color: Palette.foreground;
-    opacity: 0.75;
-    font-size: 11px;
-    wrap: word-wrap;
 }
 
 export component View inherits VerticalLayout {
@@ -153,22 +156,20 @@ export component View inherits VerticalLayout {
             if StemRemovalUi.needs-model: HorizontalLayout {
                 spacing: 8px;
 
-                Note {
-                    horizontal-stretch: 1;
-                    text: "The separation model (htdemucs_6s, 55 MB) comes from its author's page on huggingface.co and is not part of OxiTone. Its licence is unclear and probably does not allow commercial use.";
+                alignment: end;
+
+                Info {
+                    about: "the model's source and licence";
+                    text: StemRemovalUi.model-source;
                 }
 
-                VerticalLayout {
-                    alignment: center;
-
-                    Button {
-                        text: StemRemovalUi.downloading ? "Cancel" : "Download";
-                        clicked => {
-                            if StemRemovalUi.downloading {
-                                StemRemovalUi.cancel-download();
-                            } else {
-                                StemRemovalUi.download();
-                            }
+                Button {
+                    text: StemRemovalUi.downloading ? "Cancel" : "Download";
+                    clicked => {
+                        if StemRemovalUi.downloading {
+                            StemRemovalUi.cancel-download();
+                        } else {
+                            StemRemovalUi.download();
                         }
                     }
                 }
@@ -180,10 +181,20 @@ export component View inherits VerticalLayout {
         }
     }
 
-    Text {
-        text: "Remove";
-        font-weight: 600;
-        color: Palette.foreground;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+
+        Text {
+            text: "Remove";
+            font-weight: 600;
+            color: Palette.foreground;
+        }
+
+        Info {
+            about: "the amounts";
+            text: "How much of each instrument is taken away. This changes neither the delay nor the load. The amounts hold for the chosen channel group, everything below for all channels.";
+        }
     }
 
     HorizontalLayout {
@@ -215,14 +226,15 @@ export component View inherits VerticalLayout {
         VerticalLayout {
             horizontal-stretch: 1;
             spacing: 6px;
+            alignment: start;
 
-            AmountRow {
+            if StemRemovalUi.has-guitar-and-piano: AmountRow {
                 label: "Guitar";
                 stem: "guitar";
                 value <=> StemRemovalUi.guitar;
             }
 
-            AmountRow {
+            if StemRemovalUi.has-guitar-and-piano: AmountRow {
                 label: "Piano";
                 stem: "piano";
                 value <=> StemRemovalUi.piano;
@@ -241,7 +253,20 @@ export component View inherits VerticalLayout {
         alignment: start;
 
         Choice {
+            label: "Model";
+            label-width: 44px;
+            info: "Six stems tells vocals, drums, bass, guitar, piano and other apart. With four stems, guitar and piano are part of other; their amounts are kept for when you switch back.\n\nFour stems is not necessarily lighter: it takes a little more or a little less work, depending on the engine. A shorter window is what lightens the load.\n\nEach model is a download of its own. A change loads the engine again, and the original plays meanwhile.";
+            model: StemRemovalUi.models;
+            index <=> StemRemovalUi.model;
+            chosen(i) => {
+                StemRemovalUi.set-model(i);
+            }
+        }
+
+        Choice {
             label: "Engine";
+            label-width: 50px;
+            info: StemRemovalUi.engine-note;
             model: StemRemovalUi.engines;
             index <=> StemRemovalUi.engine;
             chosen(i) => {
@@ -255,10 +280,6 @@ export component View inherits VerticalLayout {
         }
     }
 
-    Note {
-        text: StemRemovalUi.engine-note;
-    }
-
     if StemRemovalUi.advanced: VerticalLayout {
         spacing: 6px;
 
@@ -268,6 +289,7 @@ export component View inherits VerticalLayout {
 
             Choice {
                 label: "Window";
+                info: "How much music the network looks at in one pass.\n\nLonger separates more cleanly. It costs load, because each pass takes longer, and delay if the hop has to grow with it.\n\nShorter is what makes stem removal lighter. It costs quality: 5 s comes close to 7.8 s, while 3 and 2 s leave clearly more behind.\n\nA change loads the engine again, and the original plays meanwhile.";
                 model: StemRemovalUi.windows;
                 index <=> StemRemovalUi.window;
                 chosen(i) => {
@@ -277,6 +299,7 @@ export component View inherits VerticalLayout {
 
             Choice {
                 label: "Shifts";
+                info: "How often each passage is separated, slightly displaced each time, and averaged.\n\nMore is a little cleaner on average, though single instruments can get worse. It costs load: every shift takes as much work as the first. It costs delay too where the hop has to grow for it.";
                 model: ["1", "2", "3", "4"];
                 index <=> StemRemovalUi.shifts;
                 chosen(i) => {
@@ -290,6 +313,7 @@ export component View inherits VerticalLayout {
 
             LengthRow {
                 label: "Hop";
+                info: "How much new music comes with each pass.\n\nShorter means less delay and more load, because passes come more often. If they do not finish in time, the original comes through.\n\nLonger means less load and more delay. The quality hardly changes. With more than two channels the hop is this long for each pair of channels.";
                 minimum: 50;
                 maximum: StemRemovalUi.max-hop;
                 value <=> StemRemovalUi.hop;
@@ -302,24 +326,44 @@ export component View inherits VerticalLayout {
                     StemRemovalUi.calibrate();
                 }
             }
+
+            Info {
+                about: "calibrating";
+                text: "Times 100 passes while music plays, and sets the shortest hop that this computer keeps up with: the least delay, at the highest load. The quality hardly changes.";
+            }
         }
 
         LengthRow {
             label: "Lookahead";
+            info: "How much music after a passage the network hears before that passage is played.\n\nMore separates more cleanly where one pass meets the next. It costs delay, exactly as much as you add, and no load.";
             maximum: 1000;
             value <=> StemRemovalUi.lookahead;
         }
 
         LengthRow {
             label: "Crossfade";
+            info: "How long one pass takes to blend into the next, inside the lookahead.\n\nLonger hides the seams between passes better. It costs a trace of quality, because it uses music closer to the end of what was heard, but no delay and no load.";
             // It happens inside the lookahead.
             maximum: Math.max(StemRemovalUi.lookahead, 1);
             enabled: StemRemovalUi.lookahead > 0;
             value <=> StemRemovalUi.crossfade;
         }
 
-        Note {
-            text: "A longer window, more lookahead and more shifts can sound better. Hop and lookahead make up most of the delay. These settings and the engine hold for all channels, the amounts for the chosen channel group.";
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+
+            Button {
+                text: "Restore defaults";
+                clicked => {
+                    StemRemovalUi.restore-defaults();
+                }
+            }
+
+            Info {
+                about: "restoring the defaults";
+                text: "Puts window, shifts, hop, lookahead and crossfade back to the best values found for the chosen engine and model. The amounts stay as they are.";
+            }
         }
     }
 }

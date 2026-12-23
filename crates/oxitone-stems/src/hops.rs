@@ -1,8 +1,5 @@
 use crate::settings::SHIFT_RANGE;
-use crate::{Engine, Result, STEMS, Separator, Timing};
-
-/// Two channels for each stem.
-pub const STEM_CHANNELS: usize = 2 * STEMS.len();
+use crate::{Engine, Result, Separator, Timing};
 
 /// Separates a stream at 44.1 kHz hop by hop. No thread, clock or resampler,
 /// so it also runs offline.
@@ -10,6 +7,7 @@ pub struct Hops {
     window: usize,
     lookahead: usize,
     shifts: usize,
+    stem_channels: usize,
     history: [Vec<f32>; 2],
     /// The last pass's result just after what it delivered, interleaved.
     tail: Vec<f32>,
@@ -22,6 +20,7 @@ impl Hops {
             window: timing.window,
             lookahead: timing.lookahead_units * timing.unit_44k,
             shifts: timing.shifts,
+            stem_channels: timing.stem_channels,
             history: [vec![0.0; timing.window], vec![0.0; timing.window]],
             tail: Vec::new(),
             crossfade: timing.crossfade,
@@ -42,9 +41,10 @@ impl Hops {
             history.extend(audio.iter().map(|frame| frame[channel]));
         }
 
+        let stem_channels = self.stem_channels;
         let end = self.window - self.lookahead;
         let first = end - frames;
-        let mut out = vec![0.0; (frames + self.crossfade) * STEM_CHANNELS];
+        let mut out = vec![0.0; (frames + self.crossfade) * stem_channels];
         for pass in 0..self.shifts {
             // As in the official code, a shifted window ends in silence.
             let shift = pass * SHIFT_RANGE / self.shifts;
@@ -58,21 +58,15 @@ impl Hops {
             let channels = stems.iter().flat_map(|stem| [&stem.left, &stem.right]);
             for (channel, audio) in channels.enumerate() {
                 let audio = &audio[first - shift..end + self.crossfade - shift];
-                for (out, sample) in out.as_chunks_mut::<STEM_CHANNELS>().0.iter_mut().zip(audio) {
+                for (out, sample) in out.chunks_exact_mut(stem_channels).zip(audio) {
                     out[channel] += sample / self.shifts as f32;
                 }
             }
         }
 
-        let tail = out.split_off(frames * STEM_CHANNELS);
-        let old = self.tail.as_chunks::<STEM_CHANNELS>().0;
-        for (i, (new, old)) in out
-            .as_chunks_mut::<STEM_CHANNELS>()
-            .0
-            .iter_mut()
-            .zip(old)
-            .enumerate()
-        {
+        let tail = out.split_off(frames * stem_channels);
+        let old = self.tail.chunks_exact(stem_channels);
+        for (i, (new, old)) in out.chunks_exact_mut(stem_channels).zip(old).enumerate() {
             let gain = (i + 1) as f32 / (self.crossfade + 1) as f32;
             for (new, old) in new.iter_mut().zip(old) {
                 *new = old + gain * (*new - old);

@@ -115,15 +115,15 @@ fn main() -> ExitCode {
     let config_dir = folders.config_dir().to_owned();
     let root = config_dir.join("oxitone");
     let mut registry = Registry::builtin();
-    let model = model::path(folders.data_dir());
+    let models = model::paths(folders.data_dir());
     let engines = Engines {
-        weights: model.clone(),
+        weights: models.clone(),
         cache,
         onnx_runtime: bundled("libonnxruntime.so"),
     };
     let stems = StemHost::new(engines, ui::post_stems);
     registry.register(StemsPlugin::new(stems.clone()));
-    // The model was trained on unprocessed music.
+    // The models were trained on unprocessed music.
     registry.place_first(PipelineKind::Output, StemsPlugin::INFO.id);
     #[cfg(feature = "test-plugins")]
     oxitone_core::plugins::register_test_plugins(&mut registry);
@@ -222,7 +222,7 @@ fn main() -> ExitCode {
         tray_host,
         autostart: Autostart::new(&config_dir, launcher.as_deref()),
         stems: stems.clone(),
-        model,
+        models,
     };
     let (engine, ui_result) = ui::run(window, tray, context);
     let engine_result = engine.shutdown();
