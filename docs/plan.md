@@ -641,6 +641,14 @@ Acceptance criteria
 - No text names EasyEffects as an inspiration, and `docs/Credits.md` credits it for the Equalizer APO import. No statement says that an untested card works.
 - All existing tests pass; fmt, clippy `-D warnings` and CI are green.
 
+Met by (details in `docs/review.md` and in `docs/performance.md`, "After the code review (M23)"; decisions D169 to D177)
+- **Findings:** each has its final status. The user chose all six GUI proposals, a tenth to spare for *Calibrate*, and a gain of its own for each group; the balance of the device's volume stays.
+- **Output and speed:** 104 recorded outputs are bit-identical. No plugin or pass is slower beyond noise, except the idle limiter, by 0.2 to 0.5 µs of 21 333.
+- **`UNTESTED:`** covers the six steps of `docs/gpu-support.md`, and real sound cards and layouts beyond stereo.
+- **Warning:** with the RTX 3080 Ti off the list it appeared before anything was loaded, on Vulkan and on CUDA, and its button changed to the CPU engine. With the card on the list it did not appear. Without a Vulkan driver it says that none can be used.
+- **Credits:** `packaging/notices.py check` in CI; the packages carry the notices of all 463 linked libraries.
+- **Open:** a real download, two screens of different scale, a real screen reader and Wayland were not tried.
+
 ## Listening tests, once the work above is done
 On the user's desktop, with a real sound card. Nobody has listened to stem removal in the app yet.
 

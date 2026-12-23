@@ -27,6 +27,7 @@ Filter: ON HP Fc 20 Hz
 - `OFF` filters are imported as bands that are off.
 - `BW Oct` (bandwidth in octaves) is converted to Q.
 - Several `Preamp` lines add up, as in Equalizer APO.
+- Values beyond the ranges of the [parametric EQ](parametric-eq.md#filter-types) are limited to them, and the line is listed.
 - `1,000` is read as a thousands separator in frequencies; elsewhere a comma is a decimal separator.
 - Lines starting with `#` are comments. Other directives (`Include`, `Channel`, `GraphicEQ` and so on) are skipped and listed.
 

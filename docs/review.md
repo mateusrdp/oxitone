@@ -8,39 +8,39 @@ One review of the whole program at commit bc9fa44, before the listening tests. I
 
 **Size:** S is a few lines, M up to about a hundred, L more.
 
-**Status:** *to fix* needs no decision, *choice* waits for the user, *later* and *declined* give a reason. Each entry gets its final status before M23 ends.
+**Status:** what became of each finding by the end of M23. *Declined* gives the reason. "Tested" there means that the fault was reproduced before and is gone after.
 
 ## 1. Bugs: audio and core
 
 | # | Where | What happens | Change | Size | Sure | Status |
 |---|---|---|---|---|---|---|
-| A1 | `oxitone-dsp/src/bank.rs`, `oxitone-pw` `DspFilter` | One NaN or infinite sample from any application silences both equalizers, and everything after them, until the chain is rebuilt. Changing settings does not help, because the filter state is carried over. A finite but absurd sample (1e38) still gave +340 dB from the graphic EQ three seconds later. The other plugins recovered from NaN. | At the filter's input, replace samples that are not finite or are beyond ±1000 (+60 dBFS) by silence. Normal audio stays bit-identical. | S | Tested | to fix |
-| A2 | `oxitone-core/src/plugin.rs` `Biquad::decode_settings`, `oxitone-app/src/ui/plugins/parametric_eq.rs` import | Imported or hand-edited EQ settings are not limited. `Gain 5000 dB` or `Preamp: 5000 dB` is imported without a warning and silences the output for good. All other plugins limit their settings. | Limit to the ranges the view offers, with a warning on import. | S | Tested | to fix |
-| A3 | `oxitone-dsp/src/dynamics/gate.rs` `block` | The side-chain filter's state is not reset when it is not finite, as `Dynamics::detect` does. The gate recovered in the test, which used the default settings only. | Covered by A1; the same reset as in `Dynamics`. | S | Read | to fix |
-| A4 | `oxitone-pw/src/pipeline.rs` `Owned::new` | An object that the server refuses is requested again at once. A lasting refusal would repeat as fast as the server answers, and fill the log. | Stop after a few failures in a row, until the graph changes. | M | Read | to fix |
-| A5 | `oxitone-pw` `DspFilter` | One output port without a buffer skips the whole chain for that cycle. | Process the ports that have one. | S | Read | to fix |
-| A6 | `oxitone-dsp/src/dynamics/delay.rs` | The delay line plays old audio when its length goes from 0 to more. Only `Dynamics` with lookahead does that, which the app never uses. | Clear it, or remove the unused path (C5). | S | Read | to fix |
-| A7 | `oxitone-core/src/store.rs` `seed_builtin` | If the first start is interrupted, the remaining built-in profiles are never written. | Write to a temporary folder and rename it. | S | Read | to fix |
-| A8 | `oxitone-core/src/store.rs` `write_atomic` | A settings file that is a symlink is replaced by a plain file. | Resolve the link first. | S | Read | to fix |
+| A1 | `oxitone-dsp/src/bank.rs`, `oxitone-pw` `DspFilter` | One NaN or infinite sample from any application silences both equalizers, and everything after them, until the chain is rebuilt. Changing settings does not help, because the filter state is carried over. A finite but absurd sample (1e38) still gave +340 dB from the graphic EQ three seconds later. The other plugins recovered from NaN. | At the filter's input, replace samples that are not finite or are beyond ±1000 (+60 dBFS) by silence. Normal audio stays bit-identical. | S | Tested | fixed (D169), tested |
+| A2 | `oxitone-core/src/plugin.rs` `Biquad::decode_settings`, `oxitone-app/src/ui/plugins/parametric_eq.rs` import | Imported or hand-edited EQ settings are not limited. `Gain 5000 dB` or `Preamp: 5000 dB` is imported without a warning and silences the output for good. All other plugins limit their settings. | Limit to the ranges the view offers, with a warning on import. | S | Tested | fixed (D173), tested |
+| A3 | `oxitone-dsp/src/dynamics/gate.rs` `block` | The side-chain filter's state is not reset when it is not finite, as `Dynamics::detect` does. The gate recovered in the test, which used the default settings only. | Covered by A1; the same reset as in `Dynamics`. | S | Read | fixed by A1 |
+| A4 | `oxitone-pw/src/pipeline.rs` `Owned::new` | An object that the server refuses is requested again at once. A lasting refusal would repeat as fast as the server answers, and fill the log. | Stop after a few failures in a row, until the graph changes. | M | Read | fixed (D170), tested: it was real, with 200 000 lines of log per second |
+| A5 | `oxitone-pw` `DspFilter` | One output port without a buffer skips the whole chain for that cycle. | Process the ports that have one. | S | Read | fixed; not provoked live |
+| A6 | `oxitone-dsp/src/dynamics/delay.rs` | The delay line plays old audio when its length goes from 0 to more. Only `Dynamics` with lookahead does that, which the app never uses. | Clear it, or remove the unused path (C5). | S | Read | fixed: removed with C5 |
+| A7 | `oxitone-core/src/store.rs` `seed_builtin` | If the first start is interrupted, the remaining built-in profiles are never written. | Write to a temporary folder and rename it. | S | Read | fixed, with a test |
+| A8 | `oxitone-core/src/store.rs` `write_atomic` | A settings file that is a symlink is replaced by a plain file. | Resolve the link first. | S | Read | fixed, with a test |
 | A9 | `oxitone-pw` `EngineHandle::shutdown` | Waits without limit if the PipeWire thread hangs. | None: a time limit would need a timer, and quitting early could leave the default device on OxiTone. | – | Read | declined |
 
 ## 2. Bugs: app
 
 | # | Where | What happens | Change | Size | Sure | Status |
 |---|---|---|---|---|---|---|
-| B1 | `parametric_eq.slint` preamp slider | Two drags in a row undo as one step (−1.7, 5.3, 15.2, then *Undo*: −1.7). All other sliders are right. | Add the missing `released`. | S | Tested | to fix |
-| B2 | `main.slint` name bar | Typing a name after *New…* and then choosing *Rename…* keeps the typed text. | Make the field anew for each action. | S | Tested | to fix |
-| B3 | `main.slint` name bar | *Delete* while the name bar is open shows both at once. | One bar at a time. | S | Tested | to fix |
-| B4 | `main.slint` name bar | An open bar stays when the tab changes, and then deletes or renames the other pipeline's profile. | Close it on a change of tab or profile. | S | Tested | to fix |
-| B5 | `parametric_eq.slint` `NumberField` | A value typed into the band table is used only after Enter. Leaving the field keeps showing it (500 Hz) while the band stays at 110 Hz. | Apply it on leaving the field. | S | Tested | to fix |
-| B6 | `oxitone-app/src/model.rs`, `ui/plugins/stem_removal.rs` | After *Cancel*, a new download can be ended by the old one's late message. Both also write the same `.part` file. | Number the downloads, ignore messages of old ones, one part file each. | M | Read | to fix |
-| B7 | `oxitone-app/src/model.rs` `fetch` | A download that stalls never ends, and *Cancel* cannot end its thread. | A time limit for receiving data. | S | Read | to fix |
-| B8 | `oxitone-app/src/ui/transfer.rs` | The compressor's curve is not redrawn when the window moves to a screen with another scale, until the next edit. | Redraw on a change of scale. | S | Read | to fix |
-| B9 | `graphic_eq.slint` at the smallest window (900 × 620) | The sliders from 8 kHz up lie outside the window and cannot be reached. | See G3. | M | Tested | choice |
+| B1 | `parametric_eq.slint` preamp slider | Two drags in a row undo as one step (−1.7, 5.3, 15.2, then *Undo*: −1.7). All other sliders are right. | Add the missing `released`. | S | Tested | fixed, tested |
+| B2 | `main.slint` name bar | Typing a name after *New…* and then choosing *Rename…* keeps the typed text. | Make the field anew for each action. | S | Tested | fixed, tested |
+| B3 | `main.slint` name bar | *Delete* while the name bar is open shows both at once. | One bar at a time. | S | Tested | fixed, tested |
+| B4 | `main.slint` name bar | An open bar stays when the tab changes, and then deletes or renames the other pipeline's profile. | Close it on a change of tab or profile. | S | Tested | fixed, tested |
+| B5 | `parametric_eq.slint` `NumberField` | A value typed into the band table is used only after Enter. Leaving the field keeps showing it (500 Hz) while the band stays at 110 Hz. | Apply it on leaving the field. | S | Tested | fixed (D176), tested |
+| B6 | `oxitone-app/src/model.rs`, `ui/plugins/stem_removal.rs` | After *Cancel*, a new download can be ended by the old one's late message. Both also write the same `.part` file. | Number the downloads, ignore messages of old ones, one part file each. | M | Read | fixed, with a test; no real download made |
+| B7 | `oxitone-app/src/model.rs` `fetch` | A download that stalls never ends, and *Cancel* cannot end its thread. | A time limit for receiving data. | S | Read | fixed: at most one hour for a file |
+| B8 | `oxitone-app/src/ui/transfer.rs` | The compressor's curve is not redrawn when the window moves to a screen with another scale, until the next edit. | Redraw on a change of scale. | S | Read | fixed; not tried with two screens |
+| B9 | `graphic_eq.slint` at the smallest window (900 × 620) | The sliders from 8 kHz up lie outside the window and cannot be reached. | See G3. | M | Tested | fixed by G3, tested |
 
 ## 3. GUI proposals
 
-The user chooses. A picture of each, before and after, was shown with this review.
+The user saw a picture of each, before and after, and chose all of them. All are done (D175) and were checked in the running app.
 
 | # | Now | Proposal | Size |
 |---|---|---|---|
@@ -55,7 +55,7 @@ Looked at and left alone: both colour schemes, the settings popup, the order and
 
 ## 4. Changes of sound, delay, profiles or defaults
 
-The user chooses.
+The user chose S1 a) and S3 a), which are done (D171, D172), and declined S2.
 
 | # | Now | Options | Effect |
 |---|---|---|---|
@@ -67,7 +67,7 @@ A2 also changes the sound of a profile whose EQ values lie outside the ranges of
 
 ## 5. Simpler code
 
-No change in behaviour. Output is compared bit by bit before and after.
+No change in behaviour. The output is bit-identical before and after. All done, except for the constant names in C6: they are used in many files of the app and gain little.
 
 | # | Where | Change | Size |
 |---|---|---|---|
@@ -78,15 +78,17 @@ No change in behaviour. Output is compared bit by bit before and after.
 | C5 | `oxitone-dsp/src/dynamics` | Lookahead in `Dynamics` and some accessors serve only tests. Checked one by one, and removed where that holds. | M |
 | C6 | `ChainController::set_profile`, the constant names in `core/plugins/mod.rs` | Small repetitions. | S |
 
-**Performance:** reading found nothing on the audio thread that allocates, locks or logs, and no redraw without a change. No benchmark was run for the review, and no speed-up is proposed.
+**Performance:** reading found nothing on the audio thread that allocates, locks or logs, and no redraw without a change. No speed-up was proposed. The benchmarks before and after are in [performance.md](performance.md), "After the code review (M23)".
 
 ## 6. Comments, texts and packages
+
+All fixed.
 
 | # | Where | Change |
 |---|---|---|
 | D1 | `ui/mod.rs` | The comment on `transfer`, and its `allow(dead_code)`, are out of date, since the compressor uses it. The comment of `with_tab` sits on `read_meter`. |
 | D2 | `core/plugins/mod.rs` | Points to a file that is not in the repository. |
-| D3 | `graphic_eq.rs` | Speaks of steps of 0.1 dB; the slider's are 0.5 dB. |
+| D3 | `graphic_eq.rs` | Speaks of steps of 0.1 dB; the slider's are 0.5 dB. *Only half true:* 0.5 dB holds for the arrow keys, and dragging is rounded to 0.1 dB as before. The comment now says so. |
 | D4 | README, manual (first line), desktop entry, AppStream data, `.deb` and `.rpm` descriptions | Describe an equalizer, some of them one "without added latency". Noise reduction, the limiter and stem removal do add some. The README's status ends at M7. |
 | D5 | README, `docs/decisions.md` | EasyEffects as a model: the README's two mentions go, and the decisions give OxiTone's own reason. |
 | D6 | `docs/plan.md`, M6 | Says that each tab keeps its selected plugin; D123 changed that. |
@@ -98,4 +100,9 @@ No change in behaviour. Output is compared bit by bit before and after.
 - AMD, Intel and other Nvidia cards, real sound cards, 5.1 devices, and PipeWire versions other than the one installed.
 - A real screen reader. The names and roles were read from the accessibility bus.
 - Wayland: the interface was looked at under X11 only.
-- Everything marked *Read*.
+- Everything marked *Read*, unless its status says otherwise.
+
+## 8. Found while fixing
+
+- `pipeline.rs`: a chain rebuilt for a new layout did not report its rate, so the curves could be drawn for the wrong one. Fixed.
+- *Later:* a real 5.1 device, a real screen reader and other graphics cards stay open; the listening tests at the end of [plan.md](plan.md) and [gpu-support.md](gpu-support.md) hold them.
