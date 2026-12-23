@@ -17,6 +17,7 @@ mod ring;
 pub mod selftest;
 mod separator;
 mod settings;
+mod tuning;
 mod wake;
 pub mod weights;
 mod worker;
@@ -35,6 +36,7 @@ pub use settings::{
     EngineKind, EngineSpec, PASS_SHARE, SHIFT_RANGE, Settings, SettingsError, StreamFormat, Timing,
     WINDOWS,
 };
+pub use tuning::Tuning;
 pub use worker::{Event, Loader, StemRemover, is_engine_thread};
 
 pub const SAMPLE_RATE: u32 = 44_100;

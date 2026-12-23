@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 #[allow(unused_imports, reason = "unused without an engine")]
 use crate::EngineKind;
-use crate::{Engine, EngineSpec, Error, Loader, Model, Result, Separator, selftest};
+use crate::{
+    Engine, EngineSpec, Error, Loader, Model, Result, Separator, selftest, tuning::Tuning,
+};
 
 /// Where the engines find what they need.
 #[derive(Clone, Debug)]
@@ -25,8 +27,16 @@ impl Engines {
         Box::new(move |spec| self.load(spec))
     }
 
-    /// Loads an engine, tunes it for the window and tests it.
+    /// Loads an engine, tunes it for the window and tests it. If its tuning
+    /// proves bad, it is made anew, a limited number of times.
     pub fn load(&self, spec: EngineSpec) -> Result<Box<dyn Engine>> {
+        match Tuning::new(&self.cache, spec) {
+            Some(tuning) => tuning.run(|| self.load_tested(spec)),
+            None => self.load_tested(spec),
+        }
+    }
+
+    fn load_tested(&self, spec: EngineSpec) -> Result<Box<dyn Engine>> {
         let engine = self.load_untested(spec).map_err(|error| match error {
             Error::Weights(reason) => {
                 Error::Weights(format!("{}.safetensors: {reason}", spec.model.name()))
