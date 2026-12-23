@@ -5,8 +5,7 @@ use oxitone_core::PluginSettings;
 use oxitone_core::plugins::{AutoGain, AutoGainSettings, MAX_BOOST_DB, Speed, Target};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use super::{Editor, PluginUi};
-use crate::ui::history::Control;
+use super::{Editor, PluginUi, chosen, position};
 use crate::ui::{AutoGainUi, MainWindow};
 
 pub struct AutoGainView;
@@ -28,18 +27,6 @@ fn speed_label(speed: Speed) -> SharedString {
         Speed::Fast => "Fast",
     };
     slint::format!("{name} ({} dB/s)", speed.db_per_second())
-}
-
-/// The choice at a combo box index.
-fn chosen<T: Copy>(all: &[T], index: i32) -> Option<T> {
-    usize::try_from(index)
-        .ok()
-        .and_then(|i| all.get(i))
-        .copied()
-}
-
-fn position<T: PartialEq>(all: &[T], value: T) -> i32 {
-    all.iter().position(|v| *v == value).unwrap_or_default() as i32
 }
 
 impl PluginUi for AutoGainView {
@@ -64,15 +51,11 @@ impl PluginUi for AutoGainView {
                 }
             }
         });
-        ui.on_set_max_boost({
-            let editor = editor.clone();
-            move |v| {
-                editor.adjust::<AutoGainSettings>(Control::new("max boost", 0), |s| {
-                    s.max_boost_db = f64::from(v).round();
-                    *s = s.clamped();
-                });
-            }
-        });
+        ui.on_set_max_boost(
+            editor.slider("max boost", 1.0, |s: &mut AutoGainSettings, v| {
+                s.max_boost_db = v
+            }),
+        );
         ui.on_set_speed({
             let editor = editor.clone();
             move |index| {
@@ -89,8 +72,8 @@ impl PluginUi for AutoGainView {
             return;
         };
         let ui = window.global::<AutoGainUi>();
-        ui.set_target(position(&Target::ALL, s.target));
+        ui.set_target(position(&Target::ALL, &s.target));
         ui.set_max_boost(s.max_boost_db as f32);
-        ui.set_speed(position(&Speed::ALL, s.speed));
+        ui.set_speed(position(&Speed::ALL, &s.speed));
     }
 }
