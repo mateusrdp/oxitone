@@ -48,3 +48,7 @@ pub trait CubeRuntime: Runtime<Device = Self::CubeDevice, Server = Self::CubeSer
 }
 
 pub use cubecl::CubeTuneId;
+
+mod tune_scope;
+pub(crate) use tune_scope::ScopedTuneId;
+pub use tune_scope::set_tune_scope;

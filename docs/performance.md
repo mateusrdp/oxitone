@@ -585,7 +585,7 @@ Largest absolute difference over the four stems, two tracks as in M17. The limit
 
 CUDA is closer than with six stems (up to 2.3e-3).
 
-**A fresh tuning on CUDA can go wrong.** One of the tunings made for this comparison gave stems that were up to 0.5 off at 3 s. The self-test refuses it (0.022; the limit is 5e-4). Two choices of Burn's autotune cause it together, and neither does alone: a 1×1 convolution done as a matrix product (`conv_im2col_1x1`), and the kernel `ordered_double_mma` with 8 rows for the product that results (1024×64 by 64×1024, transposed). With the same tuning, the 5 s window then ended in a kernel that does not compile. This has nothing to do with the number of stems and can happen to either model. The choice is stored, so the engine fails again until `~/.cache/oxitone/stems` is deleted. Leaving the kernel out as in D127 would discard every tuning on every machine and may change the speed of six stems, so it was left for a decision.
+**A fresh tuning on CUDA can go wrong.** One of the tunings made for this comparison gave stems that were up to 0.5 off at 3 s. The self-test refuses it (0.022; the limit is 5e-4). Two choices of Burn's autotune cause it together, and neither does alone: a 1×1 convolution done as a matrix product (`conv_im2col_1x1`), and the kernel `ordered_double_mma` with 8 rows for the product that results (1024×64 by 64×1024, transposed). With the same tuning, the 5 s window then ended in a kernel that does not compile. This has nothing to do with the number of stems and can happen to either model. (Corrected and fixed since: see "Bad tunings on CUDA".) The choice is stored, so the engine fails again until `~/.cache/oxitone/stems` is deleted. Leaving the kernel out as in D127 would discard every tuning on every machine and may change the speed of six stems, so it was left for a decision.
 
 ### Time per pass
 
@@ -649,7 +649,7 @@ The networks without weights for the four windows are 0.7 MB of it.
 - AMD and Intel cards, and a real sound card. No one has listened to four stems yet.
 - 5.1 with four stems, and rates other than 48 kHz.
 - CUDA's first start with an empty cache inside the app, with four stems.
-- How often a fresh tuning on CUDA goes wrong.
+- How often a fresh tuning on CUDA goes wrong (measured since, see "Bad tunings on CUDA").
 
 ## Changes of the graph's rate (M22)
 
@@ -667,3 +667,59 @@ PipeWire 1.6.12 and WirePlumber 0.5.21, a session of its own with null sinks and
 
 - A real sound card, and PipeWire older than 1.6.12.
 - The two pipelines at different rates. `clock.force-rate` sets both.
+
+## Bad tunings on CUDA
+
+RTX 3080 Ti, driver 620.70.10, desktop and an idle language-model server running. A fresh tuning means that the choices were deleted and the compiled kernels kept.
+
+### How often a fresh tuning is refused
+
+| | With `ordered_double` | Without |
+|---|---:|---:|
+| Six stems, 2 s | 2 of 3 | 0 of 4 |
+| Six stems, 3 s | 13 of 19 | 0 of 8 |
+| Six stems, 5 s (default) | 1 of 6 | 0 of 5 |
+| Six stems, 7.8 s | not measured | 0 of 2 |
+| Four stems, 3 s | 5 of 6 | 0 of 5 |
+
+- Six refused tunings were reduced to the choices that make a good one fail. All six ended at an `ordered_double` kernel: `mma` with 4 and 8 rows, and `cmma` with 4. One such choice was enough in five; the sixth also needed `conv_im2col_1x1`. M21 had found only `mma` with 8 rows. `cmma` with 8 was not seen failing and is left out with its family.
+- Separately, 5 s after a tuning at 3 s panicked 4 times out of 4, with either model, in a convolution (`simple_sync_mma`) that cannot run at that size (D164).
+
+### After the fix
+
+| Start | Result |
+|---|---|
+| M21's faulty cache, both models, 3 and 5 s | sound, errors up to 1.2e-4 |
+| The choices of 3 s put in place of those of 5 s | panics, tuned again once, sound after 6 s |
+| The same with `stems-bench play`, 15 s | ready after 6.3 s, 0 late hops |
+| Weights changed so that every result is wrong | refused after 3 attempts in 7.1 s, at the next start after 1 in 2.4 s |
+
+Largest difference from the official code, two tracks, all windows: CUDA 2.2e-3 with six stems and 1.7e-3 with four, Vulkan 3.6e-6 and 1.1e-6. CUDA's changes a little with every tuning (up to 2.3e-3 and 1.5e-3 in M21). The delay at the defaults with six stems on CUDA is 27936 frames, measured and reported, before and after.
+
+### Time per pass
+
+5 s window, `stems-bench speed`, medians of two alternating runs, 100 passes on CUDA and 130 on Vulkan.
+
+| | M21 | Now |
+|---|---:|---:|
+| CUDA, six stems | 134.4, 134.2 ms | 148.3, 133.5 ms |
+| CUDA, four stems | 111.2, 112.3 ms | 110.9, 110.5 ms |
+| Vulkan, six stems | 246.3, 245.5 ms | 242.1, 240.9 ms |
+| Vulkan, four stems | 302.9, 228.3 ms | 220.1, 220.4 ms |
+
+The best passes agree within 6 %, and none is slower now. Single runs of either build can be slower as a whole: about 148 ms on CUDA (in five more runs, one of each build had it and the other three gave 133.6 to 134.4), and 303 for Vulkan's second state (D140). An earlier round on a busy machine was discarded. All are slower than in M21's own table, old build included.
+
+### Tuning again after an update
+
+| Cache | Time of the first start, per model and window |
+|---|---:|
+| CUDA, kernels compiled for all windows | 5 to 62 s |
+| CUDA, kernels compiled for one window only | 40 to 126 s |
+| Vulkan, 5 s | 26 s with six stems, 9 s with four |
+
+### Not measured
+
+- Other cards, and a fault that only a second or third tuning heals on a real card.
+- The app itself and PipeWire: the starts above are the bench's, which uses the same loader and worker.
+- CUDA's first start with an empty cache, which should take as long as before.
+- Four stems at 2, 5 and 7.8 s with many fresh tunings, and pass times at windows other than 5 s.

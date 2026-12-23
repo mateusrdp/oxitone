@@ -2,7 +2,7 @@ use burn_backend::ops::ConvTransposeOptions;
 use cubecl::tune::{LocalTuner, Tunable, TunableSet, local_tuner};
 
 use crate::{
-    CubeAutotuneKey, CubeRuntime, CubeTuneId,
+    CubeAutotuneKey, CubeRuntime, ScopedTuneId,
     kernel::conv::{ConvTranspose2dAutotuneKey, conv_transpose2d_col2im, conv_transpose2d_direct},
     tensor::CubeTensor,
 };
@@ -16,7 +16,7 @@ pub fn conv_transpose2d_autotune<R: CubeRuntime>(
 ) -> CubeTensor<R> {
     let client = input.client.clone();
 
-    static TUNER: LocalTuner<CubeAutotuneKey, CubeTuneId> = local_tuner!();
+    static TUNER: LocalTuner<CubeAutotuneKey, ScopedTuneId> = local_tuner!();
 
     let tune_set = TUNER.init(|| {
         TunableSet::new(create_key::<R>, create_transpose2d_input::<R>)
@@ -31,7 +31,7 @@ pub fn conv_transpose2d_autotune<R: CubeRuntime>(
     });
 
     TUNER.execute(
-        &CubeTuneId::new(&input.client, &input.device),
+        &ScopedTuneId::new(&input.client, &input.device),
         &client,
         tune_set,
         (input, weights, bias, options),

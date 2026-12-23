@@ -10,7 +10,7 @@ It is on the Output tab only, first in the chain, and off until you switch it on
 
 1. Select **Stem removal** on the Output tab, choose the [model](#models), and click **Download**.
 2. Choose the **engine**.
-3. Switch the plugin on. The first start with a window length tunes the engine to your card: up to 9 minutes on CUDA, up to 2 minutes on Vulkan. Later starts take seconds. The music plays unchanged meanwhile. In the first minute after a first start on Vulkan, the original can come back for a second or two while the driver finishes its own work.
+3. Switch the plugin on. The first start with each model and window length tunes the engine to your card: up to 9 minutes on CUDA, up to 2 minutes on Vulkan. Later starts take seconds. The music plays unchanged meanwhile. In the first minute after a first start on Vulkan, the original can come back for a second or two while the driver finishes its own work.
 4. Raise the sliders of the instruments you want to remove.
 
 ## Models
@@ -72,7 +72,7 @@ When you switch it on, the last moment of the music is heard a second time, beca
 | Settling | Vulkan only: for the first 15 seconds of music or so, the card is not at its full speed yet |
 | Running | Instruments are being removed |
 | Too slow for this hop | The engine does not always finish in time, and the original comes through when it does not. **Use this hop** sets one that fits |
-| Failed | With the reason, such as a missing driver or full graphics memory. **Try again** starts the engine once more. If it says that the engine gives wrong results on this machine, quit OxiTone, delete `~/.cache/oxitone/stems` and start again: the engine then tunes itself afresh |
+| Failed | With the reason, such as a missing driver or full graphics memory. **Try again** starts the engine once more. If it says that the engine gives wrong results on this machine, OxiTone has already tuned the engine again twice without success and will not try by itself any more: choose another engine. After a new graphics driver you can give it another chance: quit OxiTone, delete `~/.cache/oxitone/stems` and start again |
 
 The original plays in every state but Running. If an engine keeps failing for lack of memory, close other programs that use the graphics card, or choose a shorter window.
 
@@ -84,4 +84,4 @@ With [channel groups](channel-groups.md) split, each group has its own amounts. 
 
 ## Files
 
-The models are in `~/.local/share/oxitone/models`, as `htdemucs_6s.safetensors` and `htdemucs.safetensors`, and what the engines have tuned and compiled in `~/.cache/oxitone/stems`. You can delete the second folder at any time; the next start then takes minutes again. If a model is reported as damaged, delete its file and download it again.
+The models are in `~/.local/share/oxitone/models`, as `htdemucs_6s.safetensors` and `htdemucs.safetensors`, and what the engines have tuned and compiled in `~/.cache/oxitone/stems`. You can delete the second folder at any time; the next start then takes minutes again. After an update from a version that kept one tuning for everything, each engine tunes itself once more for every model and window you use. That takes between 5 seconds and about two minutes each time, and the original plays meanwhile. If a model is reported as damaged, delete its file and download it again.

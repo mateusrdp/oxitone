@@ -24,6 +24,8 @@ processor.process(&mut [&mut left, &mut right]); // on the audio thread
 - The worker reports through `on_event`, on its own thread: `Loading`, `Settling` (Vulkan only, D140), `Running`, `TooSlow`, `KeepsUp`, `Late`, `Calibrated`, `Released`, `Failed`.
 - Burn panics on lost devices and full memory. The worker catches that, so the program has to be built with `panic = "unwind"` (D150).
 
+A tuning belongs to one engine, model and window (D164). If an engine fails its self-test or panics as it starts, `Tuning` has it tuned again, at most twice (D165). `stems-bench self-test` starts engines the same way.
+
 The lines of `[patch.crates-io]` are in the workspace's `Cargo.toml`. `vendor` holds the two patched Burn crates, `patches` what was changed in them, and an empty `burn-candle` in place of a backend that is never built (D145).
 
 `stems-bench … play` streams a file in real time and reports pass times, late hops and the measured delay:
@@ -68,7 +70,7 @@ cargo build --release -p oxitone-stems --features vulkan,fusion,autotune
 target/release/stems-bench --engine vulkan --precision f32 --weights 5c90dfd2.safetensors compare ref/*.safetensors
 ```
 
-f16 gives NaN on both GPU engines. Vulkan with `autotune` gives wrong stems without the patch to `burn-cubecl` (D127). M17's scripts at commit `3366e6e` still build it both ways.
+f16 gives NaN on both GPU engines. With `autotune`, Vulkan and CUDA give wrong stems without the patches to `burn-cubecl` (D127, D163). M17's scripts at commit `3366e6e` still build it both ways.
 
 ## Speed
 One process per window, because the memory figures are the peak of the process.

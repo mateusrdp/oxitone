@@ -28,14 +28,16 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 flate2 = { version = "1", optional = true }
 # Only for its configuration, which Burn does not pass on.
 cubecl = { version = "=0.9.0", default-features = false, features = ["std"], optional = true }
+# Only for the folder of its tuning, which `vendor` adds.
+burn-cubecl = { version = "0.20.1", default-features = false, optional = true }
 
 [features]
 # Each engine is optional, so that a build only carries what it measures.
 default = []
 ndarray = ["burn/ndarray", "burn/simd", "dep:burn-ndarray"]
 cpu = ["burn/cpu"]
-vulkan = ["burn/vulkan", "dep:cubecl"]
-cuda = ["burn/cuda", "dep:cubecl"]
+vulkan = ["burn/vulkan", "dep:cubecl", "dep:burn-cubecl"]
+cuda = ["burn/cuda", "dep:cubecl", "dep:burn-cubecl"]
 # Both GPU engines, picked at run time.
 gpu = ["vulkan", "cuda", "autotune"]
 fusion = ["burn/fusion"]

@@ -1,7 +1,7 @@
 #![allow(missing_docs)]
 
 use super::SumAutotuneKey;
-use crate::{CubeAutotuneKey, CubeRuntime, CubeTuneId, tensor::CubeTensor};
+use crate::{CubeAutotuneKey, CubeRuntime, ScopedTuneId, tensor::CubeTensor};
 use cubecl::{
     client::ComputeClient,
     tune::{LocalTuner, Tunable, TunableSet, TuneGroup, local_tuner},
@@ -24,7 +24,7 @@ pub fn autotune_reduce<R: CubeRuntime>(
 ) {
     use reduce_ops::*;
 
-    static TUNER: LocalTuner<ReduceAutotuneKey, CubeTuneId> = local_tuner!("reduce-dim");
+    static TUNER: LocalTuner<ReduceAutotuneKey, ScopedTuneId> = local_tuner!("reduce-dim");
 
     let tunables = TUNER.init(|| {
         const PRIORITY_MAX: i8 = 2;
@@ -145,7 +145,7 @@ pub fn autotune_reduce<R: CubeRuntime>(
     });
 
     TUNER.execute(
-        &CubeTuneId::new(&input.client, &input.device),
+        &ScopedTuneId::new(&input.client, &input.device),
         client,
         tunables,
         (input, output, axis, config, dtypes),
@@ -206,7 +206,7 @@ pub fn autotune_sum<R: CubeRuntime>(
 ) -> CubeTensor<R> {
     use sum_ops::*;
 
-    static TUNER: LocalTuner<CubeAutotuneKey, CubeTuneId> = local_tuner!("autotune-sum");
+    static TUNER: LocalTuner<CubeAutotuneKey, ScopedTuneId> = local_tuner!("autotune-sum");
 
     let tunables = TUNER.init(|| {
         TunableSet::new(create_key_sum::<R>, sum_input_gen::<R>)
@@ -221,7 +221,7 @@ pub fn autotune_sum<R: CubeRuntime>(
     });
 
     TUNER.execute(
-        &CubeTuneId::new(&input.client, &input.device),
+        &ScopedTuneId::new(&input.client, &input.device),
         client,
         tunables,
         input,

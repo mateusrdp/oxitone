@@ -7,7 +7,7 @@ use cubecl::{
 use cubek::convolution::AcceleratedTileKind;
 
 use crate::{
-    CubeAutotuneKey, CubeRuntime, CubeTuneId,
+    CubeAutotuneKey, CubeRuntime, ScopedTuneId,
     kernel::conv::{
         ConvAutotuneKey,
         backward_data::{fallback::conv_data_backward_fallback, implicit_gemm::*},
@@ -24,7 +24,7 @@ pub fn dgrad_autotune<R: CubeRuntime, const N: usize>(
 ) -> CubeTensor<R> {
     let client = out_grad.client.clone();
 
-    static TUNER: LocalTuner<CubeAutotuneKey, CubeTuneId> = local_tuner!();
+    static TUNER: LocalTuner<CubeAutotuneKey, ScopedTuneId> = local_tuner!();
 
     // Note: TMA isn't currently implemented properly, and will always error.
     // It's kept here so it gets automatically enabled as soon as cubek updates.
@@ -68,7 +68,7 @@ pub fn dgrad_autotune<R: CubeRuntime, const N: usize>(
     });
 
     TUNER.execute(
-        &CubeTuneId::new(&out_grad.client, &out_grad.device),
+        &ScopedTuneId::new(&out_grad.client, &out_grad.device),
         &client,
         tunables,
         (out_grad, weights, input_shape, options),

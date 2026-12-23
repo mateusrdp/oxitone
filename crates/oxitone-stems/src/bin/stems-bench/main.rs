@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand, ValueEnum};
 use oxitone_stems::{
     BurnEngine, Engine, EngineKind, EngineSpec, Engines, Error, Model, Result, SAMPLE_RATE,
-    Separator, Settings, StemAudio, WINDOWS, prepare_environment, selftest,
+    Separator, Settings, StemAudio, Tuning, WINDOWS, prepare_environment, selftest,
 };
 use safetensors::SafeTensors;
 
@@ -95,7 +95,27 @@ enum Precision {
     F16,
 }
 
+/// Shows what the engines warn about, such as a tuning that is made anew.
+struct Warnings;
+
+impl log::Log for Warnings {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.target().starts_with("oxitone")
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("{}", record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
 fn main() -> Result<()> {
+    if log::set_logger(&Warnings).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
     let args = Args::parse();
     let cache = std::path::absolute(&args.cache)?;
     // SAFETY: no thread was started yet.
@@ -125,6 +145,17 @@ fn load(args: &Args, window: usize) -> Result<Separator<Box<dyn Engine>>> {
 
 /// `window` picks the ONNX network, which is exported for one length.
 fn engine(args: &Args, window: usize) -> Result<Box<dyn Engine>> {
+    if let Ok(kind) = args.engine.shipped() {
+        let model = args.model.into();
+        let spec = EngineSpec {
+            kind,
+            model,
+            window,
+        };
+        if let Some(tuning) = Tuning::new(&args.cache, spec) {
+            tuning.select();
+        }
+    }
     match (args.engine, args.precision) {
         #[cfg(feature = "ndarray")]
         (Kind::Ndarray, Precision::F32) => burn::<burn::backend::NdArray<f32>>(args),
@@ -186,12 +217,12 @@ fn self_test(args: &Args, engines: &Engines, window: usize) -> Result<()> {
         window,
     };
     let start = Instant::now();
-    let engine = engines.load_untested(spec)?;
+    let engine = engines.load(spec)?;
     let loading = start.elapsed();
     let start = Instant::now();
     let error = selftest::check(&mut Separator::new(engine), spec.model, window)?;
     println!(
-        "{:?} {window}: error {error:.1e}, load {:.2} s, first pass {:.2} s",
+        "{:?} {window}: error {error:.1e}, load with tuning and test {:.2} s, next pass {:.2} s",
         args.engine,
         loading.as_secs_f64(),
         start.elapsed().as_secs_f64()

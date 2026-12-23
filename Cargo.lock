@@ -5592,6 +5592,7 @@ name = "oxitone-stems"
 version = "0.1.0"
 dependencies = [
  "burn",
+ "burn-cubecl",
  "burn-ndarray",
  "clap",
  "cubecl",

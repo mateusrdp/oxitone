@@ -1,5 +1,5 @@
 use crate::{
-    CubeRuntime, CubeTuneId,
+    CubeRuntime, ScopedTuneId,
     kernel::matmul::{launch_matmul, launch_matmul_naive, utils::init_matmul_output},
     tensor::CubeTensor,
 };
@@ -10,7 +10,6 @@ use cubek::matmul::{
     launch::{MatmulAutotuneKey, MatmulGlobalScale, Strategy, should_tune_double_buffering},
     routines::{
         BlueprintStrategy, TileSizeSelection, double_buffering::DoubleBufferingArgs,
-        ordered_double_buffering::OrderedSelectionArgs,
         simple::SimpleArgs, simple_unit::SimpleUnitSelectionArgs,
     },
 };
@@ -35,7 +34,7 @@ pub fn matmul_autotune<R: CubeRuntime>(
 
     let client = lhs.client.clone();
 
-    static TUNER: LocalTuner<MatmulAutotuneKey, CubeTuneId> = local_tuner!();
+    static TUNER: LocalTuner<MatmulAutotuneKey, ScopedTuneId> = local_tuner!();
 
     let tunables = TUNER.init(|| {
         const PRIORITY_MAX: i8 = 3;
@@ -221,46 +220,6 @@ pub fn matmul_autotune<R: CubeRuntime>(
                 &mma,
             ),
             (
-                Strategy::OrderedDoubleCmma(BlueprintStrategy::Inferred(OrderedSelectionArgs {
-                    partition_k: Some(2),
-                    row_count: Some(4),
-                    rows_per_plane: Some(2),
-                })),
-                true,
-                None,
-                &cmma,
-            ),
-            (
-                Strategy::OrderedDoubleMma(BlueprintStrategy::Inferred(OrderedSelectionArgs {
-                    partition_k: Some(2),
-                    row_count: Some(4),
-                    rows_per_plane: Some(2),
-                })),
-                true,
-                None,
-                &mma,
-            ),
-            (
-                Strategy::OrderedDoubleCmma(BlueprintStrategy::Inferred(OrderedSelectionArgs {
-                    partition_k: Some(2),
-                    row_count: Some(8),
-                    rows_per_plane: Some(2),
-                })),
-                true,
-                None,
-                &cmma,
-            ),
-            (
-                Strategy::OrderedDoubleMma(BlueprintStrategy::Inferred(OrderedSelectionArgs {
-                    partition_k: Some(2),
-                    row_count: Some(8),
-                    rows_per_plane: Some(2),
-                })),
-                true,
-                None,
-                &mma,
-            ),
-            (
                 Strategy::DoubleCyclicCmma(BlueprintStrategy::Inferred(DoubleBufferingArgs {
                     specialized: false,
                 })),
@@ -374,7 +333,7 @@ pub fn matmul_autotune<R: CubeRuntime>(
     });
 
     TUNER.execute(
-        &CubeTuneId::new(&lhs.client, &lhs.device),
+        &ScopedTuneId::new(&lhs.client, &lhs.device),
         &client,
         tunables,
         (lhs, rhs, output.clone()),
