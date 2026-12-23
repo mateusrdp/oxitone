@@ -2,28 +2,52 @@
 
 [Back to the manual](../manual.md)
 
-Stem removal takes instruments out of the music that is playing, so you can play or sing along: vocals, drums, bass, guitar, piano, or everything else ("other"). It uses the neural network [HTDemucs](https://github.com/adefossez/demucs) (the six-stem version), and runs on your graphics card or, with a longer delay, on the processor.
+Stem removal takes instruments out of the music that is playing, so you can play or sing along: vocals, drums, bass, guitar, piano, or everything else ("other"). It uses the neural network [HTDemucs](https://github.com/adefossez/demucs), with six or four stems, and runs on your graphics card or, with a longer delay, on the processor.
 
 It is on the Output tab only, first in the chain, and off until you switch it on. While it is off nothing is loaded, and switching it off frees the engine. With Vulkan, Nvidia's driver keeps about 1 GB of graphics memory until OxiTone quits.
 
 ## The first start
 
-1. Select **Stem removal** on the Output tab and click **Download**. The model (55 MB) comes from its author's page on huggingface.co and is checked after the download. It is not part of OxiTone: its licence is unclear and probably does not allow commercial use.
+1. Select **Stem removal** on the Output tab, choose the [model](#models), and click **Download**.
 2. Choose the **engine**.
 3. Switch the plugin on. The first start with a window length tunes the engine to your card: up to 9 minutes on CUDA, up to 2 minutes on Vulkan. Later starts take seconds. The music plays unchanged meanwhile.
 4. Raise the sliders of the instruments you want to remove.
 
+## Models
+
+| Model | Tells apart | Download | Author's page |
+|---|---|---:|---|
+| Six stems (`htdemucs_6s`, the default) | vocals, drums, bass, guitar, piano, other | 55 MB | [adefossez/HTDemucs-6s](https://huggingface.co/adefossez/HTDemucs-6s) |
+| Four stems (`htdemucs`) | vocals, drums, bass, other | 84 MB | [adefossez/HTDemucs](https://huggingface.co/adefossez/HTDemucs) |
+
+Each model is a download of its own, from its author's page, and is checked afterwards. Neither is part of OxiTone: their licence is unclear and probably does not allow commercial use.
+
+With four stems, guitar and piano are part of other. Their sliders disappear, and their amounts are kept for when you go back to six stems.
+
+Four stems is **not necessarily lighter**. On the computer OxiTone was tested on (RTX 3080 Ti, Core i7-14700), a pass took 7 % longer than with six stems on the CPU, 14 % longer on Vulkan, and 17 % less on CUDA. To make stem removal lighter, choose a shorter window.
+
+You can change the model while music plays. The other one is loaded in place of the first, and the original plays meanwhile.
+
 ## Controls
 
-- **Remove**: how much of each instrument is taken away, from 0 to 100 %. Changes are heard after the delay, at most.
-- **Engine**: see below.
-- **Advanced** shows the rest:
-  - **Window** (2, 3, 5 or 7.8 s): how much music the network looks at in one pass. Longer can sound better and takes more work.
-  - **Shifts** (1 to 4): how often each passage is separated, slightly displaced each time, and averaged. Every shift costs as much as the first.
-  - **Hop**: how much new music comes with each pass. A shorter hop means a shorter delay and more work.
-  - **Calibrate** measures your computer while music plays and sets the shortest hop that it can keep up with.
-  - **Lookahead**: how much music after a passage the network hears before that passage is played. More can sound better and adds to the delay.
-  - **Crossfade**: how one pass blends into the next, inside the lookahead.
+Point at the small **i** next to a control to see what it does and what it costs.
+
+- **Remove**: how much of each instrument is taken away, from 0 to 100 %. Changes are heard after the delay, at most. The amounts change neither the delay nor the load.
+- **Model** and **Engine**: see above and below. Changing the engine sets the hop that suits it.
+- **Advanced** shows the settings that trade quality, delay and load against each other. They are the same for both models.
+
+| Setting | What it is | More of it gives | More of it costs |
+|---|---|---|---|
+| **Window** (2, 3, 5 or 7.8 s) | How much music the network looks at in one pass | Quality: 5 s comes close to 7.8 s, while 3 and 2 s leave clearly more behind | Load, and delay if the hop has to grow with it |
+| **Shifts** (1 to 4) | How often each passage is separated, slightly displaced each time, and averaged | Quality, a little on average; single instruments can get worse | Load: every shift takes as much work as the first. Delay, where the hop has to grow for it |
+| **Hop** | How much new music comes with each pass | Less load. The quality hardly changes | Delay. A hop that is too short lets the original through when a pass is late |
+| **Lookahead** | How much music after a passage the network hears before that passage is played | Quality where one pass meets the next | Delay, exactly as much as you add. No load |
+| **Crossfade** | How long one pass takes to blend into the next, inside the lookahead | Less audible seams between passes | A trace of quality. No delay, no load |
+
+- **Calibrate** measures your computer while music plays and sets the shortest hop that it can keep up with: the least delay, at the highest load.
+- **Restore defaults** puts these five settings back to the best values found for the chosen engine and model. The amounts stay.
+
+The defaults are a window of 5 s, one shift, 0.1 s of lookahead, 0.05 s of crossfade, and a hop of 0.25 s on CUDA, 0.5 s on Vulkan and 1.05 s on the CPU, for both models.
 
 ## Delay
 
@@ -43,12 +67,12 @@ When you switch it on, the last moment of the music is heard a second time, beca
 
 | It says | Meaning |
 |---|---|
-| The model is missing | Click **Download** |
+| The six-stem or four-stem model is missing | Click **Download** |
 | Loading | The engine is starting |
 | Settling | Vulkan only: for the first 15 seconds of music or so, the card is not at its full speed yet |
 | Running | Instruments are being removed |
 | Too slow for this hop | The engine does not always finish in time, and the original comes through when it does not. **Use this hop** sets one that fits |
-| Failed | With the reason, such as a missing driver or full graphics memory. **Try again** starts the engine once more |
+| Failed | With the reason, such as a missing driver or full graphics memory. **Try again** starts the engine once more. If it says that the engine gives wrong results on this machine, quit OxiTone, delete `~/.cache/oxitone/stems` and start again: the engine then tunes itself afresh |
 
 The original plays in every state but Running. If an engine keeps failing for lack of memory, close other programs that use the graphics card, or choose a shorter window.
 
@@ -60,4 +84,4 @@ With [channel groups](channel-groups.md) split, each group has its own amounts. 
 
 ## Files
 
-The model is in `~/.local/share/oxitone/models`, and what the engines have tuned and compiled in `~/.cache/oxitone/stems`. You can delete the second folder at any time; the next start then takes minutes again.
+The models are in `~/.local/share/oxitone/models`, as `htdemucs_6s.safetensors` and `htdemucs.safetensors`, and what the engines have tuned and compiled in `~/.cache/oxitone/stems`. You can delete the second folder at any time; the next start then takes minutes again. If a model is reported as damaged, delete its file and download it again.
