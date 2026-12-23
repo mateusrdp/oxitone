@@ -1,3 +1,5 @@
+//! How the audio thread wakes the worker without locking or allocating.
+
 use std::fs::File;
 use std::io::{Error, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};

@@ -1,3 +1,6 @@
+//! Turns a stream of audio into overlapping windows for the network, and joins
+//! what comes back with crossfades.
+
 use crate::settings::SHIFT_RANGE;
 use crate::{Engine, Result, Separator, Timing};
 

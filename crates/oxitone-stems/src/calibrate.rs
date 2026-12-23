@@ -1,3 +1,6 @@
+//! How long the engine's passes take, and the shortest hop that allows. Kept by
+//! the worker for each stream.
+
 use std::collections::VecDeque;
 use std::time::Duration;
 

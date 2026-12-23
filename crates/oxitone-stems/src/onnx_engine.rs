@@ -1,3 +1,6 @@
+//! The network on ONNX Runtime, which computes on the processor. The library is
+//! opened at run time, and the network's graph is part of the program.
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

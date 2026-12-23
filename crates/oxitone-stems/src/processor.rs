@@ -1,3 +1,6 @@
+//! The audio thread's side: hands the input to the worker, and plays the
+//! original minus the stems, or the original alone when they are not there.
+
 use std::cell::UnsafeCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};

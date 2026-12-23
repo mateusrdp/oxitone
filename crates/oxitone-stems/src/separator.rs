@@ -1,3 +1,6 @@
+//! The transforms around the network, the same for every engine: from audio to
+//! what an [`Engine`] takes, and from what it returns to stems.
+
 use demucs_core::dsp::cac::cac_data_to_complex;
 use demucs_core::dsp::stft::Stft;
 
