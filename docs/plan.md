@@ -24,13 +24,13 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M16 | mic auto gain and compressor (PR into develop, stacked on PR #40) |
 | M17 | done: stem removal is feasible, go (decisions D126 to D132) |
 | M18 | done: the streaming engine works (decisions D133 to D143) |
-| M19 | done (measured live on one Nvidia card with null sinks; listening, and AMD and Intel cards, are open) |
+| M19 | done (measured live on one Nvidia card with null sinks; listened to on a real sound card; AMD and Intel cards are open) |
 | M20 | done, as far as it needs no AMD or Intel card (decisions D166 to D168); the rest is for someone who has one, see `docs/gpu-support.md` |
-| M21 | done (measured live on one Nvidia card with null sinks; listening is open) |
+| M21 | done (measured live on one Nvidia card with null sinks; listened to on a real sound card) |
 | M22 | done: a change of the graph's rate is noticed at once (measured live with null sinks under PipeWire 1.6.12) |
 | M23 | done: full code review (`docs/review.md`), a warning on untested graphics cards, credits, and the README and documentation brought up to date (decisions D169 to D177) |
 
-Order of the open work: the listening tests; see the end of this page.
+No milestone is open. What was heard in the listening tests, and what stays untested, is at the end of this page.
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
