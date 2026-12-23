@@ -18,7 +18,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl git build-essential \
-            pkg-config libclang-dev libpipewire-0.3-dev libfontconfig-dev
+            pkg-config libclang-dev libpipewire-0.3-dev libfontconfig-dev python3
       - uses: actions/checkout@v4
       - name: Install Rust (rustup, latest stable)
         run: |
@@ -27,6 +27,7 @@ jobs:
       - name: Toolchain (from rust-toolchain.toml)
         run: rustup show
       - run: cargo fmt --all --check
+      - run: packaging/notices.py check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       # The app has every engine. The stems crate must also build without any,

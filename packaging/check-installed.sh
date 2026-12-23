@@ -16,6 +16,9 @@ files=(
     "/usr/share/metainfo/$app_id.metainfo.xml"
     "/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
 )
+# Debian keeps the notices with the documentation, Fedora with the licences.
+[[ -d /usr/share/licenses/oxitone ]] && notices=/usr/share/licenses/oxitone || notices=/usr/share/doc/oxitone
+files+=("$notices"/{NOTICES.rust,COPYING.rnnoise,COPYING.onnxruntime,NOTICES.onnxruntime})
 for size in 16 24 32 48 64 128 256 512; do
     files+=("/usr/share/icons/hicolor/${size}x${size}/apps/$app_id.png")
 done

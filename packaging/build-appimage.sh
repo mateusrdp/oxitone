@@ -30,6 +30,7 @@ appimagetool="$(command -v "${APPIMAGETOOL:-appimagetool}")" || die "appimagetoo
 version="$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
 
 packaging/fetch-onnxruntime.sh
+packaging/notices.py write target/notices/NOTICES.rust
 cargo build --release -p oxitone-app
 # A newer build base would silently raise the glibc the README promises.
 glibc="$(objdump -T target/release/oxitone target/onnxruntime/libonnxruntime.so | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -n 1)"
@@ -46,6 +47,8 @@ install -Dm644 target/onnxruntime/ThirdPartyNotices.txt \
     "$appdir/usr/share/doc/oxitone/NOTICES.onnxruntime"
 # RNNoise is linked in; its BSD licence asks for the notice to come along.
 install -Dm644 crates/oxitone-rnnoise-sys/rnnoise/COPYING "$appdir/usr/share/doc/oxitone/COPYING.rnnoise"
+install -Dm644 target/notices/NOTICES.rust -t "$appdir/usr/share/doc/oxitone"
+install -Dm644 LICENSE docs/Credits.md -t "$appdir/usr/share/doc/oxitone"
 install -Dm644 "data/$app_id.desktop" -t "$appdir/usr/share/applications"
 install -Dm644 "data/$app_id.metainfo.xml" -t "$appdir/usr/share/metainfo"
 install -Dm644 "data/$app_id.svg" -t "$appdir/usr/share/icons/hicolor/scalable/apps"

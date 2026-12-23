@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
 Name=OxiTone
-GenericName=Equalizer
-Comment=Equalizer for PipeWire
+GenericName=Audio Effects
+Comment=Equalizers and effects for everything you hear and for your microphone
 Exec=oxitone
 Icon=io.github.oxitone.OxiTone
 Terminal=false
 Categories=AudioVideo;Audio;Mixer;
-Keywords=equalizer;eq;pipewire;audio;sound;
+Keywords=equalizer;eq;effects;compressor;limiter;noise;microphone;vocals;karaoke;pipewire;audio;sound;
 StartupNotify=false
 StartupWMClass=io.github.oxitone.OxiTone
