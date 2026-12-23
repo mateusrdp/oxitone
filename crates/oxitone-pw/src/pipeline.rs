@@ -32,7 +32,6 @@ use pipewire::spa::pod::Pod;
 use crate::engine::{Device, Event, Scheduler};
 use crate::filter::{DspFilter, FilterConfig, FilterState};
 use crate::graph::{CardDevice, Graph, NodeInfo, OWN_NODE_PREFIX, PortDirection, match_ports};
-use crate::rate::RateSignal;
 use crate::volume::{MIN_GAIN, props_pod};
 
 /// Rate assumed until the process callback has reported the real one.
@@ -404,7 +403,6 @@ pub struct Pipeline {
     spec: &'static Spec,
     core: CoreRc,
     scheduler: Rc<Scheduler>,
-    rate_changed: RateSignal,
     events: Rc<dyn Fn(Event)>,
     /// Builds chains and keeps the current one in sync with the profile.
     controller: ChainController,
@@ -443,7 +441,6 @@ impl Pipeline {
         spec: &'static Spec,
         core: CoreRc,
         scheduler: Rc<Scheduler>,
-        rate_changed: RateSignal,
         events: Rc<dyn Fn(Event)>,
         controller: ChainController,
         selection: DeviceSelection,
@@ -453,7 +450,6 @@ impl Pipeline {
             spec,
             core,
             scheduler,
-            rate_changed,
             events,
             controller,
             target: None,
@@ -887,7 +883,7 @@ impl Pipeline {
             node_name: self.spec.filter_name,
             description: self.spec.filter_description,
         };
-        let rate_changed = self.rate_changed.clone();
+        let rate_changed = self.scheduler.rate_changed.clone();
         match DspFilter::new(
             &self.core,
             &config,

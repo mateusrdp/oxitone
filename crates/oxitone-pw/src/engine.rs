@@ -177,6 +177,9 @@ pub fn spawn(
 pub struct Scheduler {
     core: CoreRc,
     pending: Cell<Option<AsyncSeq>>,
+    /// Raised by the filters on the audio thread; needs no answer from the
+    /// server and starts no reconciliation.
+    pub rate_changed: RateSignal,
 }
 
 impl Scheduler {
@@ -294,14 +297,13 @@ fn run(
     let scheduler = Rc::new(Scheduler {
         core: core.clone(),
         pending: Cell::new(None),
+        rate_changed: RateSignal::new().map_err(Error::RateSignal)?,
     });
-    let rate_changed = RateSignal::new().map_err(Error::RateSignal)?;
     let new_pipeline = |kind, config: PipelineConfig| {
         Pipeline::new(
             Spec::of(kind),
             core.clone(),
             scheduler.clone(),
-            rate_changed.clone(),
             events.clone(),
             ChainController::new(plugins.clone(), kind, config.meters, config.profile),
             config.device,
@@ -331,7 +333,7 @@ fn run(
         let engine = engine.clone();
         mainloop
             .loop_()
-            .add_io(rate_changed, IoFlags::IN, move |signal| {
+            .add_io(scheduler.rate_changed.clone(), IoFlags::IN, move |signal| {
                 signal.clear();
                 if engine.shutdown.get().is_none() {
                     engine

@@ -33,8 +33,8 @@ impl RateSignal {
     /// after this, so that a later change raises it again.
     pub fn clear(&self) -> u64 {
         let mut count = [0; 8];
-        match (&*self.0).read(&mut count) {
-            Ok(_) => u64::from_ne_bytes(count),
+        match (&*self.0).read_exact(&mut count) {
+            Ok(()) => u64::from_ne_bytes(count),
             Err(_) => 0,
         }
     }
