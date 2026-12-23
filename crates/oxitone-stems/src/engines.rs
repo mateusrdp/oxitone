@@ -27,7 +27,12 @@ impl Engines {
 
     /// Loads an engine, tunes it for the window and tests it.
     pub fn load(&self, spec: EngineSpec) -> Result<Box<dyn Engine>> {
-        let engine = self.load_untested(spec)?;
+        let engine = self.load_untested(spec).map_err(|error| match error {
+            Error::Weights(reason) => {
+                Error::Weights(format!("{}.safetensors: {reason}", spec.model.name()))
+            }
+            error => error,
+        })?;
         let mut separator = Separator::new(engine);
         selftest::check(&mut separator, spec.model, spec.window)?;
         Ok(separator.into_engine())
@@ -67,7 +72,7 @@ impl Engines {
         let path = self.weights.get(&model).ok_or(Error::NoModel)?;
         std::fs::read(path).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Error::NoModel,
-            _ => Error::Weights(format!("{}: {e}", path.display())),
+            _ => Error::Weights(e.to_string()),
         })
     }
 }

@@ -1,6 +1,7 @@
-//! The separation model: where it is kept, and its download. It is never
-//! shipped, because its licence is unclear.
+//! The separation models: where they are kept, and their downloads. They are
+//! never shipped, because their licence is unclear.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -8,16 +9,37 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use oxitone_stems::Model;
 use sha2::{Digest, Sha256};
 
 /// The author's file at a fixed revision.
-const URL: &str = "https://huggingface.co/adefossez/HTDemucs-6s/resolve/\
-3c5ee475be622df764938de97e4281a7b07ffa58/5c90dfd2.safetensors";
-const HASH: &str = "d2a1745f0744721f6b8ca5bf469b67c651ea5ed1b52998cab033b2158609d411";
-const SIZE: u64 = 54_885_744;
+pub struct Source {
+    url: &'static str,
+    hash: &'static str,
+    pub size: u64,
+}
 
-pub fn path(data: &Path) -> PathBuf {
-    data.join("oxitone/models/htdemucs_6s.safetensors")
+pub fn source(model: Model) -> Source {
+    match model {
+        Model::SixStems => Source {
+            url: "https://huggingface.co/adefossez/HTDemucs-6s/resolve/\
+                  3c5ee475be622df764938de97e4281a7b07ffa58/5c90dfd2.safetensors",
+            hash: "d2a1745f0744721f6b8ca5bf469b67c651ea5ed1b52998cab033b2158609d411",
+            size: 54_885_744,
+        },
+        Model::FourStems => Source {
+            url: "https://huggingface.co/adefossez/HTDemucs/resolve/\
+                  cbc8a9b1a87023b7fd74e7b3412e6321c0eab003/955717e8.safetensors",
+            hash: "d9fa14133cfcc034a6758923bb3a8ca9f8dfd0b582134643bbf83f72c17576dd",
+            size: 84_025_440,
+        },
+    }
+}
+
+/// Where each model is or will be.
+pub fn paths(data: &Path) -> HashMap<Model, PathBuf> {
+    let path = |model: Model| data.join(format!("oxitone/models/{}.safetensors", model.name()));
+    Model::ALL.map(|model| (model, path(model))).into()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,16 +60,20 @@ impl Drop for Download {
 }
 
 impl Download {
-    pub fn start(target: PathBuf, report: impl Fn(Progress) + Send + 'static) -> Self {
+    pub fn start(
+        source: Source,
+        target: PathBuf,
+        report: impl Fn(Progress) + Send + 'static,
+    ) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let cancelled = cancel.clone();
         let run = move || {
-            let end = match fetch(&target, &cancelled, &report) {
+            let end = match fetch(&source, &target, &cancelled, &report) {
                 Ok(true) => Progress::Done,
                 Ok(false) => Progress::Cancelled,
                 Err(error) => Progress::Failed(error),
             };
-            log::info!("model download: {end:?}");
+            log::info!("download of {}: {end:?}", target.display());
             report(end);
         };
         std::thread::Builder::new()
@@ -59,15 +85,20 @@ impl Download {
 }
 
 /// Whether it was completed, not cancelled.
-fn fetch(target: &Path, cancelled: &AtomicBool, report: &dyn Fn(Progress)) -> Result<bool, String> {
+fn fetch(
+    source: &Source,
+    target: &Path,
+    cancelled: &AtomicBool,
+    report: &dyn Fn(Progress),
+) -> Result<bool, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .build()
         .into();
-    let response = agent.get(URL).call().map_err(|e| e.to_string())?;
+    let response = agent.get(source.url).call().map_err(|e| e.to_string())?;
     let body = response.into_body().into_reader();
-    save(body, target, (SIZE, HASH), cancelled, report)
+    save(body, target, (source.size, source.hash), cancelled, report)
 }
 
 /// Writes `body` next to `target`, and gives it that name only once its size
@@ -135,10 +166,10 @@ mod tests {
     #[test]
     fn only_the_right_file_gets_the_name() {
         let folder = std::env::temp_dir().join(format!("oxitone-model-{}", std::process::id()));
-        let target = path(&folder);
+        let target = &paths(&folder)[&Model::FourStems];
         let (go, stop) = (AtomicBool::new(false), AtomicBool::new(true));
         let run =
-            |body: &[u8], cancelled: &AtomicBool| save(body, &target, (3, ABC), cancelled, &|_| {});
+            |body: &[u8], cancelled: &AtomicBool| save(body, target, (3, ABC), cancelled, &|_| {});
         assert!(run(b"abd", &go).is_err());
         assert!(run(b"ab", &go).is_err());
         assert!(run(b"abcd", &go).is_err());
@@ -150,7 +181,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(run(b"abc", &go), Ok(true));
-        assert_eq!(fs::read(&target).unwrap(), b"abc");
+        assert_eq!(fs::read(target).unwrap(), b"abc");
         fs::remove_dir_all(folder).unwrap();
     }
 }

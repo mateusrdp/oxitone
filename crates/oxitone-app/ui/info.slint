@@ -1,0 +1,48 @@
+import { Palette } from "std-widgets.slint";
+
+// A small "i" that explains the control next to it while the pointer is on it.
+export component Info inherits Rectangle {
+    // What it explains, for screen readers.
+    in property <string> about;
+    in property <string> text;
+
+    width: 16px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    accessible-role: image;
+    accessible-label: "About " + root.about;
+    accessible-description: root.text;
+
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Palette.foreground;
+        opacity: 0.65;
+
+        Text {
+            text: "i";
+            color: Palette.foreground;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        Tooltip {
+            VerticalLayout {
+                padding: 9px;
+
+                Text {
+                    // Slint sizes the popup by the preferred width, which would
+                    // be that of the unwrapped text without this.
+                    width: 340px;
+                    text: root.text;
+                    color: Palette.foreground;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

@@ -102,6 +102,18 @@ impl StemSettings {
         }
     }
 
+    /// With another model. The hop stays, unless it is the old model's default.
+    pub fn with_model(&self, model: Model) -> Self {
+        let hop_s = |model| Self::defaults(self.engine, model).hop_s;
+        let is_default = self.hop_s == hop_s(self.model);
+        Self {
+            model,
+            hop_s: if is_default { hop_s(model) } else { self.hop_s },
+            ..*self
+        }
+        .clamped()
+    }
+
     /// Whether anything is removed that the model can tell apart.
     pub fn removes(&self) -> bool {
         let amounts = self.remove.amounts();
