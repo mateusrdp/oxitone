@@ -617,7 +617,7 @@ The user asked for one review of the whole program once the open work is in, wit
   - used for stem removal: Demucs (HTDemucs) and its authors, `demucs-core` from demucs-rs, Burn, CubeCL, `ort`;
   - all other direct dependencies, such as Slint, `pipewire-rs`, `rubato`, `ebur128`, `rtrb`, `tiny-skia` and `zbus`;
   - formats and formulas: Equalizer APO, AutoEQ, the RBJ Audio EQ Cookbook.
-- **EasyEffects is not named as an inspiration** anywhere: the README's two mentions go, and entries in `docs/decisions.md` that lean on it give OxiTone's own reason. `apo.rs` follows its `equalizer_apo.cpp` in edge cases; the review settles whether code was ported there. If so, it is credited as a source, as its licence asks, and only there.
+- **EasyEffects is not named as an inspiration** anywhere: the README's two mentions go, and entries in `docs/decisions.md` that lean on it give OxiTone's own reason. The one exception (user): `docs/Credits.md` credits it as a source for the Equalizer APO import, because `apo.rs` follows its `equalizer_apo.cpp`, conversion values included. The comments in `apo.rs` and D29, which say what was taken, stay.
 - **Licences:** the packages carry every notice that the licences ask for. What is missing is added.
 - **README:** rewritten for what OxiTone is today. It still describes an equalizer and the first stage of a larger app, and its status ends at M7. The package descriptions and AppStream data are changed to match, and the screenshots renewed if the view changed.
 - **Everything else:** the manual, `architecture.md`, `performance.md`, `decisions.md`, `releasing.md` and `crates/oxitone-stems/README.md` are read against the code, and what no longer holds is corrected.
@@ -628,7 +628,7 @@ Acceptance criteria
 - Searching for `UNTESTED:` finds every part that `docs/gpu-support.md` lists as open in the code, and each note says what is done, known, unknown and left to do.
 - With a card that is not on the list (simulated in a test, and live by leaving the RTX 3080 Ti off it), the warning appears before the first load and its button changes to the CPU engine. With the tested card it never appears.
 - `docs/Credits.md` names every direct dependency in the manifests and every included or ported piece of code, each with its licence. A check in CI fails if a direct dependency is missing.
-- No text names EasyEffects as an inspiration. No statement says that an untested card works.
+- No text names EasyEffects as an inspiration, and `docs/Credits.md` credits it for the Equalizer APO import. No statement says that an untested card works.
 - All existing tests pass; fmt, clippy `-D warnings` and CI are green.
 
 ## Listening tests, once the work above is done
