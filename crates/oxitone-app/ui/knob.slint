@@ -1,10 +1,14 @@
 import { Palette } from "std-widgets.slint";
+import { Chooser } from "focus.slint";
 import { SteppedTouchArea } from "wheel.slint";
 
 // Rotary control on a linear or logarithmic scale. Drag vertically or scroll
 // to change it, and pinch when `pinch-exponent` is set. The owner applies
-// `edited` and feeds the result back through `value`.
+// `edited` and feeds the result back through `value`. With the keyboard focus,
+// the arrow keys turn it by one notch.
 export component Knob inherits Rectangle {
+    // For screen readers.
+    in property <string> label;
     in property <float> value;
     in property <float> minimum: 0;
     in property <float> maximum: 1;
@@ -24,6 +28,12 @@ export component Knob inherits Rectangle {
     callback edited(float);
     // A drag or pinch begins.
     callback gesture-started();
+    // The keyboard reached it: what the keys change is a new undo step.
+    callback focused();
+
+    function turn(notches: float) {
+        root.edited(root.value-at(root.position + notches * root.notch-travel));
+    }
 
     property <float> position: root.position-of(root.value);
     property <float> notch-travel: root.logarithmic ? Math.log(root.notch-step, root.maximum / root.minimum) : root.notch-step / (root.maximum - root.minimum);
@@ -53,9 +63,43 @@ export component Knob inherits Rectangle {
     width: 30px;
     height: 30px;
     accessible-role: slider;
-    accessible-value: root.value;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-value: Math.round(root.value * 100) / 100;
     accessible-value-minimum: root.minimum;
     accessible-value-maximum: root.maximum;
+    accessible-action-increment => {
+        root.turn(1);
+    }
+    accessible-action-decrement => {
+        root.turn(-1);
+    }
+    accessible-action-set-value(v) => {
+        if v.is-float() {
+            root.edited(Math.clamp(v.to-float(), root.minimum, root.maximum));
+        }
+    }
+
+    Chooser {
+        enabled: root.enabled;
+        radius: root.width / 2;
+        changed has-focus => {
+            if self.has-focus {
+                root.focused();
+            }
+        }
+        key-pressed(event) => {
+            if event.text == Key.UpArrow || event.text == Key.RightArrow {
+                root.turn(1);
+                return accept;
+            }
+            if event.text == Key.DownArrow || event.text == Key.LeftArrow {
+                root.turn(-1);
+                return accept;
+            }
+            reject
+        }
+    }
 
     Path {
         width: 100%;
@@ -121,7 +165,7 @@ export component Knob inherits Rectangle {
                 true
             }
             wheel-steps(notches) => {
-                root.edited(root.value-at(root.position + notches * root.notch-travel));
+                root.turn(notches);
             }
         }
     }

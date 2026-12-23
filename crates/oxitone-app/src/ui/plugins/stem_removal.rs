@@ -9,16 +9,15 @@ use std::sync::Arc;
 
 use oxitone_core::PluginSettings;
 use oxitone_stems::{
-    EngineKind, Model, Notice, Status, StemHost, StemSettings, StemsPlugin, cuda_toolkit,
+    CardCheck, EngineKind, Model, Notice, Status, StemHost, StemSettings, StemsPlugin, WINDOWS,
+    cuda_toolkit, window_s,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::{Editor, PluginUi};
-use crate::model::{self, Download, Progress};
+use crate::model::{self, Download, Progress, State};
 use crate::ui::history::Control;
 use crate::ui::{MainWindow, StemNotice, StemRemovalUi};
-
-const WINDOWS_S: [f64; 4] = [2.0, 3.0, 5.0, 7.8];
 
 /// The latest download of one model.
 #[derive(Default)]
@@ -38,6 +37,9 @@ pub struct StemRemovalView {
     engines: Vec<EngineKind>,
     /// Those of the shown channel group, for the delay and the status.
     settings: Cell<StemSettings>,
+    /// Whether the view was ever open. Before that nobody needs to know about
+    /// the graphics card, and looking loads its driver.
+    opened: Cell<bool>,
     /// They go on when another model is chosen.
     transfers: RefCell<HashMap<Model, Transfer>>,
 }
@@ -53,6 +55,7 @@ impl StemRemovalView {
             models,
             engines,
             settings: Cell::default(),
+            opened: Cell::default(),
             transfers: RefCell::default(),
         }
     }
@@ -64,18 +67,25 @@ impl StemRemovalView {
 
     pub fn on_download(&self, window: &MainWindow, model: Model, progress: Progress) {
         let mut transfers = self.transfers.borrow_mut();
-        let transfer = transfers.entry(model).or_default();
-        if let Progress::Percent(percent) = progress {
-            transfer.percent = percent;
-        } else {
-            transfer.download = None;
-        }
-        if let Progress::Failed(error) = &progress {
-            transfer.failure = Some(error.clone());
+        let number = |t: &Transfer| t.download.as_ref().map(Download::number);
+        let running = transfers.get_mut(&model);
+        if let Some(transfer) = running.filter(|t| number(t) == Some(progress.download)) {
+            match &progress.state {
+                State::Percent(percent) => transfer.percent = *percent,
+                State::Done | State::Cancelled => transfer.download = None,
+                State::Failed(error) => {
+                    transfer.download = None;
+                    transfer.failure = Some(error.clone());
+                }
+            }
+        } else if progress.state != State::Done {
+            // One that was cancelled says so late. If it was done first, the
+            // model is there all the same.
+            return;
         }
         drop(transfers);
         let waiting = matches!(self.host.status(), Status::ModelMissing | Status::Failed(_));
-        if progress == Progress::Done && waiting {
+        if progress.state == State::Done && waiting {
             self.host.retry();
         }
         if model == self.settings.get().model {
@@ -133,6 +143,11 @@ impl StemRemovalView {
         ui.set_can_fit(matches!(status, Status::TooSlow { .. }));
         let runs = matches!(status, Status::Running | Status::TooSlow { .. });
         ui.set_can_calibrate(runs);
+        let opened = self.opened.get();
+        let warning = opened.then(|| self.host.check_card(settings.engine));
+        let warning = warning.flatten();
+        let warning = warning.and_then(|check| card_warning(&check, settings.engine));
+        ui.set_card_warning(warning.unwrap_or_default().into());
     }
 
     /// The settings with the lengths that the sliders show.
@@ -187,6 +202,21 @@ fn note(kind: EngineKind) -> &'static str {
              up to 2 minutes."
         }
         EngineKind::Cpu => "Runs without a GPU, with the longest delay and a high load.",
+    }
+}
+
+/// What the user has to know about the graphics card before using it.
+fn card_warning(check: &CardCheck, engine: EngineKind) -> Option<String> {
+    match check {
+        CardCheck::Tested => None,
+        CardCheck::Untested(card) => Some(format!(
+            "OxiTone has not been tested on this graphics card: {card}. It may work, and an \
+             engine that calculates wrongly is refused. The CPU engine is the better tested way."
+        )),
+        CardCheck::Unusable(reason) => Some(format!(
+            "{} cannot be used: {reason}. The CPU engine needs no graphics card.",
+            name(engine)
+        )),
     }
 }
 
@@ -255,7 +285,11 @@ impl PluginUi for Rc<StemRemovalView> {
     fn bind(&self, window: &MainWindow, editor: Editor) {
         let ui = window.global::<StemRemovalUi>();
         let strings = |items: Vec<SharedString>| ModelRc::new(VecModel::from(items));
-        ui.set_windows(strings(WINDOWS_S.map(|s| format!("{s} s").into()).to_vec()));
+        ui.set_windows(strings(
+            WINDOWS
+                .map(|w| format!("{} s", window_s(w)).into())
+                .to_vec(),
+        ));
         ui.set_models(strings(vec!["Six stems".into(), "Four stems".into()]));
         ui.on_set_amount({
             let editor = editor.clone();
@@ -287,13 +321,9 @@ impl PluginUi for Rc<StemRemovalView> {
             let editor = editor.clone();
             move || editor.edit_every_group::<StemSettings>(|s| *s = s.restored())
         });
-        ui.on_set_engine({
-            let (view, editor) = (self.clone(), editor.clone());
-            move |i| {
-                // The last entry can be an engine that is not on offer.
-                let Some(&engine) = view.engines.get(index(i)) else {
-                    return;
-                };
+        let set_engine = {
+            let editor = editor.clone();
+            move |engine| {
                 editor.edit_every_group::<StemSettings>(|s| {
                     if s.engine != engine {
                         // The hop depends on the engine's speed.
@@ -303,12 +333,22 @@ impl PluginUi for Rc<StemRemovalView> {
                     }
                 });
             }
+        };
+        ui.on_set_engine({
+            let (view, set_engine) = (self.clone(), set_engine.clone());
+            move |i| {
+                // The last entry can be an engine that is not on offer.
+                if let Some(&engine) = view.engines.get(index(i)) {
+                    set_engine(engine);
+                }
+            }
         });
+        ui.on_use_cpu(move || set_engine(EngineKind::Cpu));
         ui.on_set_window({
             let editor = editor.clone();
             move |i| {
                 editor.edit_every_group::<StemSettings>(|s| {
-                    s.window_s = WINDOWS_S.get(index(i)).copied().unwrap_or(s.window_s);
+                    s.window_s = WINDOWS.get(index(i)).map_or(s.window_s, |w| window_s(*w));
                     *s = s.clamped();
                 });
             }
@@ -385,6 +425,7 @@ impl PluginUi for Rc<StemRemovalView> {
             return;
         };
         self.settings.set(*s);
+        self.opened.set(true);
         let ui = window.global::<StemRemovalUi>();
         let r = &s.remove;
         let percent = |amount: f64| (100.0 * amount) as f32;
@@ -419,7 +460,9 @@ impl PluginUi for Rc<StemRemovalView> {
             .into(),
         });
 
-        let window_index = WINDOWS_S.iter().position(|w| (w - s.window_s).abs() < 0.05);
+        let window_index = WINDOWS
+            .iter()
+            .position(|w| (window_s(*w) - s.window_s).abs() < 0.05);
         ui.set_window(window_index.unwrap_or(2) as i32);
         ui.set_shifts(s.shifts as i32 - 1);
         let longest = StemSettings { hop_s: 3.0, ..*s };
@@ -445,5 +488,20 @@ impl PluginUi for Rc<StemRemovalView> {
         } else {
             self.show(window, settings);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_cards_that_nobody_tested_are_warned_about() {
+        let warning = |check| card_warning(&check, EngineKind::Vulkan);
+        assert_eq!(warning(CardCheck::Tested), None);
+        let text = warning(CardCheck::Untested("Radeon RX 7900".into())).unwrap();
+        assert!(text.contains("Radeon RX 7900") && text.contains("CPU engine"));
+        let text = warning(CardCheck::Unusable("no card".into())).unwrap();
+        assert!(text.contains("no card") && text.contains("CPU engine"));
     }
 }

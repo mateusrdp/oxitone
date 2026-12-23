@@ -1,3 +1,12 @@
+//! The thread that owns the engine. It sleeps until a hop is due or the control
+//! side wants something else, separates, and tells through [`Event`]s how it goes.
+//!
+//! UNTESTED: an hour of playing on any card but the RTX 3080 Ti.
+//! - Done: memory and late hops are measured by `stems-bench play`.
+//! - Known: an hour on that card had no late hop once the engine had settled.
+//! - Unknown: whether other cards keep their speed, and their drivers' memory.
+//! - Left: step 4 of "What is left to do" in `docs/gpu-support.md`.
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,7 +34,15 @@ const THREAD_NAME: &str = "stems";
 /// compiles running kernels again, and once, before the 27th hop, that makes
 /// passes take twice as long as usual. Passes without the pauses between hops
 /// do not bring it on reliably.
+///
+/// UNTESTED: other makers' drivers. Done: every card waits. Known: Nvidia's
+/// driver needs it. Unknown: whether AMD's or Intel's does. Left: step 3 of
+/// "What is left to do" in `docs/gpu-support.md`.
 const VULKAN_SETTLING: usize = 30;
+
+/// What a hop offered to the user has to spare. Longer pauses let the card clock
+/// down, and passes then take up to 10 % longer.
+const SPARE: f64 = 1.1;
 
 /// Loads an engine. Called on the worker's thread.
 pub type Loader = Box<dyn FnMut(EngineSpec) -> Result<Box<dyn Engine>> + Send>;
@@ -50,7 +67,7 @@ pub enum Event {
     /// since the stream's format last changed.
     Late(u64),
     /// A calibration is done. The hop is the shortest that this machine keeps
-    /// up with, and is not taken into use by itself.
+    /// up with, and a tenth. It is not taken into use by itself.
     Calibrated { hop_s: f64 },
     /// The original plays until new settings arrive.
     Failed(Error),
@@ -434,7 +451,7 @@ impl Worker {
         };
         if self.calibrating && stream.times.len() >= PassTimes::CALIBRATION {
             self.calibrating = false;
-            let hop_s = stream.timing.hop_from(stream.times.shortest_hop_s());
+            let hop_s = offered_hop(&stream.timing, &stream.times);
             (self.events)(Event::Calibrated { hop_s });
         }
     }
@@ -504,9 +521,7 @@ impl Worker {
                 if slow != stream.slow {
                     (self.events)(match slow {
                         true => Event::TooSlow {
-                            // Longer pauses let the card clock down, and passes
-                            // then take up to 10 % longer.
-                            shortest_hop_s: stream.timing.hop_from(1.1 * shortest),
+                            shortest_hop_s: offered_hop(&stream.timing, &stream.times),
                         },
                         false => Event::KeepsUp,
                     });
@@ -521,6 +536,10 @@ impl Worker {
         }
         Ok(())
     }
+}
+
+fn offered_hop(timing: &Timing, times: &PassTimes) -> f64 {
+    timing.hop_from(SPARE * times.shortest_hop_s())
 }
 
 enum Progress {
@@ -652,4 +671,31 @@ pub(crate) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
     let text = panic.downcast_ref::<String>().map(String::as_str);
     let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
     text.unwrap_or("the engine panicked").to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Model;
+
+    /// Without it, one slightly slower pass made the view call the hop that a
+    /// calibration had just set too slow.
+    #[test]
+    fn an_offered_hop_has_a_tenth_to_spare() {
+        let format = StreamFormat {
+            rate: 48_000,
+            max_block: 1024,
+            pairs: 1,
+        };
+        let timing = Timing::new(format, &Settings::new(EngineKind::Cuda, Model::default()));
+        let timing = timing.unwrap();
+        let passes = |ms| {
+            let mut times = PassTimes::default();
+            (0..PassTimes::CALIBRATION).for_each(|_| times.add(Duration::from_millis(ms)));
+            times
+        };
+        let hop_s = offered_hop(&timing, &passes(200));
+        assert!(passes(219).shortest_hop_s() <= hop_s);
+        assert!(passes(230).shortest_hop_s() > hop_s);
+    }
 }

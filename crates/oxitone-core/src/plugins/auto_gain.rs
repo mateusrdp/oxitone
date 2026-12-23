@@ -15,12 +15,12 @@ use serde_json::Value;
 
 use crate::groups::Role;
 use crate::handover::{StateReceiver, StateSender, handover};
-use crate::layout::ChannelLayout;
+use crate::layout::{ChannelLayout, ChannelPosition};
 use crate::meters::MeterWriter;
 use crate::plugin::{
-    ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings, SettingsError,
+    ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings, SettingsError, decode,
 };
-use crate::plugins::partition;
+use crate::plugins::Grouped;
 use crate::processor::Processor;
 
 /// Meter slot of the input loudness, in LUFS; the silence threshold while
@@ -147,13 +147,7 @@ impl Plugin for AutoGain {
         version: u32,
         value: Value,
     ) -> Result<Box<dyn PluginSettings>, SettingsError> {
-        if version > Self::INFO.settings_version {
-            return Err(SettingsError::Newer {
-                found: version,
-                supported: Self::INFO.settings_version,
-            });
-        }
-        let settings: AutoGainSettings = serde_json::from_value(value)?;
+        let settings: AutoGainSettings = decode(&Self::INFO, version, value)?;
         Ok(Box::new(settings.clamped()))
     }
 
@@ -173,17 +167,23 @@ impl Plugin for AutoGain {
         let mut control = Control {
             sample_rate,
             weights: weights(layout),
-            // Until a grouping is known, one group of every channel.
-            partition: vec![(0..layout.channels()).collect()],
+            groups: Grouped::new(layout.channels()),
             sender,
             volume: volume.clone(),
         };
+        let positions: Box<[u32]> = layout.positions().iter().map(position_key).collect();
         let mut engine = Box::new(control.build(initial));
         // A rebuilt chain would otherwise jump back to 0 dB.
         if meters.last(METER_CARRY) == 1.0 {
-            engine.resume(AutoGainLevels {
-                loudness_lufs: meters.last(METER_LOUDNESS),
-                gain_db: meters.last(METER_APPLIED),
+            // A position the last chain did not have starts from the first
+            // group's levels.
+            let first = [meters.last(METER_LOUDNESS), meters.last(METER_APPLIED)];
+            engine.resume(|channel| {
+                let [loudness_lufs, gain_db] = meters.kept(positions[channel]).unwrap_or(first);
+                AutoGainLevels {
+                    loudness_lufs,
+                    gain_db,
+                }
             });
         }
         let processor = AutoGainProcessor {
@@ -191,6 +191,7 @@ impl Plugin for AutoGain {
             updates,
             volume,
             gated: 0,
+            positions,
             meters,
         };
         (Box::new(processor), Box::new(control))
@@ -215,11 +216,18 @@ fn weights(layout: &ChannelLayout) -> Vec<Weight> {
         .collect()
 }
 
+/// A number for a channel position, never 0 (FNV-1a).
+fn position_key(position: &ChannelPosition) -> u32 {
+    let hash = position.as_str().bytes().fold(0x811c_9dc5u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    hash.max(1)
+}
+
 struct Control {
     sample_rate: f64,
     weights: Vec<Weight>,
-    /// The grouping last seen, kept for a bypass, which carries none.
-    partition: Vec<Vec<usize>>,
+    groups: Grouped,
     sender: StateSender<Engine>,
     volume: Arc<AtomicU32>,
 }
@@ -229,29 +237,10 @@ impl Control {
     /// date from the one it has.
     fn build(&mut self, settings: ChannelSettings<'_>) -> Engine {
         let off = AutoGainSettings::default().params(false);
-        let params: Vec<AutoGainParams> = match settings {
-            ChannelSettings::Groups {
-                groups,
-                channel_group,
-            } if channel_group.len() == self.weights.len() => {
-                self.partition = partition(channel_group);
-                self.partition
-                    .iter()
-                    .map(|members| {
-                        groups
-                            .get(channel_group[members[0]])
-                            .and_then(|s| s.as_any().downcast_ref::<AutoGainSettings>())
-                            .map_or(off, |s| s.params(true))
-                    })
-                    .collect()
-            }
-            _ => vec![off; self.partition.len()],
-        };
-        Engine::new(
-            self.sample_rate,
-            &self.weights,
-            self.partition.iter().map(Vec::as_slice).zip(params),
-        )
+        let groups = self
+            .groups
+            .params(settings, off, |s: &AutoGainSettings| s.params(true));
+        Engine::new(self.sample_rate, &self.weights, groups)
     }
 }
 
@@ -273,20 +262,16 @@ pub struct AutoGainProcessor {
     volume: Arc<AtomicU32>,
     /// Channels gated ahead of this block.
     gated: u64,
+    /// What each channel's levels are kept under for the next chain.
+    positions: Box<[u32]>,
     meters: MeterWriter,
 }
 
 impl AutoGainProcessor {
     /// Takes the newest engine, if the last one has room to go back.
     fn adopt(&mut self) {
-        if !self.updates.can_retire() {
-            return;
-        }
-        if let Some(mut next) = self.updates.try_recv() {
-            next.inherit(&mut self.engine);
-            std::mem::swap(&mut self.engine, &mut next);
-            self.updates.retire_with(|| Some(next));
-        }
+        self.updates
+            .take_over(&mut self.engine, |next, old| next.inherit(old));
     }
 
     fn publish(&self, levels: AutoGainLevels, carry: bool) {
@@ -318,6 +303,12 @@ impl Processor for AutoGainProcessor {
         self.engine.process(buffers);
         if self.engine.is_enabled() {
             self.publish(self.engine.levels(), true);
+            for (channels, levels) in self.engine.group_levels() {
+                let levels = [levels.loudness_lufs.max(SILENCE_LUFS), levels.gain_db];
+                for &c in channels {
+                    self.meters.keep(c, self.positions[c], levels);
+                }
+            }
         } else {
             self.publish(off, false);
         }

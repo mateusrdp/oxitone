@@ -1,13 +1,80 @@
 //! Which cards have a Vulkan driver, and which of them the engine uses.
 //!
 //! Looking at them loads the drivers but no engine, and can be done on any thread.
+//!
+//! UNTESTED: every card that is not in [`TESTED`], AMD's and Intel's above all.
+//! - Done: any card with a Vulkan driver can be chosen, separate ones first.
+//! - Known: the RTX 3080 Ti is right and fast enough. Mesa's software driver
+//!   calculates correctly up to a window of 5 s, far too slowly to use.
+//! - Unknown: everything about other cards.
+//! - Left: `docs/gpu-support.md`, "Making a report" and "What is left to do".
 
 use std::fmt;
+use std::path::Path;
 
 use crate::{Error, Result};
 
 /// Names another card than the one chosen, spelled as CubeCL does.
 pub const CARD_VARIABLE: &str = "CUBECL_WGPU_DEFAULT_DEVICE";
+
+/// The cards on which stem removal was tested, by the PCI numbers of maker and
+/// model. One is added once a report from it is complete: the self-test passes at
+/// every window, and an hour of playing has no late hops.
+const TESTED: [(u32, u32); 1] = [
+    // GeForce RTX 3080 Ti
+    (0x10de, 0x2208),
+];
+const NVIDIA: u32 = 0x10de;
+
+/// What is known about the card that an engine would use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CardCheck {
+    /// Or no card is needed.
+    Tested,
+    /// Its name. It may work.
+    Untested(String),
+    /// No card can be used, and why.
+    Unusable(String),
+}
+
+/// Judges the cards that may be used, given as maker, model and name. One that
+/// was not tested is enough.
+pub(crate) fn check_cards(cards: &[(u32, u32, String)]) -> CardCheck {
+    let untested =
+        |(vendor, device, _): &&(u32, u32, String)| !TESTED.contains(&(*vendor, *device));
+    match (cards, cards.iter().find(untested)) {
+        ([], _) => CardCheck::Unusable(Error::NoCard("an Nvidia card").to_string()),
+        (_, Some((_, _, name))) => CardCheck::Untested(name.clone()),
+        (_, None) => CardCheck::Tested,
+    }
+}
+
+/// Nvidia's graphics cards. CUDA itself is not asked, because that would load
+/// it into a program that may never use it.
+pub(crate) fn nvidia_cards(devices: &Path) -> Vec<(u32, u32, String)> {
+    let entries = std::fs::read_dir(devices).into_iter().flatten().flatten();
+    let card = |entry: std::fs::DirEntry| {
+        let number = |file: &str| {
+            let text = std::fs::read_to_string(entry.path().join(file)).ok()?;
+            u32::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok()
+        };
+        // Class 3 is a display controller.
+        if number("vendor")? != NVIDIA || number("class")? >> 16 != 3 {
+            return None;
+        }
+        let device = number("device")?;
+        let slot = entry.file_name();
+        let about = Path::new("/proc/driver/nvidia/gpus").join(slot);
+        let about = std::fs::read_to_string(about.join("information")).unwrap_or_default();
+        let model = about.lines().find_map(|line| line.strip_prefix("Model:"));
+        let name = model.map_or_else(
+            || format!("Nvidia card {device:04x}"),
+            |model| model.trim().to_owned(),
+        );
+        Some((NVIDIA, device, name))
+    };
+    entries.filter_map(card).collect()
+}
 
 const NO_CARD: Error = Error::NoCard("a graphics card with a Vulkan driver");
 
@@ -202,6 +269,44 @@ mod tests {
         let cards = [card(CardKind::Separate), card(CardKind::Software)];
         assert_eq!(choose_card(&cards, None, true).unwrap(), 1);
         assert!(choose_card(&[], None, false).is_err());
+    }
+
+    #[test]
+    fn only_listed_cards_count_as_tested() {
+        let cards = |ids: &[(u32, u32)]| -> Vec<_> {
+            let named = |(vendor, device): &(u32, u32)| (*vendor, *device, format!("{device:x}"));
+            ids.iter().map(named).collect()
+        };
+        let check = |ids: &[(u32, u32)]| check_cards(&cards(ids));
+        assert_eq!(check(&TESTED), CardCheck::Tested);
+        // A Radeon, and lavapipe.
+        for other in [(0x1002, 0x744c), (0x10005, 0)] {
+            let name = format!("{:x}", other.1);
+            assert_eq!(check(&[other]), CardCheck::Untested(name.clone()));
+            assert_eq!(check(&[TESTED[0], other]), CardCheck::Untested(name));
+        }
+        assert!(matches!(check(&[]), CardCheck::Unusable(_)));
+    }
+
+    #[test]
+    fn nvidias_cards_are_found_among_the_devices() {
+        let folder = std::env::temp_dir().join(format!("oxitone-cards-{}", std::process::id()));
+        let devices = [
+            ("0000:77:00.0", "0x10de", "0x2704", "0x030000"),
+            // Its sound output, and another maker's card.
+            ("0000:77:00.1", "0x10de", "0x22bb", "0x040300"),
+            ("0000:78:00.0", "0x1002", "0x744c", "0x030000"),
+        ];
+        for (slot, vendor, device, class) in devices {
+            let folder = folder.join(slot);
+            std::fs::create_dir_all(&folder).unwrap();
+            for (file, text) in [("vendor", vendor), ("device", device), ("class", class)] {
+                std::fs::write(folder.join(file), format!("{text}\n")).unwrap();
+            }
+        }
+        let found = nvidia_cards(&folder);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(found, [(NVIDIA, 0x2704, "Nvidia card 2704".into())]);
     }
 
     #[test]

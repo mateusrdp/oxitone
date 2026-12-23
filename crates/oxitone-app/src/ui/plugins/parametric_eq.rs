@@ -8,7 +8,7 @@ use oxitone_core::{BiquadPlugin, PluginSettings, apo};
 use oxitone_dsp::{FilterKind, ParametricBand, ParametricSettings};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use super::{Editor, PluginUi};
+use super::{Editor, PluginUi, chosen, position};
 use crate::ui::curves::{MAX_FREQ, MIN_FREQ, x_for, y_for};
 use crate::ui::history::Control;
 use crate::ui::{BandRow, Hit, MainWindow, ParametricEqUi};
@@ -33,10 +33,6 @@ pub struct ParametricEqView {
     /// Kept so edits update rows in place: replacing the model while a
     /// handle is dragged would recreate the handle under the pointer.
     rows: Rc<VecModel<BandRow>>,
-}
-
-fn kind_index(kind: FilterKind) -> i32 {
-    FilterKind::ALL.iter().position(|&k| k == kind).unwrap_or(0) as i32
 }
 
 /// Rounds to `digits` significant digits, so dragged values stay readable.
@@ -67,7 +63,7 @@ fn format_value(value: f64) -> SharedString {
 
 fn row(band: &ParametricBand) -> BandRow {
     BandRow {
-        kind: kind_index(band.kind),
+        kind: position(&FilterKind::ALL, &band.kind),
         freq: band.freq as f32,
         gain: band.gain_db as f32,
         q: band.q as f32,
@@ -188,10 +184,7 @@ impl PluginUi for ParametricEqView {
         ui.on_set_kind({
             let editor = editor.clone();
             move |i, kind| {
-                if let Some(&kind) = usize::try_from(kind)
-                    .ok()
-                    .and_then(|k| FilterKind::ALL.get(k))
-                {
+                if let Some(kind) = chosen(&FilterKind::ALL, kind) {
                     edit_band(&editor, i, |b| b.kind = kind);
                 }
             }
@@ -364,6 +357,6 @@ mod tests {
     #[test]
     fn kind_names_follow_filter_kinds() {
         assert_eq!(KIND_NAMES.len(), FilterKind::ALL.len());
-        assert_eq!(kind_index(FilterKind::Notch), 5);
+        assert_eq!(position(&FilterKind::ALL, &FilterKind::Notch), 5);
     }
 }

@@ -113,7 +113,7 @@ impl ChainController {
         let mut processors: Vec<Box<dyn Processor>> = Vec::with_capacity(order.len() + 1);
         let mut plugins = Vec::with_capacity(order.len());
         for &index in &order {
-            let plugin = self.plugin(index);
+            let plugin = self.registry.at(index);
             let default = self.defaults[index].as_ref();
             let settings = effective(&self.profile, plugin, default, &groups, layout);
             let (processor, mut control) = plugin.instantiate(
@@ -171,11 +171,7 @@ impl ChainController {
         let groups = ChannelGroups::new(self.profile.grouping(), &active.layout);
         let regrouped = groups != active.groups;
         for (&index, slot) in active.order.iter().zip(&mut active.plugins) {
-            let plugin = self
-                .registry
-                .iter()
-                .nth(index)
-                .expect("order holds registry indices");
+            let plugin = self.registry.at(index);
             let settings = effective(
                 &self.profile,
                 plugin,
@@ -192,13 +188,6 @@ impl ChainController {
         }
         active.groups = groups;
         None
-    }
-
-    fn plugin(&self, index: usize) -> &dyn Plugin {
-        self.registry
-            .iter()
-            .nth(index)
-            .expect("order holds registry indices")
     }
 }
 

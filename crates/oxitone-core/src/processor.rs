@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use oxitone_dsp::guard::silence_invalid;
 use oxitone_dsp::{Bank, BankData};
 
 use crate::handover::{StateReceiver, StateSender, handover};
@@ -158,7 +159,12 @@ impl Chain {
         fade.previous.take()
     }
 
+    /// Runs the processors in place. An application can send anything, so
+    /// invalid samples are silenced before the first of them.
     pub fn process(&mut self, buffers: &mut [&mut [f32]]) {
+        for buffer in buffers.iter_mut() {
+            silence_invalid(buffer);
+        }
         let frames = buffers.first().map_or(0, |b| b.len());
         let fading = self.fade_in.as_deref_mut().filter(|f| {
             f.previous.is_some()

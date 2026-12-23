@@ -10,23 +10,9 @@ use oxitone_dsp::bass::{
 use slint::ComponentHandle;
 
 use super::{Editor, PluginUi};
-use crate::ui::history::Control;
 use crate::ui::{BassEnhancerUi, MainWindow};
 
 pub struct BassEnhancerView;
-
-/// Rounds to a multiple of `step`, so saved profiles stay readable.
-fn rounded(value: f32, step: f64) -> f64 {
-    (f64::from(value) / step).round() * step
-}
-
-/// Edits one setting, held to its range, as one adjustable control.
-fn adjust(editor: &Editor, name: &'static str, f: impl FnOnce(&mut BassSettings)) {
-    editor.adjust::<BassSettings>(Control::new(name, 0), |s| {
-        f(s);
-        *s = s.clamped();
-    });
-}
 
 impl PluginUi for BassEnhancerView {
     fn id(&self) -> &'static str {
@@ -41,33 +27,24 @@ impl PluginUi for BassEnhancerView {
         ui.set_max_floor(MAX_FLOOR_HZ as f32);
         ui.set_min_drive(MIN_DRIVE_DB as f32);
         ui.set_max_drive(MAX_DRIVE_DB as f32);
-        ui.on_set_amount({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "amount", |s| s.amount = rounded(v, 0.01))
-        });
+        ui.on_set_amount(editor.slider("amount", 0.01, |s: &mut BassSettings, v| s.amount = v));
         ui.on_set_scope({
             let editor = editor.clone();
+            let set = editor.slider("scope", 1.0, |s: &mut BassSettings, v| s.scope_hz = v);
             move |v| {
                 let floor = editor.settings::<BassSettings>().floor_hz;
-                adjust(&editor, "scope", |s| s.scope_hz = rounded(v, 1.0));
+                set(v);
                 // A lower scope can pull the floor down with it.
                 if editor.settings::<BassSettings>().floor_hz != floor {
                     editor.refresh();
                 }
             }
         });
-        ui.on_set_floor({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "floor", |s| s.floor_hz = rounded(v, 1.0))
-        });
-        ui.on_set_harmonics({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "harmonics", |s| s.harmonics = rounded(v, 0.01))
-        });
-        ui.on_set_drive({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "drive", |s| s.drive_db = rounded(v, 0.5))
-        });
+        ui.on_set_floor(editor.slider("floor", 1.0, |s: &mut BassSettings, v| s.floor_hz = v));
+        ui.on_set_harmonics(
+            editor.slider("harmonics", 0.01, |s: &mut BassSettings, v| s.harmonics = v),
+        );
+        ui.on_set_drive(editor.slider("drive", 0.5, |s: &mut BassSettings, v| s.drive_db = v));
         ui.on_checkpoint(move || editor.checkpoint());
     }
 
@@ -81,17 +58,5 @@ impl PluginUi for BassEnhancerView {
         ui.set_floor(s.floor_hz as f32);
         ui.set_harmonics(s.harmonics as f32);
         ui.set_drive(s.drive_db as f32);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn values_round_to_their_step() {
-        assert_eq!(rounded(0.4349, 0.01), 0.43);
-        assert_eq!(rounded(120.4, 1.0), 120.0);
-        assert_eq!(rounded(-3.26, 0.5), -3.5);
     }
 }

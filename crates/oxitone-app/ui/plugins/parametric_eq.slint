@@ -74,11 +74,27 @@ component NumberField inherits LineEdit {
     enabled: active;
     input-type: decimal;
     horizontal-alignment: right;
-    accepted(text) => {
-        if text.is-float() {
-            root.commit(text.to-float());
+    // The text as it was when the field was entered or last applied.
+    property <string> applied;
+
+    function apply() {
+        root.applied = root.text;
+        if root.text.is-float() {
+            root.commit(root.text.to-float());
         } else {
             root.invalid();
+        }
+    }
+
+    accepted => {
+        root.apply();
+    }
+    // Leaving the field applies what was typed, as Enter does.
+    changed has-focus => {
+        if self.has-focus {
+            self.applied = self.text;
+        } else if self.text != self.applied {
+            self.apply();
         }
     }
 }
@@ -296,9 +312,13 @@ export component View inherits FocusScope {
                 minimum: -24;
                 maximum: 24;
                 step: 0.5;
+                accessible-label: "Preamp";
                 value <=> ParametricEqUi.preamp;
                 changed(v) => {
                     ParametricEqUi.set-preamp(v);
+                }
+                released => {
+                    ParametricEqUi.checkpoint();
                 }
             }
 
@@ -400,6 +420,7 @@ export component View inherits FocusScope {
 
                     ComboBox {
                         width: 130px;
+                        accessible-label: "Type of band " + (index + 1);
                         model: ParametricEqUi.kinds;
                         current-index <=> band.kind;
                         selected => {
@@ -409,6 +430,7 @@ export component View inherits FocusScope {
 
                     NumberField {
                         width: 110px;
+                        accessible-label: "Frequency of band " + (index + 1) + " in Hz";
                         text <=> band.freq-text;
                         commit(v) => {
                             ParametricEqUi.checkpoint();
@@ -420,6 +442,7 @@ export component View inherits FocusScope {
                     }
 
                     Knob {
+                        label: "Gain of band " + (index + 1) + " in dB";
                         value: band.gain;
                         minimum: -ParametricEqUi.max-gain;
                         maximum: ParametricEqUi.max-gain;
@@ -428,10 +451,15 @@ export component View inherits FocusScope {
                         // The arrow keys' step on the curve.
                         notch-step: 0.5;
                         gesture-started => {
+                            root.select(index);
+                            ParametricEqUi.checkpoint();
+                        }
+                        focused => {
+                            ParametricEqUi.selected = index;
                             ParametricEqUi.checkpoint();
                         }
                         edited(gain) => {
-                            root.select(index);
+                            ParametricEqUi.selected = index;
                             ParametricEqUi.set-gain(index, gain);
                         }
                     }
@@ -439,6 +467,7 @@ export component View inherits FocusScope {
                     NumberField {
                         width: 64px;
                         active: band.uses-gain;
+                        accessible-label: "Gain of band " + (index + 1) + " in dB";
                         text <=> band.gain-text;
                         commit(v) => {
                             ParametricEqUi.checkpoint();
@@ -450,6 +479,7 @@ export component View inherits FocusScope {
                     }
 
                     Knob {
+                        label: "Q of band " + (index + 1);
                         value: band.q;
                         minimum: ParametricEqUi.min-q;
                         maximum: ParametricEqUi.max-q;
@@ -457,16 +487,22 @@ export component View inherits FocusScope {
                         notch-step: 1.1;
                         pinch-exponent: Pinch.q-exponent;
                         gesture-started => {
+                            root.select(index);
+                            ParametricEqUi.checkpoint();
+                        }
+                        focused => {
+                            ParametricEqUi.selected = index;
                             ParametricEqUi.checkpoint();
                         }
                         edited(q) => {
-                            root.select(index);
+                            ParametricEqUi.selected = index;
                             ParametricEqUi.set-q(index, q);
                         }
                     }
 
                     NumberField {
                         width: 64px;
+                        accessible-label: "Q of band " + (index + 1);
                         text <=> band.q-text;
                         commit(v) => {
                             ParametricEqUi.checkpoint();
@@ -479,6 +515,7 @@ export component View inherits FocusScope {
 
                     CheckBox {
                         width: 40px;
+                        accessible-label: "Band " + (index + 1) + " on";
                         checked <=> band.enabled;
                         toggled => {
                             ParametricEqUi.set-enabled(index, self.checked);
@@ -487,6 +524,7 @@ export component View inherits FocusScope {
 
                     CheckBox {
                         width: 40px;
+                        accessible-label: "Band " + (index + 1) + " solo";
                         checked <=> band.solo;
                         toggled => {
                             ParametricEqUi.set-solo(index, self.checked);
@@ -494,7 +532,9 @@ export component View inherits FocusScope {
                     }
 
                     Button {
-                        text: "Delete";
+                        text: "✕";
+                        width: 32px;
+                        accessible-label: "Delete band " + (index + 1);
                         clicked => {
                             ParametricEqUi.remove-band(index);
                         }

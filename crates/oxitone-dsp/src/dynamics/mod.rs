@@ -1,6 +1,6 @@
 //! The dynamics core shared by the gate, limiter and compressor: detection
-//! linked across a channel group, a gain computer, attack and release,
-//! optional lookahead, and gain applied to every channel of the group.
+//! linked across a channel group, a gain computer, attack and release, and
+//! gain applied to every channel of the group.
 //!
 //! Per group and sample the work is one logarithm, the curve, one smoothing
 //! step and one exponential, however many channels the group has. The
@@ -56,9 +56,6 @@ pub struct DynamicsParams {
     pub curve: Curve,
     pub attack_s: f32,
     pub release_s: f32,
-    /// Frames the detector looks ahead; the audio is delayed by as many,
-    /// and the gain starts falling before the signal arrives.
-    pub lookahead: usize,
     /// Gain added after the curve, in dB. Changes ramp with the attack time
     /// (at least 5 ms), so switching on does not get ahead of the reduction.
     pub makeup_db: f32,
@@ -73,7 +70,6 @@ impl DynamicsParams {
         curve: Curve::UNITY,
         attack_s: 0.0,
         release_s: 0.0,
-        lookahead: 0,
         makeup_db: 0.0,
     };
 }
@@ -110,8 +106,6 @@ pub struct Dynamics {
     ballistics: Ballistics,
     rms_smoothing: f32,
     makeup_ballistics: Ballistics,
-    peaks: SlidingMax,
-    delay: LookaheadDelay,
     // Envelope state, kept across parameter changes.
     mean_square: f32,
     reduction: Envelope,
@@ -130,25 +124,10 @@ pub struct Dynamics {
 impl Dynamics {
     /// A group of `channels` channels; `detect[c]` says whether channel `c`
     /// takes part in detection (a group with none detects on all of them).
-    /// `max_lookahead` is the longest lookahead in frames that
-    /// [`DynamicsParams::lookahead`] may ask for at any sample rate, for
-    /// which memory is allocated now and never again.
-    pub fn new(
-        sample_rate: f32,
-        detect: &[bool],
-        max_lookahead: usize,
-        params: DynamicsParams,
-    ) -> Self {
+    pub fn new(sample_rate: f32, detect: &[bool], params: DynamicsParams) -> Self {
         let members: Vec<usize> = (0..detect.len()).collect();
         let detecting: Vec<usize> = members.iter().copied().filter(|&c| detect[c]).collect();
-        Self::for_group(
-            sample_rate,
-            detect.len(),
-            &members,
-            &detecting,
-            max_lookahead,
-            params,
-        )
+        Self::for_group(sample_rate, detect.len(), &members, &detecting, params)
     }
 
     /// Like [`Dynamics::new`] for the `members` of a table of `channels`
@@ -158,7 +137,6 @@ impl Dynamics {
         channels: usize,
         members: &[usize],
         detect: &[usize],
-        max_lookahead: usize,
         params: DynamicsParams,
     ) -> Self {
         let detecting = if detect.is_empty() { members } else { detect };
@@ -174,8 +152,6 @@ impl Dynamics {
             ballistics: Ballistics::new(0.0, 0.0, sample_rate, AttackOn::FallingGain),
             rms_smoothing: 1.0,
             makeup_ballistics: Ballistics::new(0.0, 0.0, sample_rate, AttackOn::FallingGain),
-            peaks: SlidingMax::new(max_lookahead + 1),
-            delay: LookaheadDelay::new(members.len(), max_lookahead),
             mean_square: 0.0,
             reduction: Envelope::default(),
             makeup: Envelope::new(params.makeup_db, params.makeup_db),
@@ -191,9 +167,7 @@ impl Dynamics {
     }
 
     /// Takes new settings. Allocates nothing and keeps the envelope, so it
-    /// may be called from the audio thread. A changed lookahead moves the
-    /// audio by the difference: the host hides that step (a latency change
-    /// announces it).
+    /// may be called from the audio thread.
     pub fn set_params(&mut self, params: DynamicsParams) {
         let rate = self.sample_rate;
         if params.sidechain_hz != self.params.sidechain_hz
@@ -213,8 +187,6 @@ impl Dynamics {
         };
         let makeup_s = (params.attack_s + detector_s).max(MIN_MAKEUP_SECONDS);
         self.makeup_ballistics = Ballistics::new(makeup_s, makeup_s, rate, AttackOn::FallingGain);
-        self.peaks.set_window(params.lookahead + 1);
-        self.delay.set_delay(params.lookahead);
         self.params = params;
     }
 
@@ -263,14 +235,8 @@ impl Dynamics {
     fn is_idle(&self) -> bool {
         self.params.curve == Curve::UNITY
             && self.params.makeup_db == 0.0
-            && self.params.lookahead == 0
             && self.reduction.gain_db() == 0.0
             && self.makeup.gain_db() == 0.0
-    }
-
-    /// Frames of delay the group adds: the lookahead as set.
-    pub fn latency(&self) -> usize {
-        self.delay.delay()
     }
 
     /// The gain change applied at the end of the last block, in dB
@@ -306,8 +272,6 @@ impl Dynamics {
             let n = BLOCK.min(frames - start);
             self.detect(buffers, start, n);
             self.compute_gains(n);
-            self.delay
-                .process_channels(buffers, &self.members, start, n);
             for &c in &self.members {
                 multiply(&mut buffers[c][start..start + n], &self.gain[..n]);
             }
@@ -346,7 +310,6 @@ impl Dynamics {
 
     /// Turns `power[..n]` into the linear gain for each frame, in `gain`.
     fn compute_gains(&mut self, n: usize) {
-        let lookahead = self.params.lookahead > 0;
         let (curve, makeup) = (self.params.curve, self.params.makeup_db);
         let mut reduction = self.reduction;
         let mut makeup_gain = self.makeup;
@@ -354,14 +317,7 @@ impl Dynamics {
         let mut peak_level_db = self.peak_level_db;
         let mut lowest_db = self.lowest_reduction_db;
         for (power, out) in self.power[..n].iter().zip(&mut self.gain[..n]) {
-            // With lookahead the gain follows the loudest of the window, so
-            // it has fallen by the time that sample leaves the delay.
-            let power = if lookahead {
-                self.peaks.push(*power)
-            } else {
-                *power
-            };
-            level_db = power_to_db(power) - self.reference_db;
+            level_db = power_to_db(*power) - self.reference_db;
             let gain_db = reduction.step(&self.ballistics, curve.gain_db(level_db));
             peak_level_db = peak_level_db.max(level_db);
             lowest_db = lowest_db.min(gain_db);

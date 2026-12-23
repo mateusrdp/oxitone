@@ -19,6 +19,9 @@ use std::rc::{Rc, Weak};
 
 use oxitone_core::PluginSettings;
 
+use oxitone_core::plugins::{AutoGainSettings, CompressorSettings, GateSettings, LimiterSettings};
+use oxitone_dsp::bass::BassSettings;
+
 use super::history::Control;
 use super::{App, MainWindow, Target};
 
@@ -57,6 +60,51 @@ pub fn all(stems: Rc<stem_removal::StemRemovalView>) -> Vec<Box<dyn PluginUi>> {
         #[cfg(feature = "test-plugins")]
         Box::new(latency_probe::LatencyProbeView),
     ]
+}
+
+/// Settings that can be held to their ranges.
+pub trait Ranged: PluginSettings {
+    fn held(&self) -> Self;
+}
+
+macro_rules! ranged {
+    ($($settings:ty),*) => {$(
+        impl Ranged for $settings {
+            fn held(&self) -> Self {
+                self.clamped()
+            }
+        }
+    )*};
+}
+ranged!(
+    AutoGainSettings,
+    BassSettings,
+    CompressorSettings,
+    GateSettings,
+    LimiterSettings
+);
+
+/// Rounds to a multiple of `step`, so saved profiles stay readable.
+fn rounded(value: f32, step: f64) -> f64 {
+    let value = f64::from(value);
+    if step < 1.0 {
+        // Dividing by a whole number gives 0.3 where 3 * 0.1 does not.
+        let per_unit = (1.0 / step).round();
+        (value * per_unit).round() / per_unit
+    } else {
+        (value / step).round() * step
+    }
+}
+
+/// The item that `index` of a choice stands for.
+fn chosen<T: Copy>(all: &[T], index: i32) -> Option<T> {
+    let index = usize::try_from(index).ok()?;
+    all.get(index).copied()
+}
+
+/// Where a choice shows `value`.
+fn position<T: PartialEq>(all: &[T], value: &T) -> i32 {
+    all.iter().position(|v| v == value).unwrap_or_default() as i32
 }
 
 /// Edits one plugin's settings in the shown pipeline and channel group.
@@ -99,6 +147,23 @@ impl Editor {
     /// consecutive adjustments of one control are undone as one step.
     pub fn adjust<S: PluginSettings>(&self, control: Control, f: impl FnOnce(&mut S)) {
         self.apply(Some(control), f);
+    }
+
+    /// The handler of a slider: `set` gets the value rounded to `step`, and the
+    /// settings are held to their ranges.
+    pub fn slider<S: Ranged>(
+        &self,
+        name: &'static str,
+        step: f64,
+        set: impl Fn(&mut S, f64) + 'static,
+    ) -> impl Fn(f32) + 'static {
+        let editor = self.clone();
+        move |value| {
+            editor.adjust::<S>(Control::new(name, 0), |s| {
+                set(s, rounded(value, step));
+                *s = s.held();
+            });
+        }
     }
 
     /// Changes a setting that every channel group shares, as one undo step.
@@ -153,5 +218,27 @@ impl Editor {
         if let Some(app) = self.app.upgrade() {
             app.show_plugin(self.plugin);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_round_to_their_step() {
+        assert_eq!(rounded(0.4349, 0.01), 0.43);
+        assert_eq!(rounded(0.31, 0.1), 0.3);
+        assert_eq!(rounded(-3.26, 0.5), -3.5);
+        assert_eq!(rounded(120.4, 1.0), 120.0);
+        assert_eq!(rounded(103.0, 5.0), 105.0);
+    }
+
+    #[test]
+    fn a_choice_outside_the_list_is_nothing() {
+        assert_eq!(chosen(&['a', 'b'], 1), Some('b'));
+        assert_eq!(chosen(&['a', 'b'], 2), None);
+        assert_eq!(chosen(&['a', 'b'], -1), None);
+        assert_eq!(position(&['a', 'b'], &'b'), 1);
     }
 }

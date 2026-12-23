@@ -38,14 +38,17 @@ export component CurveView inherits Rectangle {
     border-radius: 6px;
     clip: true;
 
+    // In device pixels, so that they change with the screen's scale too.
+    property <float> columns: self.width / 1phx;
+    property <float> rows: self.height / 1phx;
     init => {
-        Curves.resized(self.width / 1phx, self.height / 1phx);
+        Curves.resized(root.columns, root.rows);
     }
-    changed width => {
-        Curves.resized(self.width / 1phx, self.height / 1phx);
+    changed columns => {
+        Curves.resized(root.columns, root.rows);
     }
-    changed height => {
-        Curves.resized(self.width / 1phx, self.height / 1phx);
+    changed rows => {
+        Curves.resized(root.columns, root.rows);
     }
 
     // The grid never changes with parameters, so it is drawn by Slint

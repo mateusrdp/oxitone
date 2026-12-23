@@ -11,11 +11,20 @@ use oxitone_core::{
     Chain, ChainController, ChannelLayout, Grouping, Meters, PipelineKind, Profile, Registry,
 };
 use oxitone_stems::{
-    Engine, EngineKind, Error, Loader, Model, Notice, Removal, Result, STEMS, Spectrum, Status,
-    StemHost, StemSettings, StemsPlugin,
+    CardCheck, Engine, EngineKind, Error, Loader, Model, Notice, Removal, Result, STEMS, Spectrum,
+    Status, StemHost, StemSettings, StemsPlugin,
 };
 
 const BLOCK: usize = 1024;
+
+/// As if there were a card that nobody has tested, and no Nvidia card.
+fn checker() -> Arc<dyn Fn(EngineKind) -> CardCheck + Send + Sync> {
+    Arc::new(|kind| match kind {
+        EngineKind::Vulkan => CardCheck::Untested("Some card".into()),
+        EngineKind::Cuda => CardCheck::Unusable("an Nvidia card was not found".into()),
+        EngineKind::Cpu => CardCheck::Tested,
+    })
+}
 const ID: &str = StemsPlugin::INFO.id;
 
 /// Returns the input as the drums, and tells when it is freed.
@@ -72,7 +81,7 @@ impl Rig {
     fn with_loader(layout: &str, loads: Arc<AtomicUsize>, loader: Loader) -> Self {
         let (sender, notices) = channel();
         let sender = Mutex::new(sender);
-        let host = StemHost::with_loader(loader, move |notice| {
+        let host = StemHost::with_loader(loader, checker(), move |notice| {
             let _ = sender.lock().unwrap().send(notice);
         });
         let mut registry = Registry::builtin();
@@ -533,4 +542,30 @@ fn the_defaults_come_back_and_leave_the_amounts() {
             assert_eq!(restored.clamped(), restored, "a default that fits");
         }
     }
+}
+
+#[test]
+fn the_card_is_looked_at_once_and_before_an_engine_is_loaded() {
+    let looks = Arc::new(AtomicUsize::new(0));
+    let (count, check) = (looks.clone(), checker());
+    let (sender, notices) = channel();
+    let host = StemHost::with_loader(
+        Box::new(|_| panic!("nothing may be loaded")),
+        Arc::new(move |kind| {
+            count.fetch_add(1, Ordering::Relaxed);
+            check(kind)
+        }),
+        move |notice| sender.send(notice).unwrap(),
+    );
+    for kind in [EngineKind::Vulkan, EngineKind::Cuda] {
+        assert_eq!(host.check_card(kind), None);
+        host.check_card(kind);
+        assert_eq!(
+            notices.recv_timeout(Duration::from_secs(10)),
+            Ok(Notice::Card)
+        );
+        assert_eq!(host.check_card(kind), Some(checker()(kind)));
+    }
+    assert_eq!(looks.load(Ordering::Relaxed), 2);
+    assert!(!host.has_worker());
 }

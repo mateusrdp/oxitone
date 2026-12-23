@@ -14,9 +14,21 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// Values each plugin can publish.
 pub const VALUES_PER_PLUGIN: usize = 4;
 
+/// Channels per plugin whose levels are kept from one chain to the next.
+/// Those beyond start as if nothing had been kept.
+const KEPT_CHANNELS: usize = 64;
+
+/// A channel's levels, under the key of its position; 0 for none.
+#[derive(Default)]
+struct Kept {
+    key: AtomicU32,
+    levels: [AtomicU32; 2],
+}
+
 /// The published values of one pipeline's plugins, by catalogue index.
 pub struct Meters {
     slots: Box<[AtomicU32]>,
+    kept: Box<[Kept]>,
 }
 
 impl std::fmt::Debug for Meters {
@@ -31,6 +43,9 @@ impl Meters {
         Arc::new(Meters {
             slots: (0..plugins * VALUES_PER_PLUGIN)
                 .map(|_| AtomicU32::new(0.0f32.to_bits()))
+                .collect(),
+            kept: (0..plugins * KEPT_CHANNELS)
+                .map(|_| Kept::default())
                 .collect(),
         })
     }
@@ -73,6 +88,31 @@ impl MeterWriter {
     /// processor or one before it; 0 if none.
     pub fn last(&self, index: usize) -> f32 {
         self.meters.read(self.base / VALUES_PER_PLUGIN, index)
+    }
+
+    fn kept_channels(&self) -> &[Kept] {
+        let start = self.base / VALUES_PER_PLUGIN * KEPT_CHANNELS;
+        &self.meters.kept[start..start + KEPT_CHANNELS]
+    }
+
+    /// Keeps the two levels of channel `channel`, whose position has the key
+    /// `key`, for the chain after this one. Safe on the audio thread.
+    pub fn keep(&self, channel: usize, key: u32, levels: [f32; 2]) {
+        if let Some(kept) = self.kept_channels().get(channel) {
+            for (slot, level) in kept.levels.iter().zip(levels) {
+                slot.store(level.to_bits(), Ordering::Relaxed);
+            }
+            kept.key.store(key, Ordering::Relaxed);
+        }
+    }
+
+    /// The levels last kept for a position, by this processor or one before.
+    pub fn kept(&self, key: u32) -> Option<[f32; 2]> {
+        let kept = self
+            .kept_channels()
+            .iter()
+            .find(|k| k.key.load(Ordering::Relaxed) == key)?;
+        Some([0, 1].map(|i| f32::from_bits(kept.levels[i].load(Ordering::Relaxed))))
     }
 
     /// Publishes `value` as slot `index` (below [`VALUES_PER_PLUGIN`]; a

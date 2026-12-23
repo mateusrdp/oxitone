@@ -35,6 +35,7 @@ export component ParamRow inherits HorizontalLayout {
     Slider {
         horizontal-stretch: 1;
         enabled: root.enabled;
+        accessible-label: root.label;
         minimum: root.minimum;
         maximum: root.maximum;
         step: root.step;

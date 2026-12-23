@@ -138,7 +138,7 @@ component ThresholdMeter inherits Rectangle {
     Text {
         x: 6px;
         y: parent.height - self.height - 4px;
-        text: "Input  " + Math.round(root.level * 10) / 10 + " dB";
+        text: "Input  " + (root.level <= root.minimum ? "silent" : Math.round(root.level * 10) / 10 + " dB");
         font-size: 10px;
         // Fixed: the bar is dark in both themes.
         color: #e6e8ec;

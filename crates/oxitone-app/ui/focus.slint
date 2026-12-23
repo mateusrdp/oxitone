@@ -1,0 +1,29 @@
+import { Palette } from "std-widgets.slint";
+
+// Lets the keyboard reach what is not a standard control. It lies over its
+// parent, shows a ring while it has the focus, and is chosen with Space or
+// Enter. Mouse clicks go to the parent's own touch area.
+export component Chooser inherits FocusScope {
+    in property <length> radius: 6px;
+    // How far outside the parent the ring lies.
+    in property <length> outside;
+    callback chosen();
+
+    key-pressed(event) => {
+        if event.text == " " || event.text == Key.Return {
+            root.chosen();
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        x: -root.outside;
+        y: -root.outside;
+        width: root.width + 2 * root.outside;
+        height: root.height + 2 * root.outside;
+        border-width: 2px;
+        border-radius: root.radius + root.outside;
+        border-color: root.has-focus ? Palette.accent-background : transparent;
+    }
+}

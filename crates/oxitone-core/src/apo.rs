@@ -22,6 +22,7 @@
 use std::f64::consts::{FRAC_1_SQRT_2, LN_2, SQRT_2};
 use std::fmt::Write;
 
+use oxitone_dsp::parametric::MAX_GAIN_DB;
 use oxitone_dsp::{FilterKind, ParametricBand, ParametricSettings};
 
 /// Default Q where the file gives none and the type has no fixed Q.
@@ -55,6 +56,7 @@ pub fn import(text: &str) -> Result<Import, ImportError> {
     let mut settings = ParametricSettings::default();
     let mut warnings = Vec::new();
     let mut found = false;
+    let mut preamp_line = 0;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 
     for (index, raw) in text.lines().enumerate() {
@@ -78,13 +80,21 @@ pub fn import(text: &str) -> Result<Import, ImportError> {
             "preamp" => match rest.split_whitespace().next().and_then(parse_decimal) {
                 Some(db) => {
                     settings.preamp_db += db;
+                    preamp_line = index + 1;
                     found = true;
                 }
                 None => warn("Preamp without a gain".into()),
             },
             "filter" => match parse_filter(rest) {
                 Ok((band, notes)) => {
-                    settings.bands.push(band);
+                    let held = band.clamped();
+                    if held != band {
+                        warn(format!(
+                            "out of range, limited to {} Hz, {} dB, Q {}",
+                            held.freq, held.gain_db, held.q
+                        ));
+                    }
+                    settings.bands.push(held);
                     found = true;
                     notes.into_iter().for_each(&mut warn);
                 }
@@ -92,6 +102,14 @@ pub fn import(text: &str) -> Result<Import, ImportError> {
             },
             _ => warn(format!("unsupported directive {directive:?} ignored")),
         }
+    }
+    let held = settings.preamp_db.clamp(-MAX_GAIN_DB, MAX_GAIN_DB);
+    if held != settings.preamp_db {
+        warnings.push(Warning {
+            line: preamp_line,
+            message: format!("preamp out of range, limited to {held} dB"),
+        });
+        settings.preamp_db = held;
     }
     if found {
         Ok(Import { settings, warnings })

@@ -196,6 +196,9 @@ pub trait BiquadPlugin: Send + Sync + 'static {
 
     fn designer(sample_rate: f64) -> Self::Designer;
 
+    /// Settings from a file, held to their ranges.
+    fn clamped(settings: Self::Settings) -> Self::Settings;
+
     /// Active stages for one channel group.
     fn stages(designer: &Self::Designer, settings: &Self::Settings) -> Vec<Coefficients>;
 
@@ -205,6 +208,21 @@ pub trait BiquadPlugin: Send + Sync + 'static {
         let _ = value;
         Err(SettingsError::NoMigration(from))
     }
+}
+
+/// Settings of a plugin that has had only one settings version.
+pub(crate) fn decode<S: DeserializeOwned>(
+    info: &PluginInfo,
+    version: u32,
+    value: Value,
+) -> Result<S, SettingsError> {
+    if version > info.settings_version {
+        return Err(SettingsError::Newer {
+            found: version,
+            supported: info.settings_version,
+        });
+    }
+    Ok(serde_json::from_value(value)?)
 }
 
 /// Registers a [`BiquadPlugin`] as a [`Plugin`].
@@ -247,7 +265,7 @@ impl<P: BiquadPlugin> Plugin for Biquad<P> {
             }
             v => P::migrate(v, value)?,
         };
-        Ok(Box::new(serde_json::from_value::<P::Settings>(value)?))
+        Ok(Box::new(P::clamped(serde_json::from_value(value)?)))
     }
 
     fn accepts(&self, settings: &dyn PluginSettings) -> bool {
@@ -434,6 +452,13 @@ impl Registry {
 
     pub fn get(&self, id: &str) -> Option<&dyn Plugin> {
         self.iter().find(|p| p.info().id == id)
+    }
+
+    /// The plugin at a catalogue index, which orders and controllers hold.
+    pub(crate) fn at(&self, index: usize) -> &dyn Plugin {
+        self.iter()
+            .nth(index)
+            .expect("orders hold registry indices")
     }
 
     /// Position of a plugin in registration order.
