@@ -3,6 +3,8 @@ import { Live } from "live.slint";
 export global TransferUi {
     // Axis span in dB, the same as the renderer's.
     in property <float> span: 60;
+    // The window moved to a screen of another scale: the curve has to be drawn anew.
+    callback rescaled();
 }
 
 // Transfer curve with the live operating point: `level-slot` carries the
@@ -16,6 +18,11 @@ export component TransferView inherits Rectangle {
     property <float> gain: Live.streaming ? Live.read(gain-slot, animation-tick()) : 0;
     property <float> in-x: Math.clamp((level + TransferUi.span) / TransferUi.span, 0, 1);
     property <float> out-y: Math.clamp(-(level + gain) / TransferUi.span, 0, 1);
+
+    property <float> pixels: self.width / 1phx;
+    changed pixels => {
+        TransferUi.rescaled();
+    }
 
     width: 240px;
     height: 240px;

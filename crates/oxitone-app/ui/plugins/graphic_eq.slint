@@ -6,6 +6,8 @@ export global GraphicEqUi {
     // one-way binding, and later pushes from Rust would not show.
     in-out property <[float]> gains;
     in property <[string]> labels: [];
+    // The same for screen readers.
+    in property <[string]> names: [];
     in-out property <float> preamp;
     in-out property <int> range: 12;
     callback set-gain(int, float);
@@ -16,37 +18,54 @@ export global GraphicEqUi {
     callback checkpoint();
 }
 
+// One column. Its content asks for no width, so that all 33 fit into the
+// smallest window.
 component BandSlider inherits VerticalLayout {
     in property <string> label;
+    in property <string> name;
     in property <float> range;
     in-out property <float> value;
     callback changed(float);
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
     spacing: 2px;
-    alignment: stretch;
 
     Text {
+        min-width: 0px;
+        preferred-width: 0px;
         text: Math.round(slider.value * 10) / 10;
         font-size: 10px;
         horizontal-alignment: center;
         color: Palette.foreground;
     }
 
-    slider := Slider {
-        orientation: vertical;
+    Rectangle {
+        min-width: 0px;
+        preferred-width: 0px;
         vertical-stretch: 1;
-        minimum: -root.range;
-        maximum: root.range;
-        value <=> root.value;
-        step: 0.5;
-        changed(v) => {
-            root.changed(v);
-        }
-        released => {
-            GraphicEqUi.checkpoint();
+
+        slider := Slider {
+            width: 20px;
+            height: parent.height;
+            accessible-label: root.name;
+            orientation: vertical;
+            minimum: -root.range;
+            maximum: root.range;
+            value <=> root.value;
+            step: 0.5;
+            changed(v) => {
+                root.changed(v);
+            }
+            released => {
+                GraphicEqUi.checkpoint();
+            }
         }
     }
 
     Text {
+        min-width: 0px;
+        preferred-width: 0px;
         text: root.label;
         font-size: 10px;
         horizontal-alignment: center;
@@ -69,6 +88,7 @@ export component View inherits VerticalLayout {
 
         BandSlider {
             label: "Pre";
+            name: "Preamp";
             range: 24;
             value <=> GraphicEqUi.preamp;
             changed(v) => {
@@ -81,7 +101,9 @@ export component View inherits VerticalLayout {
         }
 
         for gain[index] in GraphicEqUi.gains: BandSlider {
-            label: GraphicEqUi.labels[index];
+            // Narrow columns have no room for every label.
+            label: root.width > 800px || Math.mod(index, 2) == 0 ? GraphicEqUi.labels[index] : "";
+            name: GraphicEqUi.names[index];
             range: GraphicEqUi.range;
             value <=> gain;
             changed(v) => {
@@ -101,6 +123,7 @@ export component View inherits VerticalLayout {
         }
 
         SpinBox {
+            accessible-label: "Range in dB";
             minimum: 3;
             maximum: 24;
             value <=> GraphicEqUi.range;

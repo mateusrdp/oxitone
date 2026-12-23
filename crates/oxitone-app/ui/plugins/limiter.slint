@@ -1,4 +1,5 @@
-import { CheckBox, ComboBox, Palette } from "std-widgets.slint";
+import { CheckBox } from "std-widgets.slint";
+import { Choice } from "../choice.slint";
 import { MeterStrip } from "../meter.slint";
 import { ParamRow } from "../param_row.slint";
 
@@ -73,23 +74,12 @@ export component View inherits VerticalLayout {
     if LimiterUi.advanced: VerticalLayout {
         spacing: 6px;
 
-        HorizontalLayout {
-            spacing: 8px;
-
-            Text {
-                width: 130px;
-                text: "Lookahead";
-                vertical-alignment: center;
-                color: Palette.foreground;
-            }
-
-            ComboBox {
-                model: LimiterUi.lookaheads;
-                current-index <=> LimiterUi.lookahead;
-                selected => {
-                    LimiterUi.set-lookahead(self.current-index);
-                }
-                accessible-label: "Lookahead";
+        Choice {
+            label: "Lookahead";
+            model: LimiterUi.lookaheads;
+            index <=> LimiterUi.lookahead;
+            chosen(i) => {
+                LimiterUi.set-lookahead(i);
             }
         }
 

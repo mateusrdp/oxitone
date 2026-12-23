@@ -7,16 +7,15 @@ use oxitone_dsp::GraphicSettings;
 use oxitone_dsp::graphic::NOMINAL_CENTRES;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use super::{Editor, PluginUi};
+use super::{Editor, PluginUi, rounded};
 use crate::ui::history::Control;
 use crate::ui::{GraphicEqUi, MainWindow};
 
 pub struct GraphicEqView;
 
-/// Sliders move in 0.1 dB steps, which keeps saved profiles readable.
-fn round_tenth(v: f32) -> f64 {
-    (f64::from(v) * 10.0).round() / 10.0
-}
+/// A dragged slider moves continuously, and only the arrow keys go by the
+/// slider's own step. A tenth keeps saved profiles readable.
+const STEP_DB: f64 = 0.1;
 
 fn label(freq: f64) -> SharedString {
     if freq >= 1000.0 {
@@ -35,12 +34,19 @@ impl PluginUi for GraphicEqView {
         let ui = window.global::<GraphicEqUi>();
         let labels: Vec<SharedString> = NOMINAL_CENTRES.iter().map(|&f| label(f)).collect();
         ui.set_labels(ModelRc::new(VecModel::from(labels)));
+        let name = |&f: &f64| match f >= 1000.0 {
+            true => slint::format!("{} kHz", f / 1000.0),
+            false => slint::format!("{f} Hz"),
+        };
+        ui.set_names(ModelRc::new(VecModel::from_iter(
+            NOMINAL_CENTRES.iter().map(name),
+        )));
         ui.on_set_gain({
             let editor = editor.clone();
             move |band, gain| {
                 editor.adjust::<GraphicSettings>(Control::new("gain", band), |s| {
                     if let Some(g) = s.gains_db.get_mut(band as usize) {
-                        *g = round_tenth(gain);
+                        *g = rounded(gain, STEP_DB);
                     }
                 });
             }
@@ -49,7 +55,7 @@ impl PluginUi for GraphicEqView {
             let editor = editor.clone();
             move |preamp| {
                 editor.adjust::<GraphicSettings>(Control::new("preamp", 0), |s| {
-                    s.preamp_db = round_tenth(preamp)
+                    s.preamp_db = rounded(preamp, STEP_DB)
                 })
             }
         });

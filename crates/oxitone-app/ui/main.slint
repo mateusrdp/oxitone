@@ -1,4 +1,5 @@
 import { Button, CheckBox, ComboBox, LineEdit, Switch, Palette, VerticalBox } from "std-widgets.slint";
+import { Chooser } from "focus.slint";
 import { PluginView } from "plugins/views.slint";
 
 export { Curves } from "curve.slint";
@@ -13,7 +14,8 @@ export struct PluginItem {
     has-view: bool,
 }
 
-export enum NameAction { none, create, rename, duplicate }
+// What the bar under the profiles asks for.
+enum ProfileBar { none, create, rename, duplicate, delete }
 
 // Host state shared by every plugin: pipeline, device, profiles, plugin
 // list and channel groups. Plugin-specific state lives in each plugin's
@@ -186,6 +188,50 @@ component Caption inherits Label {
     opacity: 0.75;
 }
 
+// Asks for a profile's name. Made anew for every question, so that nothing typed
+// for one is left for the next.
+component NameBar inherits HorizontalLayout {
+    in property <string> question;
+    in property <string> action;
+    in property <string> suggestion;
+    callback named(string);
+    callback cancelled();
+    spacing: 8px;
+
+    Label {
+        text: root.question;
+    }
+
+    name := LineEdit {
+        horizontal-stretch: 1;
+        text: root.suggestion;
+        accessible-label: root.question;
+        init => {
+            self.focus();
+            self.select-all();
+        }
+        accepted(text) => {
+            root.named(text);
+        }
+    }
+
+    Button {
+        text: root.action;
+        primary: true;
+        enabled: name.text != "";
+        clicked => {
+            root.named(name.text);
+        }
+    }
+
+    Button {
+        text: "Cancel";
+        clicked => {
+            root.cancelled();
+        }
+    }
+}
+
 component PipelineTab inherits Rectangle {
     in property <string> title;
     in property <bool> active;
@@ -194,6 +240,19 @@ component PipelineTab inherits Rectangle {
     height: 32px;
     border-radius: 6px;
     background: active ? Palette.accent-background : transparent;
+    accessible-role: tab;
+    accessible-label: root.title;
+    accessible-item-selected: root.active;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    Chooser {
+        outside: 3px;
+        chosen => {
+            root.clicked();
+        }
+    }
 
     Text {
         text: root.title;
@@ -224,6 +283,18 @@ component PluginRow inherits Rectangle {
     background: dragging ? Palette.alternate-background : selected ? Palette.selection-background.with-alpha(0.3) : touch.has-hover ? Palette.foreground.with-alpha(0.05) : transparent;
     drop-shadow-blur: dragging ? 8px : 0px;
     drop-shadow-color: Palette.foreground.with-alpha(0.25);
+    accessible-role: list-item;
+    accessible-label: root.item.name;
+    accessible-item-selected: root.selected;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    Chooser {
+        chosen => {
+            root.clicked();
+        }
+    }
 
     touch := TouchArea {
         property <bool> moved-away;
@@ -268,11 +339,12 @@ component PluginRow inherits Rectangle {
             text: root.item.name;
             horizontal-stretch: 1;
             vertical-alignment: center;
-            opacity: root.item.bypassed ? 0.5 : 1;
+            opacity: !root.item.bypassed ? 1 : root.selected ? 0.8 : 0.6;
         }
 
         Switch {
             checked: !root.item.bypassed;
+            accessible-label: root.item.name;
             toggled => {
                 root.bypass(!self.checked);
             }
@@ -353,14 +425,23 @@ export component MainWindow inherits Window {
     min-height: 620px;
     background: Palette.background;
 
-    property <NameAction> name-action: NameAction.none;
+    property <ProfileBar> bar: ProfileBar.none;
+    property <string> profile: Host.profiles[Host.profile-index];
+    property <int> tab: Host.tab;
+
+    // An open question is about the profile that was shown when it was asked.
+    changed profile => {
+        self.bar = ProfileBar.none;
+    }
+    changed tab => {
+        self.bar = ProfileBar.none;
+    }
 
     function open-manual() {
         if !Platform.open-url(Host.manual-url) {
             Host.manual-unavailable();
         }
     }
-    property <bool> confirm-delete;
 
     // Forces the scheme of the std widgets and every Palette colour;
     // `unknown` follows the desktop again.
@@ -404,6 +485,7 @@ export component MainWindow inherits Window {
                     ComboBox {
                         min-width: 160px;
                         model: ["Follow system", "Light", "Dark"];
+                        accessible-label: "Appearance";
                         current-index <=> Host.color-scheme-index;
                         selected => {
                             Host.set-color-scheme(self.current-index);
@@ -555,6 +637,7 @@ export component MainWindow inherits Window {
 
                 Switch {
                     checked <=> Host.enabled;
+                    accessible-label: "Processing";
                     toggled => {
                         Host.set-enabled(self.checked);
                     }
@@ -596,6 +679,7 @@ export component MainWindow inherits Window {
                 ComboBox {
                     min-width: 320px;
                     model: Host.devices;
+                    accessible-label: "Device";
                     current-index <=> Host.device-index;
                     selected => {
                         Host.select-device(self.current-index);
@@ -621,6 +705,7 @@ export component MainWindow inherits Window {
                 ComboBox {
                     min-width: 320px;
                     model: Host.profiles;
+                    accessible-label: "Profile";
                     current-index <=> Host.profile-index;
                     selected => {
                         Host.select-profile(self.current-index);
@@ -630,21 +715,21 @@ export component MainWindow inherits Window {
                 Button {
                     text: "New…";
                     clicked => {
-                        root.name-action = NameAction.create;
+                        root.bar = ProfileBar.create;
                     }
                 }
 
                 Button {
                     text: "Rename…";
                     clicked => {
-                        root.name-action = NameAction.rename;
+                        root.bar = ProfileBar.rename;
                     }
                 }
 
                 Button {
                     text: "Duplicate…";
                     clicked => {
-                        root.name-action = NameAction.duplicate;
+                        root.bar = ProfileBar.duplicate;
                     }
                 }
 
@@ -652,7 +737,7 @@ export component MainWindow inherits Window {
                     text: "Delete";
                     enabled: Host.profiles.length > 1;
                     clicked => {
-                        root.confirm-delete = true;
+                        root.bar = ProfileBar.delete;
                     }
                 }
 
@@ -661,57 +746,74 @@ export component MainWindow inherits Window {
                 }
             }
 
-            if root.name-action != NameAction.none || root.confirm-delete: Rectangle {
+            if root.bar != ProfileBar.none: Rectangle {
                 background: Palette.alternate-background;
                 border-radius: 6px;
 
-                HorizontalLayout {
+                VerticalLayout {
                     padding: 8px;
-                    spacing: 8px;
 
-                    if root.confirm-delete: Label {
-                        text: "Delete the profile \"" + Host.profiles[Host.profile-index] + "\"?";
-                        horizontal-stretch: 1;
-                    }
-
-                    if root.confirm-delete: Button {
-                        text: "Delete";
-                        primary: true;
-                        clicked => {
-                            root.confirm-delete = false;
-                            Host.delete-profile();
+                    if root.bar == ProfileBar.create: NameBar {
+                        question: "New profile name";
+                        action: "Create";
+                        suggestion: "";
+                        named(name) => {
+                            root.bar = ProfileBar.none;
+                            Host.create-profile(name);
+                        }
+                        cancelled => {
+                            root.bar = ProfileBar.none;
                         }
                     }
 
-                    if root.name-action != NameAction.none: Label {
-                        text: root.name-action == NameAction.create ? "New profile name"
-                            : root.name-action == NameAction.rename ? "Rename to" : "Duplicate as";
+                    if root.bar == ProfileBar.rename: NameBar {
+                        question: "Rename to";
+                        action: "Rename";
+                        suggestion: root.profile;
+                        named(name) => {
+                            root.bar = ProfileBar.none;
+                            Host.rename-profile(name);
+                        }
+                        cancelled => {
+                            root.bar = ProfileBar.none;
+                        }
                     }
 
-                    if root.name-action != NameAction.none: name := LineEdit {
-                        horizontal-stretch: 1;
-                        text: root.name-action == NameAction.create ? "" : Host.profiles[Host.profile-index];
-                        init => {
-                            self.focus();
-                            self.select-all();
+                    if root.bar == ProfileBar.duplicate: NameBar {
+                        question: "Duplicate as";
+                        action: "Duplicate";
+                        suggestion: root.profile;
+                        named(name) => {
+                            root.bar = ProfileBar.none;
+                            Host.duplicate-profile(name);
                         }
-                        accepted(text) => {
-                            if root.name-action == NameAction.create {
-                                Host.create-profile(text);
-                            } else if root.name-action == NameAction.rename {
-                                Host.rename-profile(text);
-                            } else {
-                                Host.duplicate-profile(text);
+                        cancelled => {
+                            root.bar = ProfileBar.none;
+                        }
+                    }
+
+                    if root.bar == ProfileBar.delete: HorizontalLayout {
+                        spacing: 8px;
+
+                        Label {
+                            text: "Delete the profile \"" + root.profile + "\"?";
+                            horizontal-stretch: 1;
+                        }
+
+                        Button {
+                            text: "Delete";
+                            primary: true;
+                            clicked => {
+                                root.bar = ProfileBar.none;
+                                Host.delete-profile();
                             }
-                            root.name-action = NameAction.none;
                         }
-                    }
 
-                    Button {
-                        text: "Cancel";
-                        clicked => {
-                            root.name-action = NameAction.none;
-                            root.confirm-delete = false;
+                        Button {
+                            text: "Cancel";
+                            clicked => {
+                                root.bar = ProfileBar.none;
+                            }
                         }
                     }
                 }
@@ -793,6 +895,7 @@ export component MainWindow inherits Window {
 
                     ComboBox {
                         model: ["Linked", "By role", "Individual"];
+                        accessible-label: "Channels";
                         enabled: Host.layout-known;
                         current-index <=> Host.grouping-index;
                         selected => {
@@ -802,6 +905,7 @@ export component MainWindow inherits Window {
 
                     ComboBox {
                         model: Host.groups;
+                        accessible-label: "Channel group";
                         enabled: Host.groups.length > 1;
                         current-index <=> Host.group-index;
                         selected => {

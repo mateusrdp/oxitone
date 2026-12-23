@@ -13,28 +13,14 @@ use oxitone_core::plugins::{
 use oxitone_dsp::dynamics::Curve;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use super::{Editor, PluginUi};
-use crate::ui::history::Control;
-use crate::ui::{CompressorUi, MainWindow, transfer};
+use super::{Editor, PluginUi, chosen, position, rounded};
+use crate::ui::{CompressorUi, MainWindow, TransferUi, transfer};
 
 #[derive(Default)]
 pub struct CompressorView {
     /// Curve, make-up and scale of the image shown, so that edits which do
     /// not move the curve draw nothing.
     drawn: Cell<Option<(Curve, f32, f32)>>,
-}
-
-/// Rounds to a multiple of `step`, so saved profiles stay readable.
-fn rounded(value: f32, step: f64) -> f64 {
-    (f64::from(value) / step).round() * step
-}
-
-/// Edits one setting, held to its range, as one adjustable control.
-fn adjust(editor: &Editor, name: &'static str, f: impl FnOnce(&mut CompressorSettings)) {
-    editor.adjust::<CompressorSettings>(Control::new(name, 0), |s| {
-        f(s);
-        *s = s.clamped();
-    });
 }
 
 fn amount_label(amount: Amount) -> SharedString {
@@ -50,14 +36,6 @@ fn detector_label(detector: Detector) -> SharedString {
         Detector::Rms => "RMS (loudness)".into(),
         Detector::Peak => "Peak".into(),
     }
-}
-
-/// The item `index` of a choice stands for.
-fn chosen<T: Copy>(all: &[T], index: i32) -> Option<T> {
-    usize::try_from(index)
-        .ok()
-        .and_then(|i| all.get(i))
-        .copied()
 }
 
 impl CompressorView {
@@ -114,34 +92,33 @@ impl PluginUi for CompressorView {
                 }
             }
         });
-        ui.on_set_threshold({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "threshold", |s| s.threshold_db = rounded(v, 0.5))
-        });
-        ui.on_set_ratio({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "ratio", |s| s.ratio = rounded(v, 0.1))
-        });
-        ui.on_set_knee({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "knee", |s| s.knee_db = rounded(v, 0.5))
-        });
-        ui.on_set_attack({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "attack", |s| s.attack_ms = rounded(v, 0.1))
-        });
-        ui.on_set_release({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "release", |s| s.release_ms = rounded(v, 10.0))
-        });
-        ui.on_set_sidechain({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "sidechain", |s| s.sidechain_hz = rounded(v, 1.0))
-        });
-        ui.on_set_makeup({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "make-up", |s| s.makeup_db = rounded(v, 0.5))
-        });
+        ui.on_set_threshold(
+            editor.slider("threshold", 0.5, |s: &mut CompressorSettings, v| {
+                s.threshold_db = v
+            }),
+        );
+        ui.on_set_ratio(editor.slider("ratio", 0.1, |s: &mut CompressorSettings, v| s.ratio = v));
+        ui.on_set_knee(editor.slider("knee", 0.5, |s: &mut CompressorSettings, v| s.knee_db = v));
+        ui.on_set_attack(
+            editor.slider("attack", 0.1, |s: &mut CompressorSettings, v| {
+                s.attack_ms = v
+            }),
+        );
+        ui.on_set_release(
+            editor.slider("release", 10.0, |s: &mut CompressorSettings, v| {
+                s.release_ms = v
+            }),
+        );
+        ui.on_set_sidechain(
+            editor.slider("sidechain", 1.0, |s: &mut CompressorSettings, v| {
+                s.sidechain_hz = v
+            }),
+        );
+        ui.on_set_makeup(
+            editor.slider("make-up", 0.5, |s: &mut CompressorSettings, v| {
+                s.makeup_db = v
+            }),
+        );
         ui.on_set_auto_makeup({
             let editor = editor.clone();
             move |on| {
@@ -164,6 +141,10 @@ impl PluginUi for CompressorView {
                 }
             }
         });
+        window.global::<TransferUi>().on_rescaled({
+            let editor = editor.clone();
+            move || editor.refresh()
+        });
         ui.on_checkpoint(move || editor.checkpoint());
     }
 
@@ -180,8 +161,7 @@ impl PluginUi for CompressorView {
         ui.set_sidechain(s.sidechain_hz as f32);
         ui.set_makeup(s.makeup_gain_db());
         ui.set_auto_makeup(s.auto_makeup);
-        let detector = Detector::ALL.iter().position(|&d| d == s.detector);
-        ui.set_detector(detector.unwrap_or_default() as i32);
+        ui.set_detector(position(&Detector::ALL, &s.detector));
         self.show_derived(window, s);
     }
 
@@ -189,17 +169,5 @@ impl PluginUi for CompressorView {
         if let Some(s) = settings.as_any().downcast_ref::<CompressorSettings>() {
             self.show_derived(window, s);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_choice_outside_the_list_is_nothing() {
-        assert_eq!(chosen(&Amount::ALL, 2), Some(Amount::Strong));
-        assert_eq!(chosen(&Amount::ALL, 3), None);
-        assert_eq!(chosen(&Amount::ALL, -1), None);
     }
 }
