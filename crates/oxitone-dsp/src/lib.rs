@@ -14,6 +14,7 @@ pub mod denoise;
 pub mod denormals;
 pub mod dynamics;
 pub mod graphic;
+pub mod guard;
 mod linalg;
 pub mod loudness;
 pub mod noise;
