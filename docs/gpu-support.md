@@ -84,6 +84,8 @@ If it hangs, stop it with Ctrl+C. What it found until then is in the file, and i
 
 Open an issue with the template [Graphics card report](https://github.com/mateusrdp/oxitone/issues/new?template=graphics-card-report.yml) and attach the file. A report of a card that works is as welcome as one of a card that does not.
 
+The app shows a warning for every card that is not in the list `TESTED` in `crates/oxitone-stems/src/cards.rs`. A card is added there, by the PCI numbers in the report, once the report is complete, the self-test passed at every window, and an hour of playing (step 4 below) had no late hop.
+
 ## Reading the report
 
 **Cards.** All cards, with the one that was used. `buffers up to` should be at least 221 MiB: with less, the 7.8 s window fails with "out of memory", however much memory the card has.

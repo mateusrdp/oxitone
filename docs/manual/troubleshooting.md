@@ -54,6 +54,6 @@ While a pipeline is on you will see `oxitone_output` (OxiTone Output) and `oxito
 
 **Applications still play directly to the device.** Make sure the output pipeline is on. Applications that pin their own output device (in their settings, or with `pavucontrol`) bypass the default; move them to OxiTone Output.
 
-**Import skipped lines.** OxiTone lists every skipped line with the reason; see [Equalizer APO and AutoEQ presets](equalizer-apo.md#supported-lines).
+**Import skipped or limited lines.** OxiTone lists every such line with the reason; see [Equalizer APO and AutoEQ presets](equalizer-apo.md#supported-lines).
 
 **A profile does not load.** OxiTone shows the error and stays on the current profile. A file edited by hand must be valid JSON; profiles from newer OxiTone versions load with the sections this version understands, and the others are kept.

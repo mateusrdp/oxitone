@@ -4,7 +4,7 @@ Each entry records the decision, the alternatives considered and the reason.
 
 ## D1: native Rust biquads, not LSP LV2 equalizers
 - **Decision:** write the equalizer DSP natively in Rust (`oxitone-dsp`).
-- **Alternatives:** host the LSP equalizer LV2 plugins that EasyEffects uses.
+- **Alternatives:** host the LSP equalizer LV2 plugins.
 - **Reason:** LSP's equalizers exist only in mono, stereo, LR and MS variants and cap at 32 bands. OxiTone needs arbitrary channel counts, per-group settings and an unlimited number of parametric bands. A biquad cascade is small, well understood and easy to make SIMD-parallel across channels. The plugin interface still allows LV2-backed plugins later.
 
 ## D2: development environment differs from the target
@@ -58,7 +58,7 @@ Each entry records the decision, the alternatives considered and the reason.
 ## D12: one `pw_filter` per pipeline, through a thin unsafe wrapper
 - **Decision:** `DspFilter` wraps `pw_filter` directly through `pipewire-sys`. It registers two listeners with separate user data: state events on the main loop touch only `StatusData`, and `process` on the data loop touches only `RtData`. The filter is created with `RT_PROCESS`, MAP_BUFFERS DSP ports and ProcessLatency 0.
 - **Alternatives:** `pw_stream` pairs (two nodes and two negotiations per pipeline); waiting for a safe API in pipewire-rs.
-- **Reason:** one node per pipeline with N in/out ports matches EasyEffects' proven graph, and keeps all unsafe FFI in one module.
+- **Reason:** one node per pipeline with N in/out ports is negotiated and scheduled once per cycle, shows as one box in graph tools, and keeps all unsafe FFI in one module.
 
 ## D13: graph changes coalesced by core sync, then reconciled idempotently
 - **Decision:** callbacks record changes and request a `core.sync`. The reply triggers a single reconciliation that diffs the desired graph against the objects OxiTone owns.
@@ -303,8 +303,8 @@ Each entry records the decision, the alternatives considered and the reason.
 
 ## D52: the virtual source is a `support.null-audio-sink` with `media.class = Audio/Source/Virtual`
 - **Decision:** "OxiTone Input" (`oxitone_input`) is created like the output's sink, through the `adapter` factory with `factory.name = support.null-audio-sink`, but with `media.class = Audio/Source/Virtual`, `audio.position` from the capture device, `node.virtual = true` and `monitor.channel-volumes = true`. The input chain links into its `input_*` ports; apps record from its `capture_*` ports, which PipeWire flags as monitor ports. The filter stays passive (D16).
-- **Alternatives:** a `pw_stream` or a second filter as the source; EasyEffects' extra properties `monitor.passthrough`, `node.group`/`node.link-group` and `priority.session = 0`.
-- **Reason:** this is what EasyEffects' `pw_node_manager.cpp` does for its source, and it reuses the output's tested creation, layout and teardown path. `monitor.channel-volumes` makes the source's own volume apply to what apps record. The link groups serve EasyEffects' own stream routing, and OxiTone sets the default instead (D54). A passive filter keeps the capture device idle until an app records from OxiTone Input: turning the input pipeline on does not start the microphone. Verified: with nothing recording, the device, the chain and OxiTone Input were idle; an app recording from OxiTone Input started all three, and the +12 dB profile measured +12.00 dB.
+- **Alternatives:** a `pw_stream` or a second filter as the source; the extra properties `monitor.passthrough`, `node.group`/`node.link-group` and `priority.session = 0`.
+- **Reason:** it reuses the output's tested creation, layout and teardown path, and the session manager treats the node as an ordinary microphone. `monitor.channel-volumes` makes the source's own volume apply to what apps record. The link groups serve programs that route streams themselves, and OxiTone sets the default instead (D54). A passive filter keeps the capture device idle until an app records from OxiTone Input: turning the input pipeline on does not start the microphone. Verified: with nothing recording, the device, the chain and OxiTone Input were idle; an app recording from OxiTone Input started all three, and the +12 dB profile measured +12.00 dB.
 
 ## D53: input devices are sources only; feedback is impossible by construction
 - **Decision:** the input pipeline accepts nodes of class `Audio/Source` or `Audio/Source/Virtual` whose name does not start with `oxitone_`; the output pipeline accepts `Audio/Sink` nodes with the same name rule. The selector, a device pinned in `state.json` and the default metadata all pass through this one predicate. Sink monitors are never offered, including real sinks' monitors. `Audio/Duplex` nodes are left out of both, as before.
@@ -313,7 +313,7 @@ Each entry records the decision, the alternatives considered and the reason.
 
 ## D54: OxiTone Input becomes the configured default source while on
 - **Decision:** as for the output (D14, D37), a running input pipeline makes `oxitone_input` the configured default source once its whole path is linked, follows real-device defaults as its target, and hands the default back to the target when it is turned off or at quit. The hand-back at quit now happens only while OxiTone holds the default (for both pipelines), so a pipeline that is off never overwrites the user's choice. The input pipeline stays opt-in: `input.enabled` defaults to false in `state.json`.
-- **Alternatives:** leaving the default alone, so users pick "OxiTone Input" in each app (EasyEffects' model, which moves streams itself); moving recording streams with `target.object`.
+- **Alternatives:** leaving the default alone, so users pick "OxiTone Input" in each app; moving recording streams with `target.object`.
 - **Reason:** turning the input on is the user's explicit choice, so every app that records from the default (calls, browsers, recorders) should get the processed microphone, and the same mental model as the output applies. Taking the default rather than moving streams needs no per-stream bookkeeping, and WirePlumber moves existing recordings itself. Verified: a recording app followed OxiTone Input across layout changes, and turning the input off moved the default back to the device, which then measured the unprocessed level.
 
 ## D55: Input tab and tray items
@@ -449,7 +449,7 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Decision:** the device selector offers "Follow active device", "Follow system default" and the devices. Following the active device, the target is the device WirePlumber would make the default if OxiTone's node were not there, by WirePlumber's own rules: the effective default while it names a real device; otherwise the most recent configured default that is present and whose card route is not unplugged (`Route` parameter `available` is not `no`), then the current target, then the highest-`priority.session` available device. Each pipeline keeps that history in memory (16 entries), from the configured default seen at startup and every real device the configured default changes to. The hand-back at quit or when turned off writes the most recent choice, even if it is unplugged. It is the default: `state.json` stores `follow` (`active` or `default`) next to `device`, and a missing `follow` means `active`. A device chosen in the app falls back to following the active device while it is missing (D36 followed the system default).
 - **Problem (issue #24):** OxiTone holds the configured default, so WirePlumber's effective default is always OxiTone's node and its own device choice never shows. "Follow system default" therefore stayed on whatever device was the default at startup and ignored headphones being plugged in or reconnected.
 - **Alternatives:**
-  - Not taking the default and moving streams with `target.object`, as EasyEffects does: per-stream bookkeeping, rejected in D14.
+  - Not taking the default and moving streams with `target.object`: per-stream bookkeeping, rejected in D14.
   - Reading WirePlumber's state file for its history: private to WirePlumber, and its format differs between 0.4 and 0.5.
   - Persisting OxiTone's history in `state.json`: the configured default already carries the most recent choice across restarts, because the hand-back writes it. Older choices are lost at restart, which matters only when the most recent one is unavailable.
   - Mapping an old `"device": null` to "Follow system default": that value was written by every install that never chose a device, so it did not express a choice, and the new behaviour is what such users expect.
@@ -1073,3 +1073,55 @@ Window, shifts, hop, lookahead and crossfade are settings (D132). The rest of th
 - **Decision:** `--software` runs the Vulkan engine on lavapipe. The app goes on refusing it.
 - **Alternatives:** no such check, since it says nothing about AMD's or Intel's compilers; a CI job (the weights must not be stored, D155, and a run takes minutes).
 - **Reason:** it is the only second driver available to the project. It works: see `docs/performance.md`, "Report for other graphics cards (M20)".
+
+## D169: samples that are not finite or beyond +60 dBFS become silence at the chain's input
+- **Decision:** the filter's input copy replaces every sample that is NaN, infinite or outside ±1000 by 0, before any plugin sees it.
+- **Alternatives:** a reset in each plugin whose state went bad (the equalizers cannot tell cheaply, and each new plugin would need it); clamping (a stream of 1000s is still a blast); a check after the chain (the state is already spoilt).
+- **Reason:** one NaN from any application silenced both equalizers until the chain was rebuilt, and 1e38 left the graphic EQ at +340 dB for seconds.
+- **Consequence:** ordinary audio is bit-identical. It costs 0.1 µs per quantum on two channels.
+
+## D170: an object that the server refuses is asked for five times, then not until the graph changes
+- **Decision:** `Owned` counts refusals in a row. After `MAX_FAILURES` it waits for a change of the graph, which is an event of its own.
+- **Alternatives:** a pause between tries (a timer); giving up for good (a server that recovers would need a restart of OxiTone).
+- **Reason:** without a limit, a lasting refusal repeated as fast as the server answered: a million lines of log in five seconds.
+
+## D171: *Calibrate* adds a tenth to the shortest hop
+- **Decision:** the user chose it. A calibrated hop is the shortest that the slowest passes allow, plus 10 %, the same margin as in the warning and its offer.
+- **Alternatives:** the warning alone waits for 10 % (a later warning); leaving it.
+- **Reason:** a hop with nothing to spare was called too slow seconds after it had been set, though no hop was late.
+- **Consequence:** somewhat more delay after calibrating. The measured hops and delays are in `docs/performance.md`.
+
+## D172: when a chain is rebuilt, each channel group keeps its own auto gain
+- **Decision:** the user chose it. `AutoGainProcessor` keeps loudness and gain for each channel position next to its meters, and a new chain starts every group from those of its channels. A position that the old chain did not have starts from the first group's.
+- **Alternatives:** the first group's gain for all, as before.
+- **Reason:** with separate groups, a change of rate, layout or order made the others jump.
+- **Declined at the same time:** cancelling each channel's own device volume (D64). It would undo a balance that somebody set on the device.
+
+## D173: equalizer settings are held to the ranges of the view
+- **Decision:** `ParametricSettings` and `GraphicSettings` are limited when a profile is read, and an Equalizer APO import says which line was limited.
+- **Alternatives:** wider limits for files than for the view (the view could then not show what is heard).
+- **Reason:** `Gain 5000 dB` was imported without a word and silenced the output.
+- **Consequence:** a profile edited by hand to more than ±24 dB sounds different. The app never wrote one, except from an import.
+
+## D174: untested graphics cards are warned about, from a list in the code
+- **Decision:** `cards.rs` holds `TESTED`, by the PCI numbers of maker and model. For any other card, the view shows a warning with the card's name and a button to the CPU engine, before the engine is loaded and as long as it is chosen. The card is looked up when the view of stem removal is first opened, on a thread of its own. CUDA's cards are read from `/sys` and `/proc`.
+- **Alternatives:** blocking such cards (no reports would ever come in, D144); asking CUDA for its cards (loads it into every program start); a dialog (easily clicked away, and gone when it matters).
+- **Reason:** the user wanted something clearly visible that does not block.
+- **Consequence:** with several Nvidia cards, one untested card is enough for the warning, because OxiTone does not know which one CUDA takes.
+
+## D175: standard controls carry the names, and one element gives focus to the rest
+- **Decision:** what is not a standard control (tabs, plugin rows, knobs) contains a `Chooser`: a `FocusScope` with a visible ring, chosen with Space or Enter. Every control has an `accessible-label`. Focusing a knob selects its band, and the arrow keys turn it.
+- **Alternatives:** standard tabs and lists of Slint (neither allows the drag to reorder nor a switch in each row).
+- **Reason:** no plugin could be chosen without a mouse, and screen readers had no names to read.
+- **Consequence:** in the band table's knobs, the arrow keys turn the knob; elsewhere in the view they nudge the selected band as before.
+
+## D176: a value typed into the band table counts when the field is left
+- **Decision:** leaving a field applies what was typed, as Enter does. An unchanged field applies nothing, so it adds no undo step.
+- **Alternatives:** putting the old value back on leaving.
+- **Reason:** the field went on showing 500 Hz while the band stayed at 110.
+
+## D177: credits are checked, and the notices are made when a package is built
+- **Decision:** `packaging/notices.py check` compares `docs/Credits.md` with the direct dependencies in the manifests, licence included, and runs in CI. `notices.py write` collects the licence files of everything linked in from Cargo's downloads, and each package carries the result as `NOTICES.rust`.
+- **Alternatives:** `cargo-about` or `cargo-deny` (another tool to build in each of three containers, for what 150 lines do); a notices file in the repository (out of date with the next `cargo update`).
+- **Reason:** the MIT, BSD and Apache licences of 463 libraries ask for their notices, and the packages had only two.
+- **Consequence:** building a package needs Python 3.

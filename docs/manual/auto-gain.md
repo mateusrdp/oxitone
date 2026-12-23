@@ -30,7 +30,7 @@ While the [noise gate](noise-gate.md) is closed, auto gain holds its gain, so pa
 
 ## Channels
 
-Channels in one [group](channel-groups.md) share a gain. With grouping **By role** or **Individual**, each group is brought to its own target, which changes the balance between speakers; **Linked** keeps it. A subwoofer channel is not measured.
+Channels in one [group](channel-groups.md) share a gain. With grouping **By role** or **Individual**, each group is brought to its own target, which changes the balance between speakers; **Linked** keeps it. When the device, its rate or the order of the plugins changes, each group goes on with the gain it had. A subwoofer channel is not measured.
 
 ## Volume
 

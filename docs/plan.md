@@ -28,9 +28,9 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M20 | done, as far as it needs no AMD or Intel card (decisions D166 to D168); the rest is for someone who has one, see `docs/gpu-support.md` |
 | M21 | done (measured live on one Nvidia card with null sinks; listening is open) |
 | M22 | done: a change of the graph's rate is noticed at once (measured live with null sinks under PipeWire 1.6.12) |
-| M23 | planned: full code review, a warning on untested hardware, credits, and the README and documentation brought up to date |
+| M23 | done: full code review (`docs/review.md`), a warning on untested graphics cards, credits, and the README and documentation brought up to date (decisions D169 to D177) |
 
-Order of the open work: M23, then the listening tests; see the end of this page.
+Order of the open work: the listening tests; see the end of this page.
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -117,7 +117,7 @@ Met by (under Xvfb with PipeWire 1.0.5 and WirePlumber 0.4.17; the capture devic
 - **Layouts:** mono (`module-remap-source channels=1`) and stereo capture both measured +12.00 dB. Switching the default source between them recreated the virtual source with the new layout, and an app recording from the default source followed it each time.
 - **Sample rate:** with `clock.force-rate` 96000 and back, each chain was rebuilt for the new rate and both still measured +12 / +6 dB.
 - **No feedback** (D53): the unit test `devices_exclude_own_nodes_and_monitors`, and live with `pw-link -l` after each step: setting the default source to `oxitone_output.monitor`, `speakers.monitor` and `mic.monitor`, writing `oxitone_output` and `oxitone_input` straight into the default metadata, and pinning OxiTone's nodes, a sink as input and a source as output in `state.json`. The input chain was only ever fed by TestMic or MonoMic, the output chain only fed Speakers, and the selectors listed only TestMic (input) and the two real sinks (output).
-- **UI:** the Input tab shows its own device, profile, plugins, groups and curve; each tab keeps its selected plugin. Profiles created and deleted on the Input tab showed in the tray at once, and a tray pick for Input left the Output tab untouched.
+- **UI:** the Input tab shows its own device, profile, plugins, groups and curve; each tab kept its selected plugin (since D123, changing the tab selects the first plugin that is on). Profiles created and deleted on the Input tab showed in the tray at once, and a tray pick for Input left the Output tab untouched.
 - **Tray** over `com.canonical.dbusmenu`: the Input check item turned the pipeline off and on (0 dB, then +12 dB), and the "Input profile" items switched profiles with the right check marks.
 - **Quit** from the tray, and SIGTERM, removed all four nodes and handed both defaults back; with the input off, quitting left the user's default source alone.
 - **Idle:** see `docs/performance.md`.
@@ -653,3 +653,5 @@ On the user's desktop, with a real sound card. Nobody has listened to stem remov
 7. A 5.1 film with vocals removed, if there are speakers for it.
 8. Four stems against six (M21): vocals, drums and bass removed from the same songs. Also a quiet, steady tone (a held organ or synthesizer note) with other removed: the four-stem network leaves tiny steps in it that the six-stem one does not (`docs/performance.md`, "Four stems").
 9. Changing the model while a song plays, both ways, and "Restore defaults".
+10. *Calibrate* (M23): the shorter delay it leaves, for five minutes or more on each engine. The status must not say that the hop is too slow, and the original must not come through.
+11. Auto gain with grouping "By role" (M23), if there are speakers for it: no jump in any group when the rate, the device's layout or the order of the plugins changes.

@@ -6,8 +6,8 @@ OxiTone has two independent pipelines. Each has its own switch, device, profile,
 
 | Pipeline | Path | On by default |
 |---|---|---|
-| Output | applications → **OxiTone Output** (virtual sink) → equalizers → your output device | yes |
-| Input | your microphone → equalizers → **OxiTone Input** (virtual source) → applications | no |
+| Output | applications → **OxiTone Output** (virtual sink) → plugins → your output device | yes |
+| Input | your microphone → plugins → **OxiTone Input** (virtual source) → applications | no |
 
 ## The Output and Input tabs
 
@@ -36,10 +36,10 @@ A pipeline that is off never changes the system default.
 
 ## Latency and processing
 
-The equalizers add no latency: they are IIR filters processed in place within PipeWire's cycle. [Noise reduction](noise-reduction.md) and the [limiter](limiter.md) delay the sound while they are on, and OxiTone reports that delay to PipeWire. Changes to settings fade in over 10 ms, so moving a slider or switching a profile does not click.
+The equalizers add no latency: they are IIR filters processed in place within PipeWire's cycle. [Noise reduction](noise-reduction.md), the [limiter](limiter.md) and above all [stem removal](stem-removal.md) delay the sound while they are on, and OxiTone reports that delay to PipeWire. Changes to settings fade in over 10 ms, so moving a slider or switching a profile does not click.
 
 The two pipelines can never feed each other: neither uses OxiTone's own nodes or a sink monitor as its device.
 
 ## The device status line
 
-Next to the device selector, OxiTone shows where audio goes, for example *Playing to Speakers · 2 channels (FL,FR)* or *Recording from USB Microphone · 1 channel (MONO)*. The channel list is the device's layout, which the [channel groups](channel-groups.md) work with.
+Next to the device selector, OxiTone shows where audio goes, for example *Playing to Speakers · 2 channels (FL,FR)* or *Recording from USB Microphone · 1 channel (MONO)*. Without any device it says *No output device* or *No input device*. The channel list is the device's layout, which the [channel groups](channel-groups.md) work with.

@@ -84,6 +84,9 @@ packaging/build-appimage.sh [VERSION]       # dist/*.AppImage{,.zsync} (APPIMAGE
 packaging/build-site.sh dist/ site/ KEYID https://mateusrdp.github.io/oxitone
 packaging/test-repo.sh BASE_URL WRONG_KEY.asc   # in a clean debian:sid or fedora container
 packaging/next-version.sh minor             # next version from the tags
+packaging/notices.py check                  # docs/Credits.md against the manifests, as in CI
 ```
+
+Every package carries `docs/Credits.md` and the licences of all linked Rust libraries, which `packaging/notices.py` (Python 3) collects while building (D177). After adding a dependency, add it to `docs/Credits.md`.
 
 `VERSION` is stamped into `Cargo.toml` and the metainfo (`packaging/set-version.sh`); commit neither change.

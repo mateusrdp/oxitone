@@ -44,7 +44,7 @@ Point at the small **i** next to a control to see what it does and what it costs
 | **Lookahead** | How much music after a passage the network hears before that passage is played | Quality where one pass meets the next | Delay, exactly as much as you add. No load |
 | **Crossfade** | How long one pass takes to blend into the next, inside the lookahead | Less audible seams between passes | A trace of quality. No delay, no load |
 
-- **Calibrate** measures your computer while music plays and sets the shortest hop that it can keep up with: the least delay, at the highest load.
+- **Calibrate** measures your computer while music plays and sets the shortest hop that it can keep up with, plus a tenth to spare: nearly the least delay, at a high load. It takes 100 passes, which is 25 seconds of music on CUDA and 50 on Vulkan with the default hops.
 - **Restore defaults** puts these five settings back to the best values found for the chosen engine and model. The amounts stay.
 
 The defaults are a window of 5 s, one shift, 0.1 s of lookahead, 0.05 s of crossfade, and a hop of 0.25 s on CUDA, 0.5 s on Vulkan and 1.05 s on the CPU, for both models.
@@ -66,6 +66,8 @@ When you switch it on, the last moment of the music is heard a second time, beca
 ### Graphics cards
 
 OxiTone has been tested on one graphics card, an Nvidia GeForce RTX 3080 Ti. Nobody has tried any other, so nobody knows whether stem removal works there. Trying does no harm to your music: the engine is checked before you hear it, and if it calculates wrongly or does not start, the original plays and the reason is shown. A graphics driver that hangs cannot be ruled out, so save your work before the first try. The CPU engine does not use the graphics card.
+
+With such a card, OxiTone shows a warning with the card's name above the controls, before anything is loaded. **Use the CPU engine** next to it changes to the processor, which is the better tested way, though it was measured on one processor only and needs a fast one. You can also ignore the warning and go on. The same button appears when there is no usable card at all.
 
 If you have another card, a report helps, whether it works or not: [Stem removal on graphics cards](../gpu-support.md) says how to make one.
 
