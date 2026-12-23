@@ -3,7 +3,7 @@
 //! Burn picks its kernels by speed and never checks what they return, and on
 //! some cards the fastest one is wrong (D127).
 
-use crate::{Engine, Error, Result, STEMS, Separator, StemAudio, TRAINED_WINDOW};
+use crate::{Engine, Error, Model, Result, Separator, StemAudio, TRAINED_WINDOW};
 
 /// Largest accepted error of a stem. CUDA stays below 1.5e-4 and Vulkan below
 /// 1e-7; the faulty kernel gives 1.8e-3 at 7.8 s and 3e-3 at 2 s.
@@ -53,12 +53,12 @@ pub fn signature(stems: &[StemAudio]) -> Vec<f32> {
         .collect()
 }
 
-/// The largest error of a stem's channel, as a root mean square.
-pub fn error(found: &[f32], expected: &[f32]) -> f32 {
+/// The largest error of one of the channels, as a root mean square.
+pub fn error(found: &[f32], expected: &[f32], channels: usize) -> f32 {
     if found.len() != expected.len() || found.is_empty() {
         return f32::INFINITY;
     }
-    let channel = found.len() / (2 * STEMS.len());
+    let channel = found.len() / channels;
     let errors = found.chunks(channel).zip(expected.chunks(channel));
     let errors = errors.map(|(found, expected)| {
         let squares = found.iter().zip(expected).map(|(a, b)| (a - b).powi(2));
@@ -74,23 +74,29 @@ pub fn error(found: &[f32], expected: &[f32]) -> f32 {
 }
 
 /// Fails if the engine is wrong. Its first pass also tunes it for the window.
-pub fn check<E: Engine>(separator: &mut Separator<E>, window: usize) -> Result<f32> {
-    let expected = stored(window)
+pub fn check<E: Engine>(separator: &mut Separator<E>, model: Model, window: usize) -> Result<f32> {
+    let expected = stored(model, window)
         .ok_or_else(|| Error::Engine(format!("no stored result for {window} frames")))?;
     let [left, right] = signal(window);
-    let error = error(&signature(&separator.separate(&left, &right)?), &expected);
+    let found = signature(&separator.separate(&left, &right)?);
+    let error = error(&found, &expected, 2 * model.stems().len());
     match error <= LIMIT {
         true => Ok(error),
         false => Err(Error::SelfTest(error)),
     }
 }
 
-fn stored(window: usize) -> Option<Vec<f32>> {
-    let bytes: &[u8] = match window {
-        88_200 => include_bytes!("selftest/88200.f32"),
-        132_300 => include_bytes!("selftest/132300.f32"),
-        220_500 => include_bytes!("selftest/220500.f32"),
-        TRAINED_WINDOW => include_bytes!("selftest/343980.f32"),
+fn stored(model: Model, window: usize) -> Option<Vec<f32>> {
+    use Model::{FourStems, SixStems};
+    let bytes: &[u8] = match (model, window) {
+        (SixStems, 88_200) => include_bytes!("selftest/htdemucs_6s/88200.f32"),
+        (SixStems, 132_300) => include_bytes!("selftest/htdemucs_6s/132300.f32"),
+        (SixStems, 220_500) => include_bytes!("selftest/htdemucs_6s/220500.f32"),
+        (SixStems, TRAINED_WINDOW) => include_bytes!("selftest/htdemucs_6s/343980.f32"),
+        (FourStems, 88_200) => include_bytes!("selftest/htdemucs/88200.f32"),
+        (FourStems, 132_300) => include_bytes!("selftest/htdemucs/132300.f32"),
+        (FourStems, 220_500) => include_bytes!("selftest/htdemucs/220500.f32"),
+        (FourStems, TRAINED_WINDOW) => include_bytes!("selftest/htdemucs/343980.f32"),
         _ => return None,
     };
     let values = bytes.as_chunks::<4>().0.iter();
@@ -112,7 +118,7 @@ impl Noise {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::WINDOWS;
+    use crate::{STEMS, WINDOWS};
 
     fn stems(error: f32) -> Vec<StemAudio> {
         let stem = |scale: f32| {
@@ -129,22 +135,27 @@ mod tests {
 
     #[test]
     fn an_error_in_every_third_sample_is_found_at_its_size() {
+        const CHANNELS: usize = 2 * STEMS.len();
         let good = signature(&stems(0.0));
-        assert_eq!(error(&good, &good), 0.0);
-        let found = error(&signature(&stems(0.01)), &good);
+        assert_eq!(error(&good, &good, CHANNELS), 0.0);
+        let found = error(&signature(&stems(0.01)), &good, CHANNELS);
         let actual = 0.01 / 3f32.sqrt();
         assert!(
             (found / actual - 1.0).abs() < 0.4,
             "{found} instead of {actual}"
         );
-        assert_eq!(error(&signature(&stems(f32::NAN)), &good), f32::INFINITY);
+        let silent = signature(&stems(f32::NAN));
+        assert_eq!(error(&silent, &good, CHANNELS), f32::INFINITY);
     }
 
     #[test]
     fn there_is_a_stored_result_for_every_window() {
-        for window in WINDOWS {
-            let stored = stored(window).unwrap();
-            assert_eq!(stored.len(), window.div_ceil(BLOCK) * 2 * STEMS.len());
+        for model in Model::ALL {
+            for window in WINDOWS {
+                let stored = stored(model, window).unwrap();
+                let blocks = window.div_ceil(BLOCK);
+                assert_eq!(stored.len(), blocks * 2 * model.stems().len());
+            }
         }
     }
 }

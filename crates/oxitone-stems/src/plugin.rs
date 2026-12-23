@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Amounts, EngineKind, Engines, Error, Event, Link, Loader, Pair, SAMPLE_RATE, SHIFT_RANGE,
-    STEMS, Settings, StemProcessor, StemRemover, StreamFormat, Timing, WINDOWS,
+    Amounts, EngineKind, Engines, Error, Event, Link, Loader, Model, Pair, SAMPLE_RATE,
+    SHIFT_RANGE, STEMS, Settings, StemProcessor, StemRemover, StreamFormat, Timing, WINDOWS,
 };
 
 /// PipeWire's default for its largest block. Longer ones work, and take from
@@ -29,6 +29,7 @@ const MAX_BLOCK: usize = 2048;
 #[serde(default)]
 pub struct StemSettings {
     pub engine: EngineKind,
+    pub model: Model,
     pub window_s: f64,
     pub hop_s: f64,
     pub lookahead_s: f64,
@@ -37,7 +38,8 @@ pub struct StemSettings {
     pub remove: Removal,
 }
 
-/// How much of each stem is removed, from 0 to 1.
+/// How much of each stem is removed, from 0 to 1. Those that the model does
+/// not have are kept for one that does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Removal {
@@ -72,15 +74,17 @@ impl Removal {
 impl Default for StemSettings {
     /// Vulkan, because it runs without a toolkit and its first start is shorter.
     fn default() -> Self {
-        Self::for_engine(EngineKind::Vulkan)
+        Self::defaults(EngineKind::Vulkan, Model::default())
     }
 }
 
 impl StemSettings {
-    pub fn for_engine(engine: EngineKind) -> Self {
-        let settings = Settings::new(engine);
+    /// The best values found for an engine and a model, with nothing removed.
+    pub fn defaults(engine: EngineKind, model: Model) -> Self {
+        let settings = Settings::new(engine, model);
         Self {
             engine,
+            model,
             window_s: settings.window as f64 / f64::from(SAMPLE_RATE),
             hop_s: settings.hop_s,
             lookahead_s: settings.lookahead_s,
@@ -88,6 +92,20 @@ impl StemSettings {
             shifts: settings.shifts,
             remove: Removal::default(),
         }
+    }
+
+    /// Back to the defaults of the chosen engine and model, amounts aside.
+    pub fn restored(&self) -> Self {
+        Self {
+            remove: self.remove,
+            ..Self::defaults(self.engine, self.model)
+        }
+    }
+
+    /// Whether anything is removed that the model can tell apart.
+    pub fn removes(&self) -> bool {
+        let amounts = self.remove.amounts();
+        amounts[..self.model.stems().len()].iter().any(|a| *a > 0.0)
     }
 
     fn window(&self) -> usize {
@@ -109,6 +127,7 @@ impl StemSettings {
         let room = (window - shifted) as f64 / f64::from(SAMPLE_RATE) - lookahead_s - 0.03;
         Self {
             engine: self.engine,
+            model: self.model,
             window_s: (window as f64 / f64::from(SAMPLE_RATE) * 10.0).round() / 10.0,
             hop_s: self.hop_s.clamp(0.05, room.min(3.0)),
             lookahead_s,
@@ -122,6 +141,7 @@ impl StemSettings {
         let held = self.clamped();
         Settings {
             engine: held.engine,
+            model: held.model,
             window: held.window(),
             hop_s: held.hop_s,
             lookahead_s: held.lookahead_s,

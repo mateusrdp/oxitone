@@ -1,7 +1,7 @@
 use demucs_core::dsp::cac::cac_data_to_complex;
 use demucs_core::dsp::stft::Stft;
 
-use crate::{Result, STEMS};
+use crate::Result;
 
 const N_FFT: usize = 4096;
 const HOP: usize = N_FFT / 4;
@@ -58,7 +58,7 @@ impl<E: Engine> Separator<E> {
     }
 
     /// Separates one 44.1 kHz window at its own length, without padding it to
-    /// the trained one. Stems come in the order of [`STEMS`].
+    /// the trained one. Stems come in the order of [`Model::stems`](crate::Model::stems).
     pub fn separate(&mut self, left: &[f32], right: &[f32]) -> Result<Vec<StemAudio>> {
         assert_eq!(left.len(), right.len(), "channels differ in length");
         let samples = left.len();
@@ -94,7 +94,7 @@ impl<E: Engine> Separator<E> {
                 }
                 Ok(audio)
             });
-        let mut stems = Vec::with_capacity(STEMS.len());
+        let mut stems = Vec::new();
         while let (Some(left), Some(right)) = (channels.next(), channels.next()) {
             stems.push(StemAudio {
                 left: left?,

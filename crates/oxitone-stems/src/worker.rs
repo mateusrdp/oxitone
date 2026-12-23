@@ -10,8 +10,8 @@ use crate::resample::Blocks;
 use crate::ring::{Ring, load};
 use crate::wake::Wake;
 use crate::{
-    Engine, EngineKind, Error, Hops, Link, Result, STEM_CHANNELS, Separator, Settings,
-    StemProcessor, StreamFormat, Timing,
+    Engine, EngineKind, EngineSpec, Error, Hops, Link, Result, Separator, Settings, StemProcessor,
+    StreamFormat, Timing,
 };
 
 /// More than the longest delay, window and hop together.
@@ -27,8 +27,8 @@ const THREAD_NAME: &str = "stems";
 /// do not bring it on reliably.
 const VULKAN_SETTLING: usize = 30;
 
-/// Loads an engine for a window in frames. Called on the worker's thread.
-pub type Loader = Box<dyn FnMut(EngineKind, usize) -> Result<Box<dyn Engine>> + Send>;
+/// Loads an engine. Called on the worker's thread.
+pub type Loader = Box<dyn FnMut(EngineSpec) -> Result<Box<dyn Engine>> + Send>;
 
 /// What the worker reports, on its own thread.
 #[derive(Debug)]
@@ -67,7 +67,7 @@ struct Desk {
     settings: Option<Settings>,
     link: Option<Link>,
     /// The engine whose stems the audio thread hears or waits for.
-    running: Option<(EngineKind, usize)>,
+    running: Option<EngineSpec>,
 }
 
 struct Control {
@@ -137,7 +137,7 @@ impl StemRemover {
     /// is freed and the original plays without a delay.
     ///
     /// The old settings stay in use until the new ones are ready, unless the
-    /// stream, engine or window changes: then the original plays meanwhile, at
+    /// stream, engine, model or window changes: then the original plays meanwhile, at
     /// the new delay. The same settings again load an engine that failed.
     pub fn update(&self, link: Option<Link>, settings: Option<Settings>) -> Result<Option<Timing>> {
         let mut desk = self.control.desk();
@@ -151,7 +151,7 @@ impl StemRemover {
             desk.link = link;
             desk.running = None;
         }
-        let engine = settings.map(|settings| (settings.engine, settings.window));
+        let engine = settings.map(|settings| settings.spec());
         let mut original = desk.running != engine;
         if original {
             desk.running = None;
@@ -260,8 +260,7 @@ pub fn is_engine_thread() -> bool {
 }
 
 struct LoadedEngine {
-    kind: EngineKind,
-    window: usize,
+    spec: EngineSpec,
     separator: Separator<Box<dyn Engine>>,
 }
 
@@ -367,16 +366,19 @@ impl Worker {
             return Ok(());
         };
         let timing = Timing::new(format, &settings)?;
-        let loaded = |e: &LoadedEngine| (e.kind, e.window) == (settings.engine, settings.window);
-        if !self.engine.as_ref().is_some_and(loaded) {
+        let spec = settings.spec();
+        if self
+            .engine
+            .as_ref()
+            .is_none_or(|engine| engine.spec != spec)
+        {
             self.stream = None;
             // First, because two engines may not fit on the card.
             self.unload();
             (self.events)(Event::Loading(settings.engine));
             self.engine = Some(LoadedEngine {
-                kind: settings.engine,
-                window: settings.window,
-                separator: Separator::new((self.loader)(settings.engine, settings.window)?),
+                spec,
+                separator: Separator::new((self.loader)(spec)?),
             });
             self.settling = match settings.engine {
                 EngineKind::Vulkan => VULKAN_SETTLING,
@@ -442,7 +444,7 @@ impl Worker {
         if desk.generation != self.seen {
             return;
         }
-        desk.running = Some((stream.settings.engine, stream.settings.window));
+        desk.running = Some(stream.settings.spec());
         let stems = (self.settling == 0).then(|| stream.stems.clone());
         let input = stream.source.input.clone();
         let tap = Tap::original(&stream.timing, input, self.wake.clone());
@@ -551,7 +553,7 @@ impl Stream {
         let run = (timing.delay().div_ceil(unit) + 2).min(timing.longest_run());
         let first = end - ((run + timing.lookahead_units) * unit + timing.resampling) as u64;
         let capacity = 2 * (timing.delay() + timing.hop()) + (run + 1) * unit;
-        let stem_channels = pairs * STEM_CHANNELS;
+        let stem_channels = pairs * timing.stem_channels;
         let mut stream = Self {
             source,
             timing,
@@ -608,7 +610,8 @@ impl Stream {
         let mut audio_44k = Vec::with_capacity(units * self.timing.unit_44k * 2 * pairs);
         self.down.process(&audio, &mut audio_44k)?;
         let run_44k = run * self.timing.unit_44k;
-        let channels = pairs * STEM_CHANNELS;
+        let of_pair = self.timing.stem_channels;
+        let channels = pairs * of_pair;
         let mut stems_44k = vec![0.0; run_44k * channels];
         for (pair, hops) in self.hops.iter_mut().enumerate() {
             let frames = audio_44k.chunks_exact(2 * pairs);
@@ -616,9 +619,9 @@ impl Stream {
                 .flat_map(|frame| [frame[2 * pair], frame[2 * pair + 1]])
                 .collect();
             let stems = hops.advance(separator, &audio, run_44k)?;
-            let stems = stems.as_chunks::<STEM_CHANNELS>().0;
-            for (all, stems) in stems_44k.chunks_exact_mut(channels).zip(stems) {
-                all[pair * STEM_CHANNELS..][..STEM_CHANNELS].copy_from_slice(stems);
+            let frames = stems.chunks_exact(of_pair);
+            for (all, stems) in stems_44k.chunks_exact_mut(channels).zip(frames) {
+                all[pair * of_pair..][..of_pair].copy_from_slice(stems);
             }
         }
         let mut stems = Vec::with_capacity(run * self.timing.unit * channels);

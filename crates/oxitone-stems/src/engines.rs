@@ -1,15 +1,18 @@
 //! Loads the engines. Nothing here runs before the user wants a stem removed,
 //! except for [`prepare_environment`], which only looks at a few paths.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::{Engine, EngineKind, Error, Loader, Result, Separator, selftest};
+#[allow(unused_imports, reason = "unused without an engine")]
+use crate::EngineKind;
+use crate::{Engine, EngineSpec, Error, Loader, Model, Result, Separator, selftest};
 
 /// Where the engines find what they need.
 #[derive(Clone, Debug)]
 pub struct Engines {
-    /// The author's safetensors file.
-    pub weights: PathBuf,
+    /// The author's safetensors file of each model.
+    pub weights: HashMap<Model, PathBuf>,
     /// Keeps tuning results and compiled kernels. Without them the first pass
     /// takes minutes. The first engine loaded in a process decides.
     pub cache: PathBuf,
@@ -19,50 +22,52 @@ pub struct Engines {
 
 impl Engines {
     pub fn loader(self) -> Loader {
-        Box::new(move |kind, window| self.load(kind, window))
+        Box::new(move |spec| self.load(spec))
     }
 
     /// Loads an engine, tunes it for the window and tests it.
-    pub fn load(&self, kind: EngineKind, window: usize) -> Result<Box<dyn Engine>> {
-        let engine = self.load_untested(kind, window)?;
+    pub fn load(&self, spec: EngineSpec) -> Result<Box<dyn Engine>> {
+        let engine = self.load_untested(spec)?;
         let mut separator = Separator::new(engine);
-        selftest::check(&mut separator, window)?;
+        selftest::check(&mut separator, spec.model, spec.window)?;
         Ok(separator.into_engine())
     }
 
-    pub fn load_untested(&self, kind: EngineKind, window: usize) -> Result<Box<dyn Engine>> {
-        match kind {
+    pub fn load_untested(&self, spec: EngineSpec) -> Result<Box<dyn Engine>> {
+        match spec.kind {
             #[cfg(feature = "cuda")]
             EngineKind::Cuda => {
                 gpu::open_cuda()?;
                 gpu::keep_caches(&self.cache);
-                gpu::burn::<burn::backend::Cuda<f32, i32>>(&self.weights()?, Default::default())
+                let weights = self.weights(spec.model)?;
+                gpu::burn::<burn::backend::Cuda<f32, i32>>(&weights, spec.model, Default::default())
             }
             #[cfg(feature = "vulkan")]
             EngineKind::Vulkan => {
                 gpu::keep_caches(&self.cache);
                 let device = gpu::open_vulkan()?;
-                gpu::burn::<burn::backend::Vulkan<f32, i32>>(&self.weights()?, device)
+                let weights = self.weights(spec.model)?;
+                gpu::burn::<burn::backend::Vulkan<f32, i32>>(&weights, spec.model, device)
             }
             #[cfg(feature = "onnx")]
             EngineKind::Cpu => Ok(Box::new(crate::OnnxEngine::new(
-                &self.weights()?,
-                window,
+                &self.weights(spec.model)?,
+                spec.model,
+                spec.window,
                 physical_cores(),
                 self.onnx_runtime.as_deref(),
             )?)),
             #[allow(unreachable_patterns, reason = "depends on the features")]
-            _ => Err(Error::Engine(format!(
-                "{kind:?} is not in this build (window {window})"
-            ))),
+            _ => Err(Error::Engine(format!("{spec:?} is not in this build"))),
         }
     }
 
     #[allow(dead_code, reason = "unused without an engine")]
-    fn weights(&self) -> Result<Vec<u8>> {
-        std::fs::read(&self.weights).map_err(|e| match e.kind() {
+    fn weights(&self, model: Model) -> Result<Vec<u8>> {
+        let path = self.weights.get(&model).ok_or(Error::NoModel)?;
+        std::fs::read(path).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Error::NoModel,
-            _ => Error::Weights(format!("{}: {e}", self.weights.display())),
+            _ => Error::Weights(format!("{}: {e}", path.display())),
         })
     }
 }
@@ -138,7 +143,7 @@ mod gpu {
     use cubecl::config::GlobalConfig;
     use cubecl::config::cache::CacheConfig;
 
-    use crate::{BurnEngine, Engine, Error, Result};
+    use crate::{BurnEngine, Engine, Error, Model, Result};
 
     /// Burn takes its configuration once per process, before its first use.
     pub fn keep_caches(folder: &Path) {
@@ -151,11 +156,15 @@ mod gpu {
         });
     }
 
-    pub fn burn<B: Backend>(weights: &[u8], device: B::Device) -> Result<Box<dyn Engine>>
+    pub fn burn<B: Backend>(
+        weights: &[u8],
+        model: Model,
+        device: B::Device,
+    ) -> Result<Box<dyn Engine>>
     where
         BurnEngine<B>: 'static,
     {
-        Ok(Box::new(BurnEngine::<B>::new(weights, device)?))
+        Ok(Box::new(BurnEngine::<B>::new(weights, model, device)?))
     }
 
     /// Burn panics without the toolkit, so look first. A library that is open

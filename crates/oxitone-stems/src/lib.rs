@@ -1,4 +1,4 @@
-//! Stem separation with HTDemucs (`htdemucs_6s`) on windows of any length.
+//! Stem separation with HTDemucs, with six or four stems, on windows of any length.
 //!
 //! The network runs in an [`Engine`]. The transforms around it are shared, so
 //! engines differ only in how they compute the network.
@@ -7,6 +7,7 @@ mod burn_engine;
 mod calibrate;
 mod engines;
 mod hops;
+mod model;
 #[cfg(feature = "onnx")]
 mod onnx_engine;
 mod plugin;
@@ -23,14 +24,16 @@ mod worker;
 pub use burn_engine::BurnEngine;
 pub use calibrate::PassTimes;
 pub use engines::{Engines, cuda_toolkit, prepare_environment};
-pub use hops::{Hops, STEM_CHANNELS};
+pub use hops::Hops;
+pub use model::Model;
 #[cfg(feature = "onnx")]
 pub use onnx_engine::OnnxEngine;
 pub use plugin::{Notice, Removal, Status, StemHost, StemSettings, StemsPlugin};
 pub use processor::{Amounts, Link, Pair, StemProcessor};
 pub use separator::{Engine, FREQ_BINS, Separator, Spectrum, StemAudio, frames_for};
 pub use settings::{
-    EngineKind, PASS_SHARE, SHIFT_RANGE, Settings, SettingsError, StreamFormat, Timing, WINDOWS,
+    EngineKind, EngineSpec, PASS_SHARE, SHIFT_RANGE, Settings, SettingsError, StreamFormat, Timing,
+    WINDOWS,
 };
 pub use worker::{Event, Loader, StemRemover, is_engine_thread};
 
@@ -39,7 +42,8 @@ pub const SAMPLE_RATE: u32 = 44_100;
 /// The window the model was trained on, in frames.
 pub const TRAINED_WINDOW: usize = demucs_core::TRAINING_LENGTH;
 
-/// The model's outputs, in order.
+/// Every stem there is. Each model's own are the first of these, so a stem has
+/// the same number in all of them.
 pub const STEMS: [&str; 6] = ["drums", "bass", "other", "vocals", "guitar", "piano"];
 
 #[derive(Debug, thiserror::Error)]
