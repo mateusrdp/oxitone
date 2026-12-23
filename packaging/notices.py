@@ -55,8 +55,8 @@ def cargo(*args):
     return done.stdout
 
 
-def metadata():
-    return json.loads(cargo("metadata", "--locked", "--format-version", "1"))
+def metadata(*args):
+    return json.loads(cargo("metadata", "--format-version", "1", *args))
 
 
 def licence(package):
@@ -81,7 +81,7 @@ def check():
     table = text.split("## Libraries", 1)[1]
     rows = re.findall(r"^\| (`[^|]+) \|[^|]*\| ([^|]+) \|", table, re.M)
     named = {name: terms for names, terms in rows for name in re.findall(r"`([^`]+)`", names)}
-    wanted = direct(metadata())
+    wanted = direct(metadata("--locked"))
     faults = [f"{n} ({wanted[n]}) is missing" for n in sorted(wanted.keys() - named.keys())]
     faults += [f"{n} is not a direct dependency" for n in sorted(named.keys() - wanted.keys())]
     faults += [
@@ -108,7 +108,9 @@ def texts(package):
 
 def write(path):
     linked = set()
-    tree = cargo("tree", "--locked", "-p", "oxitone-app", "--target", TARGET,
+    # Not --locked: a build has just stamped its version into Cargo.toml, and the
+    # lock file still has the old one.
+    tree = cargo("tree", "-p", "oxitone-app", "--target", TARGET,
                  "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}")
     for line in tree.splitlines():
         name, version = line.split()[:2]
