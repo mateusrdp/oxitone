@@ -278,7 +278,7 @@ fn a_replacement_carries_on_and_bypass_returns_to_unity() {
 #[test]
 fn a_resumed_instance_starts_from_the_published_levels() {
     let mut engine = stereo(params(-18.0));
-    engine.resume(AutoGainLevels {
+    engine.resume(|_| AutoGainLevels {
         loudness_lufs: -30.0,
         gain_db: 12.0,
     });

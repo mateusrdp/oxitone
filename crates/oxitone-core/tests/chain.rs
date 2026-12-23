@@ -360,3 +360,46 @@ fn profile_apply_timing() {
         }
     }
 }
+
+#[test]
+fn one_broken_sample_does_not_silence_any_plugin() {
+    let registry = Arc::new(Registry::builtin());
+    for bad in [f32::NAN, f32::INFINITY, 1e38] {
+        for kind in PipelineKind::ALL {
+            let mut profile = Profile::flat();
+            for plugin in registry.iter() {
+                let id = plugin.info().id;
+                profile.set_bypassed(&registry, id, false).unwrap();
+            }
+            let bands = ParametricSettings {
+                bands: vec![ParametricBand::new(FilterKind::Bell, 1000.0, 3.0, 1.0)],
+                preamp_db: 0.0,
+            };
+            let id = "parametric_eq";
+            let settings = Box::new(bands);
+            profile
+                .set_group_settings(&registry, id, ALL, settings)
+                .unwrap();
+            let meters = Meters::new(registry.len());
+            let mut controller = ChainController::new(registry.clone(), kind, meters, profile);
+            let mut chain = controller.build(FS, BLOCK, &ChannelLayout::parse("FL,FR"));
+            let mut last = [0.0f32; BLOCK];
+            for block in 0..200 {
+                let mut left: [f32; BLOCK] = std::array::from_fn(|i| {
+                    let t = (block * BLOCK + i) as f64 / FS;
+                    0.3 * (TAU * 300.0 * t).sin() as f32
+                });
+                let mut right = left;
+                if block == 20 {
+                    left[7] = bad;
+                }
+                chain.process(&mut [&mut left, &mut right]);
+                assert!(left.iter().all(|s| s.is_finite() && s.abs() < 10.0));
+                last = left;
+            }
+            let peak = last.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            // Noise reduction takes most of a steady tone away.
+            assert!(kind == PipelineKind::Input || peak > 0.05, "{bad} {peak}");
+        }
+    }
+}

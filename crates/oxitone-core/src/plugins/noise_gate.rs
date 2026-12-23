@@ -10,14 +10,13 @@ use oxitone_dsp::dynamics::{Gate, GateParams};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::groups::Role;
 use crate::handover::{StateReceiver, StateSender, handover};
 use crate::layout::ChannelLayout;
 use crate::meters::MeterWriter;
 use crate::plugin::{
-    ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings, SettingsError,
+    ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings, SettingsError, decode,
 };
-use crate::plugins::partition;
+use crate::plugins::{Grouped, detected, listening};
 use crate::processor::Processor;
 
 /// Meter slot of the level the detector sees, the peak of the quantum in
@@ -139,13 +138,7 @@ impl Plugin for NoiseGate {
         version: u32,
         value: Value,
     ) -> Result<Box<dyn PluginSettings>, SettingsError> {
-        if version > Self::INFO.settings_version {
-            return Err(SettingsError::Newer {
-                found: version,
-                supported: Self::INFO.settings_version,
-            });
-        }
-        let settings: GateSettings = serde_json::from_value(value)?;
+        let settings: GateSettings = decode(&Self::INFO, version, value)?;
         Ok(Box::new(settings.clamped()))
     }
 
@@ -163,13 +156,8 @@ impl Plugin for NoiseGate {
         let (sender, updates) = handover();
         let mut control = Control {
             sample_rate: sample_rate as f32,
-            detects: layout
-                .positions()
-                .iter()
-                .map(|p| Role::of(p) != Role::Lfe)
-                .collect(),
-            // Until a grouping is known, one group of every channel.
-            partition: vec![(0..layout.channels()).collect()],
+            detects: detected(layout),
+            groups: Grouped::new(layout.channels()),
             sender,
         };
         let gates = control.build(initial);
@@ -187,8 +175,7 @@ struct Control {
     sample_rate: f32,
     /// Per channel: whether the detector listens to it (not an LFE).
     detects: Vec<bool>,
-    /// The grouping last seen, kept for a bypass, which carries none.
-    partition: Vec<Vec<usize>>,
+    groups: Grouped,
     sender: StateSender<Vec<Gate>>,
 }
 
@@ -197,36 +184,12 @@ impl Control {
     /// audio thread brings up to date from the one it has (D88).
     fn build(&mut self, settings: ChannelSettings<'_>) -> Vec<Gate> {
         let off = GateSettings::default().params(false);
-        let params: Vec<GateParams> = match settings {
-            ChannelSettings::Groups {
-                groups,
-                channel_group,
-            } if channel_group.len() == self.detects.len() => {
-                self.partition = partition(channel_group);
-                self.partition
-                    .iter()
-                    .map(|members| {
-                        groups
-                            .get(channel_group[members[0]])
-                            .and_then(|s| s.as_any().downcast_ref::<GateSettings>())
-                            .map_or(off, |s| s.params(true))
-                    })
-                    .collect()
-            }
-            // Bypassed, or a grouping that does not fit the layout: the
-            // gate lets everything through, in the grouping it had.
-            _ => vec![off; self.partition.len()],
-        };
         let channels = self.detects.len();
-        self.partition
-            .iter()
-            .zip(params)
+        self.groups
+            .params(settings, off, |s: &GateSettings| s.params(true))
+            .into_iter()
             .map(|(members, params)| {
-                let detect: Vec<usize> = members
-                    .iter()
-                    .copied()
-                    .filter(|&c| self.detects[c])
-                    .collect();
+                let detect = listening(members, &self.detects);
                 Gate::new(self.sample_rate, channels, members, &detect, params)
             })
             .collect()
@@ -253,17 +216,11 @@ impl GateProcessor {
     /// The new gates carry on from the old ones, which return to the
     /// control side to be freed.
     fn adopt(&mut self) {
-        if !self.updates.can_retire() {
-            return;
-        }
-        let Some(mut next) = self.updates.try_recv() else {
-            return;
-        };
-        for gate in next.iter_mut() {
-            gate.inherit(&self.gates);
-        }
-        std::mem::swap(&mut self.gates, &mut *next);
-        self.updates.retire_with(|| Some(next));
+        self.updates.take_over(&mut self.gates, |next, old| {
+            for gate in next {
+                gate.inherit(old);
+            }
+        });
     }
 }
 

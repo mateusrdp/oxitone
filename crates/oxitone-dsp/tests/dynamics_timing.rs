@@ -11,7 +11,7 @@ const FS: f32 = 48_000.0;
 const QUANTUM: usize = 1024;
 const ROUNDS: usize = 3000;
 
-fn params(detector: DetectorMode, sidechain_hz: Option<f32>, lookahead: usize) -> DynamicsParams {
+fn params(detector: DetectorMode, sidechain_hz: Option<f32>) -> DynamicsParams {
     DynamicsParams {
         detector,
         sidechain_hz,
@@ -24,7 +24,6 @@ fn params(detector: DetectorMode, sidechain_hz: Option<f32>, lookahead: usize) -
         },
         attack_s: 0.005,
         release_s: 0.1,
-        lookahead,
         ..DynamicsParams::UNITY
     }
 }
@@ -39,23 +38,15 @@ fn time_per_quantum() {
     println!("quantum {QUANTUM} frames @ {FS} Hz, budget {budget_us:.0} µs");
     oxitone_dsp::denormals::enable_flush_to_zero();
     let cases = [
-        ("peak", params(DetectorMode::Peak, None, 0)),
+        ("peak", params(DetectorMode::Peak, None)),
         (
             "rms + sidechain high-pass",
-            params(DetectorMode::Rms, Some(80.0), 0),
-        ),
-        (
-            "peak + 2 ms lookahead",
-            params(DetectorMode::Peak, None, 96),
-        ),
-        (
-            "rms + high-pass + lookahead",
-            params(DetectorMode::Rms, Some(80.0), 96),
+            params(DetectorMode::Rms, Some(80.0)),
         ),
     ];
     for (name, case) in cases {
         for channels in [2usize, 8] {
-            let mut dynamics = Dynamics::new(FS, &vec![true; channels], 960, case);
+            let mut dynamics = Dynamics::new(FS, &vec![true; channels], case);
             let mut data: Vec<Vec<f32>> = (0..channels)
                 .map(|c| {
                     (0..QUANTUM)

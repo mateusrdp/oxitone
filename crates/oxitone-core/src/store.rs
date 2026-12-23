@@ -386,12 +386,7 @@ impl ProfileStore {
         name: &str,
         profile: &Profile,
     ) -> Result<(), StoreError> {
-        let path = self.profile_path(kind, name)?;
-        let value = profile.to_json().map_err(|source| StoreError::Profile {
-            path: path.clone(),
-            source,
-        })?;
-        write_json(&path, &value)
+        write_profile(&self.profile_path(kind, name)?, profile)
     }
 
     /// Writes a new profile; fails if the name is taken.
@@ -456,10 +451,18 @@ impl ProfileStore {
         if dir.exists() {
             return Ok(false);
         }
-        fs::create_dir_all(&dir).map_err(io_error(&dir))?;
-        for (name, profile) in builtin_profiles(registry, kind) {
-            self.save(kind, name, &profile)?;
+        // Written elsewhere and renamed as a whole: an interrupted first
+        // start would otherwise leave the rest of them missing for good.
+        let partial = dir.with_extension("new");
+        if partial.exists() {
+            fs::remove_dir_all(&partial).map_err(io_error(&partial))?;
         }
+        fs::create_dir_all(&partial).map_err(io_error(&partial))?;
+        for (name, profile) in builtin_profiles(registry, kind) {
+            write_profile(&partial.join(format!("{name}.json")), &profile)?;
+        }
+        fs::rename(&partial, &dir).map_err(io_error(&dir))?;
+        sync_dir(&dir).map_err(io_error(&dir))?;
         Ok(true)
     }
 
@@ -494,6 +497,14 @@ impl ProfileStore {
     }
 }
 
+fn write_profile(path: &Path, profile: &Profile) -> Result<(), StoreError> {
+    let value = profile.to_json().map_err(|source| StoreError::Profile {
+        path: path.to_owned(),
+        source,
+    })?;
+    write_json(path, &value)
+}
+
 fn write_json(path: &Path, value: &Value) -> Result<(), StoreError> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(|source| StoreError::Json {
         path: path.to_owned(),
@@ -504,8 +515,11 @@ fn write_json(path: &Path, value: &Value) -> Result<(), StoreError> {
 }
 
 /// Replaces `path` with `bytes` atomically: readers and crashes see either
-/// the old or the new content, never a partial file.
+/// the old or the new content, never a partial file. A symbolic link stays
+/// one: the file it points to is replaced.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let resolved = fs::canonicalize(path);
+    let path = resolved.as_deref().unwrap_or(path);
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;

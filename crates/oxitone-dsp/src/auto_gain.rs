@@ -291,9 +291,11 @@ impl AutoGain {
         }
     }
 
-    /// Carries on from a gain and loudness published by an earlier instance.
-    pub fn resume(&mut self, levels: AutoGainLevels) {
+    /// Carries on from the gain and loudness that an earlier instance
+    /// published for each group's first channel.
+    pub fn resume(&mut self, levels: impl Fn(usize) -> AutoGainLevels) {
         for group in self.groups.iter_mut().filter(|g| g.params.enabled) {
+            let levels = levels(group.members[0]);
             group.gain_db = levels.gain_db.clamp(-MAX_CUT_DB, group.params.max_boost_db);
             if levels.loudness_lufs > SILENCE_LUFS {
                 let energy = 10f64.powf((f64::from(levels.loudness_lufs) - OFFSET_LUFS) / 10.0);
@@ -384,12 +386,27 @@ impl AutoGain {
         }
     }
 
+    /// The first group's levels.
     pub fn levels(&self) -> AutoGainLevels {
-        let first = self.groups.first();
-        AutoGainLevels {
-            loudness_lufs: first.map_or(f32::NEG_INFINITY, |g| g.window.loudness()),
-            gain_db: first.map_or(0.0, |g| g.gain_db),
-        }
+        let first = self.group_levels().next();
+        first.map_or(
+            AutoGainLevels {
+                loudness_lufs: f32::NEG_INFINITY,
+                gain_db: 0.0,
+            },
+            |(_, levels)| levels,
+        )
+    }
+
+    /// Every group's channels and levels.
+    pub fn group_levels(&self) -> impl Iterator<Item = (&[usize], AutoGainLevels)> {
+        self.groups.iter().map(|g| {
+            let levels = AutoGainLevels {
+                loudness_lufs: g.window.loudness(),
+                gain_db: g.gain_db,
+            };
+            (g.members.as_slice(), levels)
+        })
     }
 }
 

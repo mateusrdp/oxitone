@@ -56,7 +56,7 @@ fn the_static_curve_matches_theory_for_both_detectors() {
             };
             for level in (-60..=0).step_by(2) {
                 let level = level as f32;
-                let mut d = Dynamics::new(FS, &[true], 0, p);
+                let mut d = Dynamics::new(FS, &[true], p);
                 let mut data = vec![square(level, FS as usize)];
                 run(&mut d, &mut data);
                 let measured = db(*data[0].last().unwrap()) - level;
@@ -90,7 +90,7 @@ fn attack_and_release_are_within_5_percent_on_tone_bursts() {
             release_s,
             ..params(-30.0, 4.0, 0.0)
         };
-        let mut d = Dynamics::new(FS, &[true], 0, p);
+        let mut d = Dynamics::new(FS, &[true], p);
         let (quiet, loud) = (-40.0, -10.0);
         let mut settle = vec![square(quiet, 4800)];
         run(&mut d, &mut settle);
@@ -120,7 +120,7 @@ fn a_reference_level_moves_the_curve_with_the_volume() {
         ..params(-26.0, 3.0, 8.0)
     };
     let applied = |volume_db: f32| {
-        let mut d = Dynamics::new(FS, &[true], 0, p);
+        let mut d = Dynamics::new(FS, &[true], p);
         d.set_reference_db(volume_db);
         let level = -12.0 + volume_db;
         let mut data = vec![square(level, FS as usize)];
@@ -140,7 +140,7 @@ fn a_reference_level_moves_the_curve_with_the_volume() {
 fn a_group_serves_its_members_of_a_larger_table() {
     let p = params(-30.0, 4.0, 0.0);
     // Channels 1 and 3 form the group; 3 is its LFE.
-    let mut d = Dynamics::for_group(FS, 4, &[1, 3], &[1], 0, p);
+    let mut d = Dynamics::for_group(FS, 4, &[1, 3], &[1], p);
     let quiet = square(-40.0, 4800);
     let loud = square(-6.0, 4800);
     let mut data = vec![loud.clone(), quiet.clone(), loud.clone(), loud.clone()];
@@ -166,7 +166,7 @@ fn switching_on_does_not_get_ahead_of_the_reduction() {
             makeup_db: 11.2,
             ..params(-32.0, 5.0, 10.0)
         };
-        let mut d = Dynamics::new(FS, &[true], 0, DynamicsParams::UNITY);
+        let mut d = Dynamics::new(FS, &[true], DynamicsParams::UNITY);
         let input = square(-6.0, FS as usize);
         d.set_params(p);
         let mut data = vec![input.clone()];
@@ -181,7 +181,7 @@ fn switching_on_does_not_get_ahead_of_the_reduction() {
 
 #[test]
 fn a_resting_unity_group_leaves_the_audio_bit_identical() {
-    let mut d = Dynamics::new(FS, &[true], 0, DynamicsParams::UNITY);
+    let mut d = Dynamics::new(FS, &[true], DynamicsParams::UNITY);
     let input = square(-6.0, 4800);
     let mut data = vec![input.clone()];
     run(&mut d, &mut data);
@@ -197,7 +197,7 @@ fn a_non_finite_sample_does_not_stick_in_the_detector() {
         ..params(-30.0, 4.0, 0.0)
     };
     for bad in [f32::INFINITY, f32::NAN] {
-        let mut d = Dynamics::new(FS, &[true], 0, p);
+        let mut d = Dynamics::new(FS, &[true], p);
         run(&mut d, &mut [vec![bad; 256]]);
         let tone = square(-6.0, FS as usize);
         run(&mut d, &mut [tone]);
@@ -208,9 +208,9 @@ fn a_non_finite_sample_does_not_stick_in_the_detector() {
 #[test]
 fn a_replaced_group_hands_its_gain_on() {
     let p = params(-30.0, 4.0, 0.0);
-    let mut old = vec![Dynamics::new(FS, &[true], 0, p)];
+    let mut old = vec![Dynamics::new(FS, &[true], p)];
     run(&mut old[0], &mut [square(-6.0, FS as usize)]);
-    let mut next = Dynamics::new(FS, &[true], 0, p);
+    let mut next = Dynamics::new(FS, &[true], p);
     next.inherit(&old);
     let input = square(-6.0, 64);
     let mut data = vec![input.clone()];

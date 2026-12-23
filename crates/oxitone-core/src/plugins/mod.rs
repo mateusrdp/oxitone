@@ -45,7 +45,9 @@ pub use noise_reduction::{
 };
 pub use parametric_eq::ParametricEq;
 
-use crate::plugin::{Biquad, BiquadPlugin, Registry};
+use crate::groups::Role;
+use crate::layout::ChannelLayout;
+use crate::plugin::{Biquad, BiquadPlugin, ChannelSettings, Registry};
 use crate::store::PipelineKind;
 
 pub fn register_builtin(registry: &mut Registry) {
@@ -57,8 +59,7 @@ pub fn register_builtin(registry: &mut Registry) {
     registry.register(Compressor);
     registry.register(Limiter);
     registry.register(NoiseReduction);
-    // Default chain order per pipeline. The planned plugins slot in as in
-    // `claude/plan-dynamics-and-voice.md`. The input chain starts with noise
+    // Default chain order per pipeline. The input chain starts with noise
     // reduction and the gate, so that what comes after never amplifies room
     // noise, and the gate's threshold meets the denoised level.
     registry.place(PipelineKind::Input, NoiseReduction::INFO.id);
@@ -107,8 +108,70 @@ fn set_voice_defaults(registry: &mut Registry) {
     );
 }
 
+/// The grouping of the plugins that run one stage per channel group, on the
+/// control side.
+struct Grouped {
+    channels: usize,
+    /// The channels of each group. Kept for a bypass, which carries none.
+    partition: Vec<Vec<usize>>,
+}
+
+impl Grouped {
+    /// Until a grouping is known, one group of every channel.
+    fn new(channels: usize) -> Self {
+        Grouped {
+            channels,
+            partition: vec![(0..channels).collect()],
+        }
+    }
+
+    /// Each group's channels with its parameters. When bypassed, or if the
+    /// grouping does not fit the layout, every group gets `off`, in the
+    /// grouping it had.
+    fn params<S: 'static, T: Copy>(
+        &mut self,
+        settings: ChannelSettings<'_>,
+        off: T,
+        params: impl Fn(&S) -> T,
+    ) -> Vec<(&[usize], T)> {
+        let each: Vec<T> = match settings {
+            ChannelSettings::Groups {
+                groups,
+                channel_group,
+            } if channel_group.len() == self.channels => {
+                self.partition = partition(channel_group);
+                self.partition
+                    .iter()
+                    .map(|members| {
+                        groups
+                            .get(channel_group[members[0]])
+                            .and_then(|s| s.as_any().downcast_ref::<S>())
+                            .map_or(off, &params)
+                    })
+                    .collect()
+            }
+            _ => vec![off; self.partition.len()],
+        };
+        self.partition.iter().map(Vec::as_slice).zip(each).collect()
+    }
+}
+
+/// Per channel: whether a detector listens to it (not to an LFE).
+fn detected(layout: &ChannelLayout) -> Vec<bool> {
+    layout
+        .positions()
+        .iter()
+        .map(|p| Role::of(p) != Role::Lfe)
+        .collect()
+}
+
+/// Those of `members` that are in `detects`.
+fn listening(members: &[usize], detects: &[bool]) -> Vec<usize> {
+    members.iter().copied().filter(|&c| detects[c]).collect()
+}
+
 /// The channels of each group, groups in order of their first channel.
-pub(crate) fn partition(channel_group: &[usize]) -> Vec<Vec<usize>> {
+fn partition(channel_group: &[usize]) -> Vec<Vec<usize>> {
     let mut ids: Vec<usize> = Vec::new();
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (channel, id) in channel_group.iter().enumerate() {
