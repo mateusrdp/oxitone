@@ -1,6 +1,6 @@
 [package]
 name = "oxitone-app"
-description = "OxiTone: a performance-focused equalizer for PipeWire"
+description = "Audio effects for everything that plays and for the microphone, on PipeWire"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,8 @@ path = "src/main.rs"
 oxitone-pw.workspace = true
 oxitone-core.workspace = true
 oxitone-dsp.workspace = true
+# Both GPU engines and ONNX Runtime, picked at run time (D139).
+oxitone-stems = { workspace = true, features = ["gpu", "onnx"] }
 # unstable-winit-030: raising an already visible window needs winit's focus_window.
 slint = { version = "1.19", features = ["unstable-winit-030"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
@@ -26,6 +28,9 @@ env_logger.workspace = true
 libc = "0.2"
 # The version Slint's tray already uses, so it is built once.
 zbus = "5"
+# Downloads the separation model and checks it.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+sha2 = "0.10"
 
 [features]
 # Registers the latency probe plugin, for checking latency reporting live.
@@ -57,14 +62,24 @@ libegl1, libgl1"""
 recommends = "xdg-desktop-portal"
 suggests = "gnome-shell-extension-appindicator"
 extended-description = """\
-OxiTone is a performance-focused equalizer for PipeWire: a 32-band graphic \
-EQ and an unlimited parametric EQ for any channel layout, with zero added \
-latency."""
+OxiTone processes everything the computer plays and, if turned on, what the \
+microphone records. It has a graphic and a parametric equalizer, a \
+compressor, a limiter, auto gain, a bass enhancer, noise reduction and a \
+noise gate for the microphone, and stem removal, which takes instruments or \
+vocals out of music. It works with any channel layout and keeps settings in \
+profiles."""
 assets = [
     ["target/release/oxitone", "usr/bin/", "755"],
     ["../../README.md", "usr/share/doc/oxitone/README.md", "644"],
     # RNNoise is linked in; its BSD licence asks for the notice to come along.
     ["../oxitone-rnnoise-sys/rnnoise/COPYING", "usr/share/doc/oxitone/COPYING.rnnoise", "644"],
+    # For the CPU engine of stem removal, put there by packaging/fetch-onnxruntime.sh.
+    ["../../target/onnxruntime/libonnxruntime.so", "usr/lib/oxitone/", "644"],
+    ["../../target/onnxruntime/LICENSE", "usr/share/doc/oxitone/COPYING.onnxruntime", "644"],
+    ["../../target/onnxruntime/ThirdPartyNotices.txt", "usr/share/doc/oxitone/NOTICES.onnxruntime", "644"],
+    # Of the linked Rust libraries, put there by packaging/notices.py.
+    ["../../target/notices/NOTICES.rust", "usr/share/doc/oxitone/", "644"],
+    ["../../docs/Credits.md", "usr/share/doc/oxitone/", "644"],
     ["../../data/io.github.oxitone.OxiTone.desktop", "usr/share/applications/", "644"],
     ["../../data/io.github.oxitone.OxiTone.metainfo.xml", "usr/share/metainfo/", "644"],
     ["../../data/io.github.oxitone.OxiTone.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
@@ -82,13 +97,18 @@ assets = [
 # The same files as the .deb.
 [package.metadata.generate-rpm]
 name = "oxitone"
-summary = "Performance-focused equalizer for PipeWire"
+summary = "Audio effects for playback and the microphone on PipeWire"
 url = "https://github.com/mateusrdp/oxitone"
 assets = [
     { source = "target/release/oxitone", dest = "/usr/bin/oxitone", mode = "755" },
     { source = "../../README.md", dest = "/usr/share/doc/oxitone/README.md", mode = "644", doc = true },
     { source = "../../LICENSE", dest = "/usr/share/licenses/oxitone/LICENSE", mode = "644" },
     { source = "../oxitone-rnnoise-sys/rnnoise/COPYING", dest = "/usr/share/licenses/oxitone/COPYING.rnnoise", mode = "644" },
+    { source = "../../target/onnxruntime/libonnxruntime.so", dest = "/usr/lib/oxitone/libonnxruntime.so", mode = "755" },
+    { source = "../../target/onnxruntime/LICENSE", dest = "/usr/share/licenses/oxitone/COPYING.onnxruntime", mode = "644" },
+    { source = "../../target/onnxruntime/ThirdPartyNotices.txt", dest = "/usr/share/licenses/oxitone/NOTICES.onnxruntime", mode = "644" },
+    { source = "../../target/notices/NOTICES.rust", dest = "/usr/share/licenses/oxitone/NOTICES.rust", mode = "644" },
+    { source = "../../docs/Credits.md", dest = "/usr/share/doc/oxitone/Credits.md", mode = "644", doc = true },
     { source = "../../data/io.github.oxitone.OxiTone.desktop", dest = "/usr/share/applications/", mode = "644" },
     { source = "../../data/io.github.oxitone.OxiTone.metainfo.xml", dest = "/usr/share/metainfo/", mode = "644" },
     { source = "../../data/io.github.oxitone.OxiTone.svg", dest = "/usr/share/icons/hicolor/scalable/apps/", mode = "644" },

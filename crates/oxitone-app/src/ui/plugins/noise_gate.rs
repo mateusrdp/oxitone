@@ -10,23 +10,9 @@ use oxitone_core::plugins::{
 use slint::ComponentHandle;
 
 use super::{Editor, PluginUi};
-use crate::ui::history::Control;
 use crate::ui::{MainWindow, NoiseGateUi};
 
 pub struct NoiseGateView;
-
-/// Rounds to a multiple of `step`, so saved profiles stay readable.
-fn rounded(value: f32, step: f64) -> f64 {
-    (f64::from(value) / step).round() * step
-}
-
-/// Edits one setting, held to its range, as one adjustable control.
-fn adjust(editor: &Editor, name: &'static str, f: impl FnOnce(&mut GateSettings)) {
-    editor.adjust::<GateSettings>(Control::new(name, 0), |s| {
-        f(s);
-        *s = s.clamped();
-    });
-}
 
 impl PluginUi for NoiseGateView {
     fn id(&self) -> &'static str {
@@ -49,34 +35,21 @@ impl PluginUi for NoiseGateView {
         ui.set_max_range(MAX_RANGE_DB as f32);
         ui.set_min_sidechain(MIN_SIDECHAIN_HZ as f32);
         ui.set_max_sidechain(MAX_SIDECHAIN_HZ as f32);
-        ui.on_set_threshold({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "threshold", |s| s.threshold_db = rounded(v, 0.5))
-        });
-        ui.on_set_hysteresis({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "hysteresis", |s| s.hysteresis_db = rounded(v, 0.5))
-        });
-        ui.on_set_attack({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "attack", |s| s.attack_ms = rounded(v, 0.1))
-        });
-        ui.on_set_hold({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "hold", |s| s.hold_ms = rounded(v, 5.0))
-        });
-        ui.on_set_release({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "release", |s| s.release_ms = rounded(v, 5.0))
-        });
-        ui.on_set_range({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "range", |s| s.range_db = rounded(v, 1.0))
-        });
-        ui.on_set_sidechain({
-            let editor = editor.clone();
-            move |v| adjust(&editor, "sidechain", |s| s.sidechain_hz = rounded(v, 1.0))
-        });
+        ui.on_set_threshold(editor.slider("threshold", 0.5, |s: &mut GateSettings, v| {
+            s.threshold_db = v
+        }));
+        ui.on_set_hysteresis(editor.slider("hysteresis", 0.5, |s: &mut GateSettings, v| {
+            s.hysteresis_db = v
+        }));
+        ui.on_set_attack(editor.slider("attack", 0.1, |s: &mut GateSettings, v| s.attack_ms = v));
+        ui.on_set_hold(editor.slider("hold", 5.0, |s: &mut GateSettings, v| s.hold_ms = v));
+        ui.on_set_release(
+            editor.slider("release", 5.0, |s: &mut GateSettings, v| s.release_ms = v),
+        );
+        ui.on_set_range(editor.slider("range", 1.0, |s: &mut GateSettings, v| s.range_db = v));
+        ui.on_set_sidechain(editor.slider("sidechain", 1.0, |s: &mut GateSettings, v| {
+            s.sidechain_hz = v
+        }));
         ui.on_checkpoint(move || editor.checkpoint());
     }
 
@@ -92,17 +65,5 @@ impl PluginUi for NoiseGateView {
         ui.set_release(s.release_ms as f32);
         ui.set_range(s.range_db as f32);
         ui.set_sidechain(s.sidechain_hz as f32);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn values_round_to_their_step() {
-        assert_eq!(rounded(-40.26, 0.5), -40.5);
-        assert_eq!(rounded(2.04, 0.1), 2.0);
-        assert_eq!(rounded(103.0, 5.0), 105.0);
     }
 }

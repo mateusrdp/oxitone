@@ -6,7 +6,7 @@ The graphic EQ has 32 sliders at the standard 1/3-octave centres from 16 Hz to 2
 
 ## Sliders
 
-Drag a slider up to boost its band or down to cut it; values are rounded to 0.1 dB. The value is shown above the slider and the frequency below it. Each drag is one [undo](undo-redo.md) step.
+Drag a slider up to boost its band or down to cut it; values are rounded to 0.1 dB. The value is shown above the slider and the frequency below it. Each drag is one [undo](undo-redo.md) step. In a narrow window only every second frequency is written out.
 
 What you set is what you get: neighbouring bands overlap, so OxiTone corrects the filters to make the response pass through each slider's value at its centre frequency, without bumps where adjacent sliders push the same way. The curve above the sliders shows the actual response.
 

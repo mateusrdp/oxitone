@@ -1,0 +1,264 @@
+diff --color '--color=auto' -ruN b/src/kernel/conv/backward_data/tune.rs c/src/kernel/conv/backward_data/tune.rs
+--- a/src/kernel/conv/backward_data/tune.rs
++++ b/src/kernel/conv/backward_data/tune.rs
+@@ -7,7 +7,7 @@
+ use cubek::convolution::AcceleratedTileKind;
+ 
+ use crate::{
+-    CubeAutotuneKey, CubeRuntime, CubeTuneId,
++    CubeAutotuneKey, CubeRuntime, ScopedTuneId,
+     kernel::conv::{
+         ConvAutotuneKey,
+         backward_data::{fallback::conv_data_backward_fallback, implicit_gemm::*},
+@@ -24,7 +24,7 @@
+ ) -> CubeTensor<R> {
+     let client = out_grad.client.clone();
+ 
+-    static TUNER: LocalTuner<CubeAutotuneKey, CubeTuneId> = local_tuner!();
++    static TUNER: LocalTuner<CubeAutotuneKey, ScopedTuneId> = local_tuner!();
+ 
+     // Note: TMA isn't currently implemented properly, and will always error.
+     // It's kept here so it gets automatically enabled as soon as cubek updates.
+@@ -68,7 +68,7 @@
+     });
+ 
+     TUNER.execute(
+-        &CubeTuneId::new(&out_grad.client, &out_grad.device),
++        &ScopedTuneId::new(&out_grad.client, &out_grad.device),
+         &client,
+         tunables,
+         (out_grad, weights, input_shape, options),
+diff --color '--color=auto' -ruN b/src/kernel/conv/backward_weight/tune.rs c/src/kernel/conv/backward_weight/tune.rs
+--- a/src/kernel/conv/backward_weight/tune.rs
++++ b/src/kernel/conv/backward_weight/tune.rs
+@@ -7,7 +7,7 @@
+ use cubek::convolution::AcceleratedTileKind;
+ 
+ use crate::{
+-    CubeAutotuneKey, CubeRuntime, CubeTuneId,
++    CubeAutotuneKey, CubeRuntime, ScopedTuneId,
+     kernel::conv::{
+         ConvAutotuneKey,
+         backward_weight::{fallback::conv_weight_backward_fallback, implicit_gemm::*},
+@@ -24,7 +24,7 @@
+ ) -> CubeTensor<R> {
+     let client = input.client.clone();
+ 
+-    static TUNER: LocalTuner<CubeAutotuneKey, CubeTuneId> = local_tuner!();
++    static TUNER: LocalTuner<CubeAutotuneKey, ScopedTuneId> = local_tuner!();
+ 
+     let tunables = TUNER.init(|| {
+         TunableSet::new(create_key::<R, N>, create_wgrad_input::<R, N>)
+@@ -71,7 +71,7 @@
+     });
+ 
+     TUNER.execute(
+-        &CubeTuneId::new(&input.client, &input.device),
++        &ScopedTuneId::new(&input.client, &input.device),
+         &client,
+         tunables,
+         (input, out_grad, weight_shape, options),
+diff --color '--color=auto' -ruN b/src/kernel/conv/conv_transpose2d/tune.rs c/src/kernel/conv/conv_transpose2d/tune.rs
+--- a/src/kernel/conv/conv_transpose2d/tune.rs
++++ b/src/kernel/conv/conv_transpose2d/tune.rs
+@@ -2,7 +2,7 @@
+ use cubecl::tune::{LocalTuner, Tunable, TunableSet, local_tuner};
+ 
+ use crate::{
+-    CubeAutotuneKey, CubeRuntime, CubeTuneId,
++    CubeAutotuneKey, CubeRuntime, ScopedTuneId,
+     kernel::conv::{ConvTranspose2dAutotuneKey, conv_transpose2d_col2im, conv_transpose2d_direct},
+     tensor::CubeTensor,
+ };
+@@ -16,7 +16,7 @@
+ ) -> CubeTensor<R> {
+     let client = input.client.clone();
+ 
+-    static TUNER: LocalTuner<CubeAutotuneKey, CubeTuneId> = local_tuner!();
++    static TUNER: LocalTuner<CubeAutotuneKey, ScopedTuneId> = local_tuner!();
+ 
+     let tune_set = TUNER.init(|| {
+         TunableSet::new(create_key::<R>, create_transpose2d_input::<R>)
+@@ -31,7 +31,7 @@
+     });
+ 
+     TUNER.execute(
+-        &CubeTuneId::new(&input.client, &input.device),
++        &ScopedTuneId::new(&input.client, &input.device),
+         &client,
+         tune_set,
+         (input, weights, bias, options),
+diff --color '--color=auto' -ruN b/src/kernel/conv/forward/tune.rs c/src/kernel/conv/forward/tune.rs
+--- a/src/kernel/conv/forward/tune.rs
++++ b/src/kernel/conv/forward/tune.rs
+@@ -6,7 +6,7 @@
+ use cubek::convolution::AcceleratedTileKind;
+ 
+ use crate::{
+-    CubeAutotuneKey, CubeRuntime, CubeTuneId,
++    CubeAutotuneKey, CubeRuntime, ScopedTuneId,
+     kernel::conv::{ConvAutotuneKey, conv_direct, conv_im2col_1x1, forward::implicit_gemm::*},
+     tensor::CubeTensor,
+ };
+@@ -20,7 +20,7 @@
+ ) -> CubeTensor<R> {
+     let client = input.client.clone();
+ 
+-    static TUNER: LocalTuner<CubeAutotuneKey, CubeTuneId> = local_tuner!();
++    static TUNER: LocalTuner<CubeAutotuneKey, ScopedTuneId> = local_tuner!();
+ 
+     let tunables = TUNER.init(|| {
+         TunableSet::new(create_key::<R, N>, create_conv_input::<R, N>)
+@@ -65,7 +65,7 @@
+     });
+ 
+     TUNER.execute(
+-        &CubeTuneId::new(&input.client, &input.device),
++        &ScopedTuneId::new(&input.client, &input.device),
+         &client,
+         tunables,
+         (input, weight, bias, options),
+diff --color '--color=auto' -ruN b/src/kernel/matmul/tune/base.rs c/src/kernel/matmul/tune/base.rs
+--- a/src/kernel/matmul/tune/base.rs
++++ b/src/kernel/matmul/tune/base.rs
+@@ -1,5 +1,5 @@
+ use crate::{
+-    CubeRuntime, CubeTuneId,
++    CubeRuntime, ScopedTuneId,
+     kernel::matmul::{launch_matmul, launch_matmul_naive, utils::init_matmul_output},
+     tensor::CubeTensor,
+ };
+@@ -34,7 +34,7 @@
+ 
+     let client = lhs.client.clone();
+ 
+-    static TUNER: LocalTuner<MatmulAutotuneKey, CubeTuneId> = local_tuner!();
++    static TUNER: LocalTuner<MatmulAutotuneKey, ScopedTuneId> = local_tuner!();
+ 
+     let tunables = TUNER.init(|| {
+         const PRIORITY_MAX: i8 = 3;
+@@ -333,7 +333,7 @@
+     });
+ 
+     TUNER.execute(
+-        &CubeTuneId::new(&lhs.client, &lhs.device),
++        &ScopedTuneId::new(&lhs.client, &lhs.device),
+         &client,
+         tunables,
+         (lhs, rhs, output.clone()),
+diff --color '--color=auto' -ruN b/src/kernel/reduce/tune.rs c/src/kernel/reduce/tune.rs
+--- a/src/kernel/reduce/tune.rs
++++ b/src/kernel/reduce/tune.rs
+@@ -1,7 +1,7 @@
+ #![allow(missing_docs)]
+ 
+ use super::SumAutotuneKey;
+-use crate::{CubeAutotuneKey, CubeRuntime, CubeTuneId, tensor::CubeTensor};
++use crate::{CubeAutotuneKey, CubeRuntime, ScopedTuneId, tensor::CubeTensor};
+ use cubecl::{
+     client::ComputeClient,
+     tune::{LocalTuner, Tunable, TunableSet, TuneGroup, local_tuner},
+@@ -24,7 +24,7 @@
+ ) {
+     use reduce_ops::*;
+ 
+-    static TUNER: LocalTuner<ReduceAutotuneKey, CubeTuneId> = local_tuner!("reduce-dim");
++    static TUNER: LocalTuner<ReduceAutotuneKey, ScopedTuneId> = local_tuner!("reduce-dim");
+ 
+     let tunables = TUNER.init(|| {
+         const PRIORITY_MAX: i8 = 2;
+@@ -145,7 +145,7 @@
+     });
+ 
+     TUNER.execute(
+-        &CubeTuneId::new(&input.client, &input.device),
++        &ScopedTuneId::new(&input.client, &input.device),
+         client,
+         tunables,
+         (input, output, axis, config, dtypes),
+@@ -206,7 +206,7 @@
+ ) -> CubeTensor<R> {
+     use sum_ops::*;
+ 
+-    static TUNER: LocalTuner<CubeAutotuneKey, CubeTuneId> = local_tuner!("autotune-sum");
++    static TUNER: LocalTuner<CubeAutotuneKey, ScopedTuneId> = local_tuner!("autotune-sum");
+ 
+     let tunables = TUNER.init(|| {
+         TunableSet::new(create_key_sum::<R>, sum_input_gen::<R>)
+@@ -221,7 +221,7 @@
+     });
+ 
+     TUNER.execute(
+-        &CubeTuneId::new(&input.client, &input.device),
++        &ScopedTuneId::new(&input.client, &input.device),
+         client,
+         tunables,
+         input,
+diff --color '--color=auto' -ruN b/src/lib.rs c/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -48,3 +48,7 @@
+ }
+ 
+ pub use cubecl::CubeTuneId;
++
++mod tune_scope;
++pub(crate) use tune_scope::ScopedTuneId;
++pub use tune_scope::set_tune_scope;
+diff --color '--color=auto' -ruN b/src/tune_scope.rs c/src/tune_scope.rs
+--- a/src/tune_scope.rs
++++ b/src/tune_scope.rs
+@@ -0,0 +1,53 @@
++use std::fmt::Display;
++use std::sync::{Arc, PoisonError, RwLock};
++
++use cubecl::{CubeTuneId, Runtime, client::ComputeClient};
++
++static SCOPE: RwLock<Option<Scope>> = RwLock::new(None);
++
++#[derive(Clone, PartialEq, Eq, Hash)]
++struct Scope {
++    folder: Arc<str>,
++    generation: u32,
++}
++
++/// Keeps the tuning of everything that runs from now on in a folder of its own.
++/// Keys are rounded, so what was tuned for one network may not run in another.
++/// A new `generation` forgets what is in memory and reads the folder again.
++pub fn set_tune_scope(folder: &str, generation: u32) {
++    let scope = Scope {
++        folder: folder.into(),
++        generation,
++    };
++    *SCOPE.write().unwrap_or_else(PoisonError::into_inner) = Some(scope);
++}
++
++/// Tells tuners apart by device and scope.
++#[derive(Clone, PartialEq, Eq, Hash)]
++pub(crate) struct ScopedTuneId {
++    device: CubeTuneId,
++    scope: Option<Scope>,
++}
++
++impl ScopedTuneId {
++    pub fn new<R: Runtime>(client: &ComputeClient<R>, device: &R::Device) -> Self {
++        Self {
++            device: CubeTuneId::new(client, device),
++            scope: SCOPE
++                .read()
++                .unwrap_or_else(PoisonError::into_inner)
++                .clone(),
++        }
++    }
++}
++
++/// The folder of the tuning.
++impl Display for ScopedTuneId {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        self.device.fmt(f)?;
++        match &self.scope {
++            Some(scope) => write!(f, "/{}", scope.folder),
++            None => Ok(()),
++        }
++    }
++}

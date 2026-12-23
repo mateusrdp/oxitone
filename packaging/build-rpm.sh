@@ -13,6 +13,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 [[ $# -eq 0 ]] || packaging/set-version.sh "$1"
 
+packaging/fetch-onnxruntime.sh
+packaging/notices.py write target/notices/NOTICES.rust
 cargo build --release -p oxitone-app
 mkdir -p dist
 # RPM versions cannot contain "-"; "~" sorts a pre-release before its release.

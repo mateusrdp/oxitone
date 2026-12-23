@@ -1,6 +1,6 @@
 # Architecture
 
-OxiTone is one process that owns both its PipeWire graph objects and its UI. It has no daemon. The process runs three kinds of threads:
+OxiTone is one process that owns both its PipeWire graph objects and its UI. It has no daemon. Its threads, of which only the last must never wait:
 
 | Thread | Runs | Talks to others through |
 |---|---|---|
@@ -11,6 +11,9 @@ OxiTone is one process that owns both its PipeWire graph objects and its UI. It 
 | `oxitone-tray-host` | blocks on `NameOwnerChanged` for the tray host | `slint::invoke_from_event_loop` |
 | ksni (inside Slint's tray) | the StatusNotifierItem and its menu | Slint's own channel into the event loop |
 | `oxitone-pw` | PipeWire main loop: registry, metadata, nodes, links | the command channel, an event callback |
+| `oxitone-model` | one download of a separation model, while it runs | `slint::invoke_from_event_loop` |
+| `stems` | the engine of stem removal and its passes, once the plugin has been switched on | rings and an `eventfd` from the audio thread, `slint::invoke_from_event_loop` |
+| `stems-cards` | looks for graphics cards once, when the view of stem removal is first opened | `slint::invoke_from_event_loop` |
 | PipeWire data loop | the filters' real-time `process` callbacks (one filter per pipeline) | lock-free hand-over rings only |
 
 Everything is event-driven. The main loop wakes only for PipeWire events and commands, the UI only for its own events, and the audio thread only for graph cycles. Nothing polls and nothing waits on a timer.
@@ -19,10 +22,11 @@ Everything is event-driven. The main loop wakes only for PipeWire events and com
 
 ```
 oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp ──► oxitone-rnnoise-sys
-     └──────────────────────────────┘
+     ├──────────────────────────────┤
+     └──► oxitone-stems ────────────┘
 ```
 
-- **`oxitone-dsp`** holds the pure DSP. It covers RBJ biquad design, the analytic response used for curves, the K-weighted loudness change used to level-match the built-in curves, the SIMD multichannel `BiquadBank`, the graphic EQ solver with band-interaction compensation, the parametric EQ, and the dynamics core (detector, curve, ballistics, sliding maximum, lookahead, fast log2/exp2) shared by the noise gate (a state machine on the same detector, D87), the limiter (D92) and the compressor, the bass enhancer's design, shaper and mixer, the auto gain engine, noise reduction (`denoise`: framing, resampling and mix around RNNoise), a seeded pink noise source, and a time-domain K-weighting. It has no I/O, and its processing path never allocates.
+- **`oxitone-dsp`** holds the pure DSP. It covers RBJ biquad design, the analytic response used for curves, the K-weighted loudness change used to level-match the built-in curves, the SIMD multichannel `BiquadBank`, the graphic EQ solver with band-interaction compensation, the parametric EQ, and the dynamics core (detector, curve, ballistics, sliding maximum, fast log2/exp2) shared by the noise gate (a state machine on the same detector, D87), the limiter (D92) and the compressor, the bass enhancer's design, shaper and mixer, the auto gain engine, noise reduction (`denoise`: framing, resampling and mix around RNNoise), a seeded pink noise source, a time-domain K-weighting, and `guard`, which takes broken samples out of the input (D169). It has no I/O, and its processing path never allocates.
 - **`oxitone-rnnoise-sys`** builds RNNoise 0.2 and its model from vendored sources, with run-time SSE4.1 and AVX2 kernels (D112).
 - **`oxitone-core`** holds the host-independent model. It contains no PipeWire or UI code:
   - `ChannelLayout` and channel groups;
@@ -31,8 +35,10 @@ oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp �
   - `ChainController`, which builds chains from the registry and the profile;
   - profiles, the store and the debounced `Saver`;
   - Equalizer APO import and export.
-- **`oxitone-pw`** holds the PipeWire integration: the engine thread, the safe `DspFilter` wrapper over `pw_filter`, the registry model (`Graph`) and the reconciliation shared by the output and input pipelines (`Pipeline`).
+- **`oxitone-pw`** holds the PipeWire integration: the engine thread, the safe `DspFilter` wrapper over `pw_filter`, the registry model (`Graph`), the reconciliation shared by the output and input pipelines (`Pipeline`), the choice of the device (`device.rs`) and the objects created on the server (`owned.rs`).
 - **`oxitone-app`** is the binary: the Slint UI (`src/ui`, `ui/*.slint`), the curve renderer, the tray (`src/ui/shell.rs`), single-instance handling (`src/bus.rs`), the autostart entry (`src/autostart.rs`), and start-up and shutdown. Its manifest also carries the `.deb` and `.rpm` metadata.
+
+- **`oxitone-stems`** holds stem removal: the network, the engines that run it (CUDA and Vulkan through Burn, ONNX Runtime on the CPU), the stream around it, and the plugin (M17 to M21). Only the app depends on it. The audio thread writes a ring and wakes a worker over an `eventfd`; the worker runs the network and writes finished stems into a second ring; the output is the delayed original minus those stems (D135). Without the features `gpu` and `onnx`, as in its own tests, it builds without any engine. A GPU engine is tuned for each model and window on its own, tested, and tuned again at most twice if that fails (D163 to D165). `cards.rs` lists the graphics cards and chooses one without loading an engine, and a Vulkan tuning belongs to its card (D167). `stems-bench report` is what contributors with other cards run (D166, `docs/gpu-support.md`). `vendor` holds the patched Burn crates. See its README.
 
 ## Real-time data flow
 
@@ -60,6 +66,13 @@ plugin order change (D76)
                                                 100 ms old heard, new warms up,
                                                 then 10 ms crossfade
   ◄── rtrb ─────────────────────────────────   Chain::take_finished: retire the old
+
+stem removal (D135, D147)                      StemProcessor, once per block
+  worker thread "stems" (nice 10)                input ──► ring of the original
+    ◄── eventfd, one write per hop ───────────    a hop is complete
+    one pass per channel pair                    delayed original − amount × stems
+    ── ring of finished stems ───────────────►   (faded to the original when late)
+  events ──► StemHost ──► invoke_from_event_loop ──► the view
 ```
 
 The mailbox holds at most one state: a newer one replaces an unread one, so a suspended device (whose process callback does not run) never makes updates pile up or get lost.
@@ -68,10 +81,10 @@ Each callback of the audio thread does the following:
 
 1. Set FTZ/DAZ.
 2. Adopt any queued chain. A chain built for a new plugin order keeps the old one running until it has faded in; any other chain retires it at once.
-3. Copy each input port into the corresponding output buffer.
+3. Copy each input port into the corresponding output buffer, with silence in place of samples that are not finite or beyond ±1000 (D169). An output port that got no buffer in this cycle is processed into a spare one, so that the others are still heard.
 4. Run the chain in place on the output buffers. This is skipped while the graph rate differs from the chain's rate, until the control side delivers a chain prepared for the new rate.
 
-The callback takes no locks, does no logging, makes no system calls, never allocates or frees, and never drops the last reference to an `Arc`. Its per-cycle table of channel slices reuses one allocation.
+The callback takes no locks, does no logging, makes no system calls except one `write` to an `eventfd` when the graph's rate changes, never allocates or frees, and never drops the last reference to an `Arc`. Its per-cycle table of channel slices reuses one allocation.
 
 ## Plugin model
 
@@ -96,9 +109,10 @@ BiquadPlugin (typed) ──Biquad<P>──► Plugin
 - **Bass enhancer** (D83–D86). The first plugin that is not a biquad plugin: `BassEnhancer` implements `Plugin` directly. The control side sends an `Update` (two filter banks and per-channel shapers) through `handover`; `BassProcessor` low-passes into a band, shapes it, high-passes the result and mixes it into the dry signal in chunks of a scratch buffer, and does no work while every shaper is off. It runs in the output pipeline only. Its loudness compensation is measured by running the same processor over pink noise on the control side.
 - **Noise gate** (D87–D91). `NoiseGate` implements `Plugin` directly. The control side builds a new `Vec<Gate>` on every `apply`; `GateProcessor` swaps it in, calls `Gate::inherit` so the decision state and sidechain history carry over, and sends the old gates back to the control side. It is the first plugin in the input default order, bypassed by default, and does no work while bypassed. Latency is 0. It publishes two meter slots: detector level and gain.
 - **Limiter** (D92–D95). `Limiter` implements `Plugin` directly. The control side builds a whole `dynamics::Limiter` on every `apply`, with a gain per channel group and one for an LFE; `LimiterProcessor` warms the new one up and crossfades to it, so a change of lookahead does not click. It reports its lookahead as latency, runs in both pipelines, last in the default order, and publishes three meter slots: input peak, gain reduction and output peak.
-- **Auto gain** (D98–D103). `AutoGain` implements `Plugin` directly, over `oxitone_dsp::auto_gain`: an `ebur128` analyser and a rate-limited gain per channel group. The control side builds a new engine on every `apply`; `AutoGainProcessor` lets it `inherit` the gain and window and returns the old one. It runs in both pipelines, before the compressor and limiter, has no latency, and publishes input loudness, gain and a carry flag, from which a rebuilt chain resumes. `PluginControl::set_source_volume` gives it OxiTone Output's volume, which it takes out of the measurement (D104).
+- **Auto gain** (D98–D103). `AutoGain` implements `Plugin` directly, over `oxitone_dsp::auto_gain`: an `ebur128` analyser and a rate-limited gain per channel group. The control side builds a new engine on every `apply`; `AutoGainProcessor` lets it `inherit` the gain and window and returns the old one. It runs in both pipelines, before the compressor and limiter, has no latency, and publishes input loudness, gain and a carry flag. Next to them it keeps the levels of each channel position, from which every group of a rebuilt chain resumes (D172). `PluginControl::set_source_volume` gives it OxiTone Output's volume, which it takes out of the measurement (D104).
 - **Compressor** (D105–D109). `Compressor` implements `Plugin` directly, with one `dynamics::Dynamics` stage per channel group. The control side builds new stages on every `apply`; `CompressorProcessor` lets them `inherit` the old state and returns the old ones, without a crossfade. The volume from `set_source_volume` is the detector's reference level. It runs in both pipelines, between auto gain and the limiter, has no latency, and publishes detected level, gain reduction and total gain of the first group.
 - **Noise reduction** (D111–D117). `NoiseReduction` implements `Plugin` directly, over `oxitone_dsp::denoise`: one RNNoise state per channel behind a 10 ms block buffer, resampled when the rate is not 48 kHz. The states live as long as the processor; the control side only hands over parameters. It runs in the input pipeline only, first, reports its delay as latency while on, does no work while bypassed, and publishes voice activity.
+- **Stem removal** (D146–D161). `StemsPlugin` implements `Plugin` over a `StemHost`, which the app creates once and which owns the only worker and engine. `instantiate` gives each chain a `StemProcessor` that shares the audio-side state with the others, so a new rate, layout or order never loads anything; `Processor::begin_overlap` tells the new chain of a reorder to follow the old one. It is the only plugin registered from outside `oxitone-core`: the app calls `register` and then `Registry::place_first`. `PluginControl::apply` derives the delay from the settings at once, whatever the engine does. Amounts are atomics that the audio thread ramps to: always six, of which a four-stem model uses the first four (D157). `EngineSpec` (kind, model, window) decides whether the worker loads an engine anew. `ChainController::release` frees the engine when the pipeline is switched off.
 - **Curves.** `Plugin::response(rate)` optionally returns a `ResponseModel` that turns settings into biquad stages for drawing. `Biquad<P>` provides it for every biquad plugin.
 - **Bypass** hands a bank an empty state. The bank crossfades to it and then skips processing.
 
@@ -133,12 +147,15 @@ Slint callbacks ──► App (main thread)
 ```
 
 - **Pipelines and tabs** (D55). The Output and Input tabs choose which pipeline the host controls, plugin views and curves show and edit. Each pipeline keeps its own model: profiles and the active profile, the device's layout and channel groups, the device list and status, the selected plugin and group, and its sample rate. Engine events update their own pipeline's model and touch the window only when it shows that pipeline. A plugin edit names its target pipeline and group (`Target`); file dialogs pin the target before they open, so switching tabs while a dialog is open cannot send an import to the other pipeline. One `CurveSet` serves both tabs: switching re-evaluates every curve for the shown pipeline at its rate.
+- **Files.** `src/ui/mod.rs` starts the window and binds its callbacks. `state.rs` is the model without window or engine, `push.rs` shows it, `events.rs` takes in what the other threads report, `profiles.rs` and `edits.rs` change it.
 - **Host and plugins.** The host (`ui/main.slint`, `src/ui/mod.rs`) shows the pipeline switch, the device and profile selectors, the plugin list in processing order with bypass switches, and the channel-group selector. The list's rows are placed by hand so they can be dragged into a new order (D77); `App::rows` maps rows to registry indices, leaving out bypassed plugins other than the selected one when "Hide disabled" is on (D78), and everything else addresses plugins by registry index. Plugin views (`ui/plugins/`) talk to their Rust bindings through their own globals and edit settings only through an `Editor`. The selected plugin's view is chosen by plugin id in `views.slint`.
+- **Keyboard and names** (D175). `Chooser` in `ui/focus.slint` gives the focus, its ring and Space/Enter to what is not a standard control: tabs, plugin rows and knobs. Every control has an `accessible-label`.
 - **Undo and redo** (`src/ui/history.rs`, D66). Each pipeline keeps a history of whole-profile snapshots, up to 200 steps. Plugin edits, bypass switches and grouping changes push a step. `Editor::adjust` names the control being changed, and repeated adjustments of the same control extend the newest step, until the view calls `checkpoint` (a new drag or pinch, or a typed value). Undo and redo restore a snapshot through the same path as an edit (`commit_profile`, then push to the host and views). Activating another profile clears the pipeline's history. The window's root `FocusScope` holds the shortcuts, which key events that the focused element rejects bubble up to.
 - **Channel groups** come from the current device's layout: switching the grouping calls `Profile::set_grouping`, and the group selector chooses which group's settings the views edit. Until the engine reports a layout, edits go to the linked group.
 - **Profiles.** Switching loads the profile through `Saver::with_store`, after pending writes. Create, rename, duplicate and delete run there too and re-read the list. The active profile, the device choice, the pipeline switch and the window size are kept in `state.json`.
 - **Curves.** `CurveSet` keeps one dB array per plugin, evaluated at one frequency per pixel column, and re-evaluates only the edited plugin. `CurveRenderer` draws the selected plugin's curve, filled to 0 dB, over the combined curve of the plugins that are not bypassed, with tiny-skia into one of two reused `SharedPixelBuffer`s. Slint draws the grid, labels and band handles on top, using the same axis mapping (`Curves` global, `curves::x_for` and `y_for`).
-- **Meters** (D81). `Live.streaming` follows the shown pipeline's `Event::Streaming`. `MeterStrip` and `TransferView` read `Live.read(slot, animation-tick())` only while streaming, so they update once per rendered frame, only while visible, and nothing renders when audio stops or the page is hidden. The transfer curve is a static tiny-skia image (`src/ui/transfer.rs`), redrawn only when a plugin's curve is edited; the live operating point is a Slint item driven by two meter slots.
+- **Meters** (D81). `Live.streaming` follows the shown pipeline's `Event::Streaming`. `MeterStrip` and `TransferView` read `Live.read(slot, animation-tick())` only while streaming, so they update once per rendered frame, only while visible, and nothing renders when audio stops or the page is hidden. The transfer curve is a static tiny-skia image (`src/ui/transfer.rs`), redrawn only when a plugin's curve is edited or the screen's scale changes; the live operating point is a Slint item driven by two meter slots.
+- **Stem removal view** (`src/ui/plugins/stem_removal.rs`). It shows the host's `Status`, which arrives through `invoke_from_event_loop` when it changes, and the delay that `StemHost::delay_s` computes from the settings on show. Sliders for hop, lookahead and crossfade change the delay shown while they move, and the profile when they are released, because new lengths start the stream anew. A calibrated hop is written into the output profile whichever tab is shown. `src/model.rs` knows the source, size and hash of each model and downloads it on a thread of its own (D155, D158). The sliders are those of the chosen model. `StemHost::check_card` says whether the card was tested, and the view warns if not (D174). Explanations are tooltips of the `Info` icon in `ui/info.slint` (D160).
 - **Rendering** happens only when a shown property changes. The view reports its physical size through `Curves.resized`, and the image is redrawn on edits, profile or group changes, rate changes and resizes. Nothing polls.
 - **Window and tray** (`src/ui/shell.rs`, D44–D46):
   - The event loop runs until it is quit, so closing the window only hides it (no taskbar entry) and audio keeps being processed. A hidden window renders nothing. The geometry is saved whenever the window hides.
@@ -146,6 +163,8 @@ Slint callbacks ──► App (main thread)
   - The tray icon is registered only while a StatusNotifierWatcher owns its bus name.
 - **Single instance** (`src/bus.rs`, D47). At start-up, after the signals are blocked, the app claims `io.github.oxitone.OxiTone` on the session bus. If another instance owns it, the app calls its `Activate` (unless started with `--hidden`) and exits before touching profiles or the graph.
 - **Settings.** A popup from the header holds the Appearance choice (D50), the start-minimised and autostart switches (`src/autostart.rs`, D48, D68), Quit, and a caption with the version and a link to the manual of that version (D74).
+- **Panics** (D150). The program unwinds so that the stem worker can report an engine's panic. On every other thread a hook ends the program.
+- **Start-up.** `main` first calls `prepare_environment`, which sets the variables Nvidia's libraries read and may only run while there is one thread.
 - **Shutdown.** Quit from the tray or the settings, or a termination signal through the signal thread, ends the event loop. The geometry is saved if the window is still shown, the app drops (the saver writes what is pending), the engine tears down the graph, and the bus name is released last.
 
 ## PipeWire graph
@@ -196,11 +215,11 @@ So OxiTone's links form two separate chains, from a real source to OxiTone Input
 
 **Layouts.** A sink's layout comes from its playback ports, a source's from its capture ports. A `support.null-audio-sink` virtual source flags its capture ports as monitor ports, so for a source without other outputs those count. When the target's layout changes, OxiTone retires its nodes step by step, each step waiting for the registry to confirm the previous one: unlink, destroy the filter, destroy the virtual node. It then recreates them with the new layout. The virtual node is recreated only when the positions actually differ. The new node keeps the same name and stays the default, so WirePlumber moves streams onto it; this was verified with a stream playing across a stereo → 7.1 switch of the output, and with a recording app across stereo → mono → stereo switches of the input.
 
-**Object ownership.** Every object OxiTone creates is held as a proxy, and dropping the proxy is the only way it is destroyed. `pw_proxy_destroy` already sends `core.destroy`, so destroying the object any other way as well would destroy it twice.
+**Object ownership** (`owned.rs`). Every object OxiTone creates is held as a proxy, and dropping the proxy is the only way it is destroyed. One that the server refuses is asked for five times in a row, and then not until the graph changes (D170). `pw_proxy_destroy` already sends `core.destroy`, so destroying the object any other way as well would destroy it twice.
 
 **Idle input.** The filter is passive (D16), so the capture device and the input chain stay idle until an app records from OxiTone Input; turning the input pipeline on does not start the microphone by itself. If the device runs for another reason (an app recording from it directly), the chain runs with it.
 
-**Sample rate.** The process callback publishes the graph rate in an atomic. A rate change renegotiates the graph, which changes the filter's state; that triggers a reconciliation, which builds a chain for the new rate off the audio thread. Until the new chain arrives, audio passes through unfiltered. The two pipelines can run in different driver groups, so each reports its own rate. This was verified with `clock.force-rate` 96000 and back to 48000; an idle input chain is rebuilt when it next runs. The quantum needs no handling, because the bank processes any block length in fixed 64-frame chunks without scratch allocation.
+**Sample rate.** The process callback compares the graph's rate with the last one it saw. When it differs, it stores it and writes to an `eventfd` (`rate.rs`), and the main loop builds a chain for the new rate off the audio thread (D162). A reconciliation cannot do this: it runs when the filter's state changes, before the first cycle at the new rate. Until the new chain arrives, audio passes through unfiltered. The two pipelines can run in different driver groups, so each reports its own rate. This was verified with `clock.force-rate` 96000 and back to 48000; an idle input chain is rebuilt when it next runs. The quantum needs no handling, because the bank processes any block length in fixed 64-frame chunks without scratch allocation.
 
 **Shutdown** runs in three stages for both pipelines together, each confirmed by a server round-trip: restore the defaults and unlink, destroy the filters, destroy the virtual nodes, then quit. If the connection to the server is lost, the loop quits immediately.
 
@@ -210,20 +229,22 @@ So OxiTone's links form two separate chains, from a real source to OxiTone Input
 data/                desktop entry, AppStream metainfo, SVG and hicolor PNG icons
 packaging/
   install-build-deps.sh   build dependencies on apt or dnf systems
+  fetch-onnxruntime.sh    ONNX Runtime for the CPU engine → target/onnxruntime (D156)
   set-version.sh          stamps a release version into Cargo.toml and the metainfo
   build-deb.sh            cargo-deb            → dist/oxitone_X.Y.Z-1_amd64.deb
   build-rpm.sh            cargo-generate-rpm   → dist/oxitone-X.Y.Z-1.x86_64.rpm
   build-appimage.sh       AppDir + appimagetool → dist/OxiTone-X.Y.Z-x86_64.AppImage{,.zsync}
   sign-rpms.sh            rpmsign, verified against the exported key
   build-apt-repo.sh, build-rpm-repo.sh, build-site.sh   the Pages site
+  notices.py              licences of the linked libraries; checks docs/Credits.md (D177)
   check-installed.sh, test-repo.sh                      install tests
 .github/workflows/
-  ci.yml        check: fmt, clippy, tests (every push and PR)
+  ci.yml        check: fmt, credits, clippy, tests (every push and PR)
   packages.yml  build + install-test all formats (PRs touching packaging; called by release.yml)
   release.yml   version → packages → signed GitHub release → repositories on Pages
 ```
 
 - **One version source.** Versions live in the git tags. A build stamps the version into `Cargo.toml` and the metainfo inside its own checkout only, so the binary, both package managers and software centres report the same version and no branch is ever written (D21, D57).
-- **Dependencies.** The binary links libpipewire and fontconfig; the windowing stack opens the X11, Wayland, xkbcommon and GL/EGL libraries with `dlopen`, so the `.deb` names them in `Depends` and the `.rpm` requires their sonames (D56).
-- **AppImage.** It contains only the binary and its data; every library comes from the system, because PipeWire, the graphics stack and the display libraries must match it (D60). Built on AlmaLinux 9, it needs glibc 2.34 and PipeWire 1.0. The autostart entry points at the AppImage file (`APPIMAGE`) when the executable runs from inside the AppImage's mount (`APPDIR`).
+- **Dependencies.** The binary links libpipewire and fontconfig; the windowing stack opens the X11, Wayland, xkbcommon and GL/EGL libraries with `dlopen`, so the `.deb` names them in `Depends` and the `.rpm` requires their sonames (D56). The GPU engines open Vulkan and CUDA the same way, but no package asks for them: without them the engine reports a reason and the original plays.
+- **AppImage.** It contains only the binary, its data and ONNX Runtime; every other library comes from the system, because PipeWire, the graphics stack and the display libraries must match it (D60). Built on AlmaLinux 9, it needs glibc 2.34 and PipeWire 1.0. The autostart entry points at the AppImage file (`APPIMAGE`) when the executable runs from inside the AppImage's mount (`APPDIR`).
 - **Repositories** (D59, D62). The Pages site is rebuilt on every final release from the assets of all final releases: apt at the root, dnf under `/rpm`, both signed with one key. The releases are the only state.

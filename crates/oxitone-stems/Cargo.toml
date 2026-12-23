@@ -1,0 +1,57 @@
+[package]
+name = "oxitone-stems"
+description = "Stem separation with HTDemucs for OxiTone"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+# Burn 0.20 needs 1.89 and ort 1.92.
+rust-version = "1.92"
+
+[dependencies]
+burn = { version = "0.20.1", default-features = false, features = ["std"] }
+demucs-core = { git = "https://github.com/nikhilunni/demucs-rs", rev = "9f156d08881f84201d13358510277a3028895da7" }
+clap = { version = "4", features = ["derive"] }
+half = "2"
+safetensors = "0.5"
+thiserror.workspace = true
+libc = "0.2"
+# The hand-over of state to the audio thread.
+oxitone-core.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rubato = { version = "5.1", default-features = false, features = ["fft_resampler"] }
+# Loads libonnxruntime at run time: the crate's own download is not used.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"], optional = true }
+flate2 = { version = "1", optional = true }
+# Only for its configuration, which Burn does not pass on.
+cubecl = { version = "=0.9.0", default-features = false, features = ["std"], optional = true }
+# Only for the folder of its tuning, which `vendor` adds.
+burn-cubecl = { version = "0.20.1", default-features = false, optional = true }
+# Only to list the cards. The version that CubeCL uses.
+wgpu = { version = "26", default-features = false, features = ["std", "vulkan"], optional = true }
+
+[features]
+# Each engine is optional, so that a build only carries what it measures.
+default = []
+ndarray = ["burn/ndarray", "burn/simd", "dep:burn-ndarray"]
+cpu = ["burn/cpu"]
+vulkan = ["burn/vulkan", "dep:cubecl", "dep:burn-cubecl", "dep:wgpu"]
+cuda = ["burn/cuda", "dep:cubecl", "dep:burn-cubecl"]
+# Both GPU engines, picked at run time.
+gpu = ["vulkan", "cuda", "autotune"]
+fusion = ["burn/fusion"]
+autotune = ["burn/autotune"]
+onnx = ["dep:ort", "dep:flate2"]
+
+[dependencies.burn-ndarray]
+version = "0.20.1"
+default-features = false
+# Burn's facade has no switch for this one.
+features = ["multi-threads"]
+optional = true
+
+[lints]
+workspace = true

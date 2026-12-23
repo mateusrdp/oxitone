@@ -6,10 +6,12 @@
 
 mod autostart;
 mod bus;
+mod model;
 mod signals;
 mod ui;
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -19,6 +21,7 @@ use oxitone_core::{
     AppState, Debounce, Meters, PipelineKind, Profile, ProfileStore, Registry, Saver,
 };
 use oxitone_pw::{EngineConfig, PipelineConfig};
+use oxitone_stems::{Engines, StemHost, StemsPlugin};
 use signals::Signals;
 
 /// The application id: the desktop entry's name and the X11/Wayland app id.
@@ -57,6 +60,16 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, Strin
 }
 
 fn main() -> ExitCode {
+    let folders = directories::BaseDirs::new();
+    let cache = folders
+        .as_ref()
+        .map(|dirs| dirs.cache_dir().join("oxitone/stems"));
+    if let Some(cache) = &cache {
+        // SAFETY: the first thing the program does, so no other thread runs.
+        unsafe { oxitone_stems::prepare_environment(cache) };
+    }
+    end_on_panic();
+
     // zbus (accessibility, desktop settings) logs every handshake at info.
     let filter = "info,zbus=warn,tracing=warn";
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(filter)).init();
@@ -95,14 +108,24 @@ fn main() -> ExitCode {
         }
     };
     // `$XDG_CONFIG_HOME`, defaulting to `~/.config`.
-    let Some(config_dir) = directories::BaseDirs::new().map(|dirs| dirs.config_dir().to_owned())
-    else {
+    let (Some(folders), Some(cache)) = (folders, cache) else {
         log::error!("cannot determine the configuration directory (is HOME set?)");
         return ExitCode::FAILURE;
     };
+    let config_dir = folders.config_dir().to_owned();
     let root = config_dir.join("oxitone");
-    #[cfg_attr(not(feature = "test-plugins"), allow(unused_mut))]
     let mut registry = Registry::builtin();
+    let models = model::paths(folders.data_dir());
+    let engines = Engines {
+        weights: models.clone(),
+        cache,
+        onnx_runtime: bundled("libonnxruntime.so"),
+        software: false,
+    };
+    let stems = StemHost::new(engines, ui::post_stems);
+    registry.register(StemsPlugin::new(stems.clone()));
+    // The models were trained on unprocessed music.
+    registry.place_first(PipelineKind::Output, StemsPlugin::INFO.id);
     #[cfg(feature = "test-plugins")]
     oxitone_core::plugins::register_test_plugins(&mut registry);
     let registry = Arc::new(registry);
@@ -199,6 +222,8 @@ fn main() -> ExitCode {
         start_hidden,
         tray_host,
         autostart: Autostart::new(&config_dir, launcher.as_deref()),
+        stems: stems.clone(),
+        models,
     };
     let (engine, ui_result) = ui::run(window, tray, context);
     let engine_result = engine.shutdown();
@@ -211,11 +236,38 @@ fn main() -> ExitCode {
     if let Err(e) = &engine_result {
         log::error!("{e}");
     }
-    if ui_result.is_ok() && engine_result.is_ok() {
+    let succeeded = ui_result.is_ok() && engine_result.is_ok();
+    if stems.has_worker() {
+        // The worker can be tuning an engine for minutes, and the drivers'
+        // exit handlers must not run under it. Everything is saved by now.
+        // SAFETY: ends the process at once.
+        unsafe { libc::_exit(i32::from(!succeeded)) };
+    }
+    if succeeded {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// Panics unwind for the sake of the stem engine, whose worker catches its own
+/// (D143). On every other thread one still ends the program, because it would
+/// go on without that thread.
+fn end_on_panic() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report(info);
+        if !oxitone_stems::is_engine_thread() {
+            std::process::abort();
+        }
+    }));
+}
+
+/// A library that the packages put into `lib/oxitone`, next to `bin`.
+fn bundled(library: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let path = exe.parent()?.parent()?.join("lib/oxitone").join(library);
+    path.exists().then_some(path)
 }
 
 /// Hands over to the instance that is already running: shows its window,

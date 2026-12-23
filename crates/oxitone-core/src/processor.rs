@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use oxitone_dsp::guard::silence_invalid;
 use oxitone_dsp::{Bank, BankData};
 
 use crate::handover::{StateReceiver, StateSender, handover};
@@ -22,6 +23,11 @@ pub trait Processor: Send {
     /// Processes planar buffers in place: one slice per channel, all of the
     /// same length.
     fn process(&mut self, buffers: &mut [&mut [f32]]);
+
+    /// Announces that the chain this one replaces keeps running for a while,
+    /// ahead of this one in every block, until this one has faded in. Called
+    /// on the audio thread.
+    fn begin_overlap(&mut self) {}
 
     /// Delay the processor adds to the signal, in frames at its sample
     /// rate, with the state it has now. Zero (the default) for processors
@@ -137,6 +143,7 @@ impl Chain {
         match self.fade_in.as_deref_mut() {
             Some(fade) if compatible && fade.previous.is_none() && fade.pos == 0 => {
                 fade.previous = Some(previous);
+                self.processors.iter_mut().for_each(|p| p.begin_overlap());
                 None
             }
             _ => Some(previous),
@@ -152,7 +159,12 @@ impl Chain {
         fade.previous.take()
     }
 
+    /// Runs the processors in place. An application can send anything, so
+    /// invalid samples are silenced before the first of them.
     pub fn process(&mut self, buffers: &mut [&mut [f32]]) {
+        for buffer in buffers.iter_mut() {
+            silence_invalid(buffer);
+        }
         let frames = buffers.first().map_or(0, |b| b.len());
         let fading = self.fade_in.as_deref_mut().filter(|f| {
             f.previous.is_some()

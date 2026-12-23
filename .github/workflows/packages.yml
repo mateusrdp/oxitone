@@ -20,7 +20,10 @@ on:
       - Cargo.toml
       - Cargo.lock
       - crates/oxitone-app/Cargo.toml
+      - docs/Credits.md
       - crates/oxitone-app/build.rs
+      - crates/oxitone-stems/Cargo.toml
+      - .cargo/config.toml
       - .github/workflows/packages.yml
       - .github/workflows/release.yml
   workflow_dispatch:

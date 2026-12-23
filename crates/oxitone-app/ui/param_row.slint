@@ -1,9 +1,12 @@
 import { Slider, Palette } from "std-widgets.slint";
+import { Info } from "info.slint";
 
 // One labelled slider with its value written out.
 export component ParamRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> value-text;
+    // Shown behind a small "i" next to the label.
+    in property <string> info;
     in property <float> minimum;
     in property <float> maximum;
     in property <float> step: 1;
@@ -24,9 +27,15 @@ export component ParamRow inherits HorizontalLayout {
         color: Palette.foreground;
     }
 
+    if root.info != "": Info {
+        about: root.label;
+        text: root.info;
+    }
+
     Slider {
         horizontal-stretch: 1;
         enabled: root.enabled;
+        accessible-label: root.label;
         minimum: root.minimum;
         maximum: root.maximum;
         step: root.step;

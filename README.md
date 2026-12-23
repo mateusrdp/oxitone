@@ -1,44 +1,41 @@
 # OxiTone
 
-A performance-focused equalizer for PipeWire, written in Rust. It is the first stage of an EasyEffects-style multi-plugin app.
-
-> **Status:** the first stage is complete (milestones M1 to M7 of [`docs/plan.md`](docs/plan.md)): output and input pipelines with both equalizers, profiles, a Slint UI, a tray icon, and packages for Debian, Fedora and other distributions (AppImage). It has been verified against virtual devices; testing on real hardware and desktops is still open.
+Audio effects for PipeWire: everything your computer plays, and your microphone, through equalizers, dynamics, noise reduction and stem removal. Written in Rust.
 
 | Output, light | Input, dark |
 |---|---|
 | ![The parametric equalizer on the output, light scheme](docs/screenshots/output-light.png) | ![The input pipeline, dark scheme](docs/screenshots/input-dark.png) |
 | ![The parametric equalizer on the output, dark scheme](docs/screenshots/output-dark.png) | ![The input pipeline, light scheme](docs/screenshots/input-light.png) |
 
-## Features
+## What it does
 
-Done:
-- A native Rust biquad engine. It processes channels in parallel with SIMD (runtime CPU detection, no `target-cpu=native`) and is allocation-free on the audio thread.
-- A 32-band 1/3-octave graphic EQ with band-interaction compensation, and a parametric EQ with an unlimited number of bands (bell, shelves, pass filters, notch, band pass, all pass).
-- Click-free parameter changes through a 10 ms crossfade.
-- PipeWire output pipeline: apps → virtual sink "OxiTone Output" → one N-channel `pw_filter` running Graphic EQ → Parametric EQ → the active device. It handles any channel layout the device exposes and follows device changes, hotplug and unplugged jacks.
-- PipeWire input pipeline (off until turned on): the capture device → its own chain → virtual source "OxiTone Input", which becomes the default source so apps record the processed microphone. Neither pipeline ever uses OxiTone's own nodes or a sink monitor as its device, so they cannot feed each other.
-- Noise reduction for the microphone with RNNoise 0.2, built in and off until turned on.
-- A plugin registry: a new plugin needs only its implementation plus one registration line. Each plugin can be bypassed without clicks, and the plugins can be dragged into any order (saved per profile, switched without clicks).
-- Channel groups: settings are linked across all channels by default and can be split by speaker role (front, centre, LFE, surrounds, rears) or into individual channels.
-- Profiles per pipeline, stored as versioned JSON, with the built-ins Flat, Music, Movie, Game and Voice, and Microphone on the input. Each built-in has the same curve for the graphic and the parametric EQ and is level-matched, so it changes the tone but not the loudness; the graphic EQ runs by default and the parametric EQ is bypassed. The output built-ins other than Flat also run the limiter, Movie also runs auto gain, and Movie and Voice the compressor. Microphone runs noise reduction, the noise gate, auto gain, the compressor and the limiter, so a voice comes out at a steady level. Writes are atomic and debounced.
-- Volume: while the output pipeline is on, OxiTone Output's volume is the master. It starts at the device's volume and sounds the same as the device at that volume without processing, and the device's own volume is not changed (it is cancelled, not written).
-- Equalizer APO / AutoEQ `ParametricEQ.txt` import and export.
-- A Slint UI:
-  - Output and Input tabs, each with its own on/off switch, device selector (follow the active device, follow the system default, or a fixed device) and profile management (create, rename, duplicate, delete);
-  - the plugin list with bypass switches, drag-to-reorder and an option to hide disabled plugins, and a channel-group selector that follows the device's layout;
-  - graphic EQ sliders, and a parametric band table with Equalizer APO import and export. Gain and Q each have a knob next to their field: drag up or scroll up to raise the value, and pinch in to raise Q (out to lower it). Pinching on the curve also changes Q;
-  - response curves for each plugin and for the whole chain. The parametric curve is editable: drag a point for frequency and gain, scroll or pinch for Q, double-click to add a band, right-click for type and delete, and use the arrow keys (Shift for fine steps) and Page Up/Down to nudge the selected band. The keys work wherever you last used the view, apart from inside a text field;
-  - undo and redo of every profile change (EQ edits, bypass, plugin order, channel grouping) per pipeline, with the toolbar buttons, Ctrl+Z, and Ctrl+Shift+Z or Ctrl+Y. A drag, scroll or pinch undoes as one step.
-- The UI renders only when something it shows changes, and a curve redraw takes under 1 ms at 1920 px.
-- A tray icon: a left click shows or hides the window, and its menu turns each pipeline on or off, picks each pipeline's profile and quits. Closing the window hides it and audio keeps being processed; a hidden window renders nothing.
-- One instance per session: launching OxiTone again shows the running one's window.
-- Settings: Appearance (follow the desktop, light or dark), "Start minimised to tray", which makes every launch start with only the tray icon, and "Start at login", which adds an XDG autostart entry that starts OxiTone hidden in the tray. A caption next to "Quit OxiTone" shows the version and links to the manual.
+OxiTone puts a virtual output device, and if you want a virtual microphone, between your applications and the real devices. Each has its own chain of plugins, which you can switch on and off and drag into any order.
 
-- Packages: a `.deb` and an apt repository for Debian sid, an `.rpm` and a dnf repository for Fedora, and an AppImage for other distributions, with a desktop entry, icons and AppStream metadata so the app appears in launchers and software centres.
+| Plugin | Output | Input | Delay |
+|---|:-:|:-:|---|
+| [Graphic EQ](docs/manual/graphic-eq.md): 32 bands, corrected so that you get the curve you set | ✓ | ✓ | none |
+| [Parametric EQ](docs/manual/parametric-eq.md): any number of bands, edited on the curve; reads and writes Equalizer APO and AutoEQ files | ✓ | ✓ | none |
+| [Bass enhancer](docs/manual/bass-enhancer.md): lets small speakers suggest deep bass | ✓ | | none |
+| [Auto gain](docs/manual/auto-gain.md): brings quiet and loud material to a similar level | ✓ | ✓ | none |
+| [Compressor](docs/manual/compressor.md) | ✓ | ✓ | none |
+| [Limiter](docs/manual/limiter.md): keeps boosts from clipping | ✓ | ✓ | none to a few ms |
+| [Noise reduction](docs/manual/noise-reduction.md) with RNNoise | | ✓ | some ms |
+| [Noise gate](docs/manual/noise-gate.md) | | ✓ | none |
+| [Stem removal](docs/manual/stem-removal.md): takes vocals, drums, bass, guitar or piano out of music, for playing along | ✓ | | 0.5 to 2 s |
 
-Next: the EasyEffects-style plugin set beyond the two equalizers.
+- **Any channel layout**, from mono to 7.1 and beyond, with settings for all channels, for each speaker group or for each channel.
+- **Profiles** for each pipeline, with built-in ones for music, films, games and voice. Everything is saved as you go, and can be undone.
+- **Follows your devices** when you plug in headphones or change the default, and keeps the volume where it was.
+- **Light on the machine.** The audio thread never allocates, locks or waits. Nothing polls, and the window draws only when something changes. Both equalizers on stereo take under 1 % of the time available ([measurements](docs/performance.md)).
+- **Stays in the tray** when you close the window. Everything but the order of the plugins can be changed with the keyboard alone.
 
-The [manual](docs/manual.md) explains how to use each feature.
+The [manual](docs/manual.md) explains every feature.
+
+### What has been tested, and what has not
+
+OxiTone is developed on Debian sid and tested mostly with virtual devices. Not tried by the project so far: real 5.1 and 7.1 devices, and the interface with a real screen reader.
+
+Stem removal needs a capable graphics card or a fast processor, and a model that it downloads on a click (55 or 84 MB, licence unclear and probably non-commercial). It was tested on **one** card, an Nvidia GeForce RTX 3080 Ti. Nobody has tried AMD, Intel or other Nvidia cards yet. OxiTone says so when it finds one, and [a report](docs/gpu-support.md) helps.
 
 ## Installing
 
@@ -81,7 +78,7 @@ chmod +x OxiTone-*-x86_64.AppImage
 ./OxiTone-*-x86_64.AppImage
 ```
 
-It needs glibc 2.34 or newer and the system's PipeWire 1.0 or newer: for example RHEL/AlmaLinux/Rocky 9.4+, Ubuntu 24.04+, Debian 13+ and Fedora 40+. It bundles nothing that has to match the system (PipeWire, graphics drivers, X11 or Wayland), so it uses the system's. "Start at login" starts the AppImage file from where it is, so keep it in one place (for example `~/Applications`). AppImageUpdate and AppImageLauncher can update it in place from the GitHub releases.
+It needs glibc 2.34 or newer and the system's PipeWire 1.0 or newer: for example RHEL/AlmaLinux/Rocky 9.4+, Ubuntu 24.04+, Debian 13+ and Fedora 40+. It needs no CUDA, Vulkan or ONNX Runtime to be installed. It bundles nothing that has to match the system (PipeWire, graphics drivers, X11 or Wayland), so it uses the system's. "Start at login" starts the AppImage file from where it is, so keep it in one place (for example `~/Applications`). AppImageUpdate and AppImageLauncher can update it in place from the GitHub releases.
 
 ## Building
 
@@ -132,6 +129,7 @@ Work happens in feature branches off `develop`, merged into `develop` by PR once
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+packaging/notices.py check      # docs/Credits.md names every dependency
 cargo bench -p oxitone-dsp --bench dsp
 cargo test --release -p oxitone-dsp --test quantum_timing -- --nocapture
 cargo test --release -p oxitone-core --test chain -- --ignored --nocapture
@@ -143,10 +141,13 @@ Design documents:
 - [`docs/architecture.md`](docs/architecture.md): structure, threads, graph handling
 - [`docs/decisions.md`](docs/decisions.md): decisions with alternatives and reasons
 - [`docs/performance.md`](docs/performance.md): measurements
+- [`docs/gpu-support.md`](docs/gpu-support.md): stem removal on untested graphics cards, and how to report on one
 - [`docs/releasing.md`](docs/releasing.md): release process, packages and repositories
+- [`docs/plan.md`](docs/plan.md): what was built when, and what is open
+- [`docs/review.md`](docs/review.md): the code review of milestone 23
 
 ## Licence
 
 GPL-3.0-or-later. See [`LICENSE`](LICENSE).
 
-The built-in RNNoise is under the BSD 3-clause licence ([`COPYING`](crates/oxitone-rnnoise-sys/rnnoise/COPYING)).
+OxiTone stands on the work of others: [`docs/Credits.md`](docs/Credits.md) names it, with the licences.

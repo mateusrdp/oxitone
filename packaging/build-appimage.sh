@@ -10,10 +10,10 @@
 # fails if it needs a glibc newer than MAX_GLIBC (default 2.34, AlmaLinux 9);
 # set it higher for a local build on a newer system.
 #
-# Nothing is bundled but the binary: every library it uses must match the
-# system (PipeWire, GL/EGL, X11/Wayland) or is on the AppImage exclude list
-# (fontconfig, libc), and the rest are opened from the system as the
-# packages do.
+# Only the binary and ONNX Runtime, which it opens itself, are bundled. Every
+# other library must match the system (PipeWire, GL/EGL, X11/Wayland) or is on
+# the AppImage exclude list (fontconfig, libc), and the rest are opened from
+# the system as the packages do.
 
 set -euo pipefail
 
@@ -29,9 +29,11 @@ repo="${GITHUB_REPOSITORY:-mateusrdp/oxitone}"
 appimagetool="$(command -v "${APPIMAGETOOL:-appimagetool}")" || die "appimagetool not found (set APPIMAGETOOL)"
 version="$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
 
+packaging/fetch-onnxruntime.sh
+packaging/notices.py write target/notices/NOTICES.rust
 cargo build --release -p oxitone-app
 # A newer build base would silently raise the glibc the README promises.
-glibc="$(objdump -T target/release/oxitone | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -n 1)"
+glibc="$(objdump -T target/release/oxitone target/onnxruntime/libonnxruntime.so | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -n 1)"
 echo "needs glibc $glibc"
 [[ "$(printf '%s\n' "$glibc" "$MAX_GLIBC" | sort -V | tail -n 1)" == "$MAX_GLIBC" ]] ||
     die "the binary needs glibc $glibc, newer than $MAX_GLIBC"
@@ -39,8 +41,14 @@ echo "needs glibc $glibc"
 appdir="target/appimage/OxiTone.AppDir"
 rm -rf "$appdir"
 install -Dm755 target/release/oxitone "$appdir/usr/bin/oxitone"
+install -Dm644 target/onnxruntime/libonnxruntime.so -t "$appdir/usr/lib/oxitone"
+install -Dm644 target/onnxruntime/LICENSE "$appdir/usr/share/doc/oxitone/COPYING.onnxruntime"
+install -Dm644 target/onnxruntime/ThirdPartyNotices.txt \
+    "$appdir/usr/share/doc/oxitone/NOTICES.onnxruntime"
 # RNNoise is linked in; its BSD licence asks for the notice to come along.
 install -Dm644 crates/oxitone-rnnoise-sys/rnnoise/COPYING "$appdir/usr/share/doc/oxitone/COPYING.rnnoise"
+install -Dm644 target/notices/NOTICES.rust -t "$appdir/usr/share/doc/oxitone"
+install -Dm644 LICENSE docs/Credits.md -t "$appdir/usr/share/doc/oxitone"
 install -Dm644 "data/$app_id.desktop" -t "$appdir/usr/share/applications"
 install -Dm644 "data/$app_id.metainfo.xml" -t "$appdir/usr/share/metainfo"
 install -Dm644 "data/$app_id.svg" -t "$appdir/usr/share/icons/hicolor/scalable/apps"
@@ -52,7 +60,7 @@ ln -s "usr/share/applications/$app_id.desktop" "$appdir/$app_id.desktop"
 ln -s "usr/share/icons/hicolor/scalable/apps/$app_id.svg" "$appdir/$app_id.svg"
 ln -s "usr/share/icons/hicolor/256x256/apps/$app_id.png" "$appdir/.DirIcon"
 # The runtime sets APPDIR and APPIMAGE and execs AppRun; the binary needs no
-# wrapper because nothing is bundled.
+# wrapper because it finds the bundled library by its own path.
 ln -s usr/bin/oxitone "$appdir/AppRun"
 
 mkdir -p dist

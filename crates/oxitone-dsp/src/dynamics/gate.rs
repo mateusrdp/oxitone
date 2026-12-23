@@ -248,6 +248,10 @@ impl Gate {
                 &mut self.highpass_state,
                 &mut self.magnitude[..n],
             );
+            // An infinite sample would otherwise stay in the recursive state.
+            for &c in &self.detecting {
+                self.highpass_state[c].reset_if_not_finite();
+            }
             self.peak = self.magnitude[..n].iter().fold(self.peak, |p, &m| p.max(m));
         }
         let closed_db = self.target_for(false);

@@ -4,7 +4,7 @@ Each entry records the decision, the alternatives considered and the reason.
 
 ## D1: native Rust biquads, not LSP LV2 equalizers
 - **Decision:** write the equalizer DSP natively in Rust (`oxitone-dsp`).
-- **Alternatives:** host the LSP equalizer LV2 plugins that EasyEffects uses.
+- **Alternatives:** host the LSP equalizer LV2 plugins.
 - **Reason:** LSP's equalizers exist only in mono, stereo, LR and MS variants and cap at 32 bands. OxiTone needs arbitrary channel counts, per-group settings and an unlimited number of parametric bands. A biquad cascade is small, well understood and easy to make SIMD-parallel across channels. The plugin interface still allows LV2-backed plugins later.
 
 ## D2: development environment differs from the target
@@ -58,7 +58,7 @@ Each entry records the decision, the alternatives considered and the reason.
 ## D12: one `pw_filter` per pipeline, through a thin unsafe wrapper
 - **Decision:** `DspFilter` wraps `pw_filter` directly through `pipewire-sys`. It registers two listeners with separate user data: state events on the main loop touch only `StatusData`, and `process` on the data loop touches only `RtData`. The filter is created with `RT_PROCESS`, MAP_BUFFERS DSP ports and ProcessLatency 0.
 - **Alternatives:** `pw_stream` pairs (two nodes and two negotiations per pipeline); waiting for a safe API in pipewire-rs.
-- **Reason:** one node per pipeline with N in/out ports matches EasyEffects' proven graph, and keeps all unsafe FFI in one module.
+- **Reason:** one node per pipeline with N in/out ports is negotiated and scheduled once per cycle, shows as one box in graph tools, and keeps all unsafe FFI in one module.
 
 ## D13: graph changes coalesced by core sync, then reconciled idempotently
 - **Decision:** callbacks record changes and request a `core.sync`. The reply triggers a single reconciliation that diffs the desired graph against the objects OxiTone owns.
@@ -303,8 +303,8 @@ Each entry records the decision, the alternatives considered and the reason.
 
 ## D52: the virtual source is a `support.null-audio-sink` with `media.class = Audio/Source/Virtual`
 - **Decision:** "OxiTone Input" (`oxitone_input`) is created like the output's sink, through the `adapter` factory with `factory.name = support.null-audio-sink`, but with `media.class = Audio/Source/Virtual`, `audio.position` from the capture device, `node.virtual = true` and `monitor.channel-volumes = true`. The input chain links into its `input_*` ports; apps record from its `capture_*` ports, which PipeWire flags as monitor ports. The filter stays passive (D16).
-- **Alternatives:** a `pw_stream` or a second filter as the source; EasyEffects' extra properties `monitor.passthrough`, `node.group`/`node.link-group` and `priority.session = 0`.
-- **Reason:** this is what EasyEffects' `pw_node_manager.cpp` does for its source, and it reuses the output's tested creation, layout and teardown path. `monitor.channel-volumes` makes the source's own volume apply to what apps record. The link groups serve EasyEffects' own stream routing, and OxiTone sets the default instead (D54). A passive filter keeps the capture device idle until an app records from OxiTone Input: turning the input pipeline on does not start the microphone. Verified: with nothing recording, the device, the chain and OxiTone Input were idle; an app recording from OxiTone Input started all three, and the +12 dB profile measured +12.00 dB.
+- **Alternatives:** a `pw_stream` or a second filter as the source; the extra properties `monitor.passthrough`, `node.group`/`node.link-group` and `priority.session = 0`.
+- **Reason:** it reuses the output's tested creation, layout and teardown path, and the session manager treats the node as an ordinary microphone. `monitor.channel-volumes` makes the source's own volume apply to what apps record. The link groups serve programs that route streams themselves, and OxiTone sets the default instead (D54). A passive filter keeps the capture device idle until an app records from OxiTone Input: turning the input pipeline on does not start the microphone. Verified: with nothing recording, the device, the chain and OxiTone Input were idle; an app recording from OxiTone Input started all three, and the +12 dB profile measured +12.00 dB.
 
 ## D53: input devices are sources only; feedback is impossible by construction
 - **Decision:** the input pipeline accepts nodes of class `Audio/Source` or `Audio/Source/Virtual` whose name does not start with `oxitone_`; the output pipeline accepts `Audio/Sink` nodes with the same name rule. The selector, a device pinned in `state.json` and the default metadata all pass through this one predicate. Sink monitors are never offered, including real sinks' monitors. `Audio/Duplex` nodes are left out of both, as before.
@@ -313,7 +313,7 @@ Each entry records the decision, the alternatives considered and the reason.
 
 ## D54: OxiTone Input becomes the configured default source while on
 - **Decision:** as for the output (D14, D37), a running input pipeline makes `oxitone_input` the configured default source once its whole path is linked, follows real-device defaults as its target, and hands the default back to the target when it is turned off or at quit. The hand-back at quit now happens only while OxiTone holds the default (for both pipelines), so a pipeline that is off never overwrites the user's choice. The input pipeline stays opt-in: `input.enabled` defaults to false in `state.json`.
-- **Alternatives:** leaving the default alone, so users pick "OxiTone Input" in each app (EasyEffects' model, which moves streams itself); moving recording streams with `target.object`.
+- **Alternatives:** leaving the default alone, so users pick "OxiTone Input" in each app; moving recording streams with `target.object`.
 - **Reason:** turning the input on is the user's explicit choice, so every app that records from the default (calls, browsers, recorders) should get the processed microphone, and the same mental model as the output applies. Taking the default rather than moving streams needs no per-stream bookkeeping, and WirePlumber moves existing recordings itself. Verified: a recording app followed OxiTone Input across layout changes, and turning the input off moved the default back to the device, which then measured the unprocessed level.
 
 ## D55: Input tab and tray items
@@ -449,7 +449,7 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Decision:** the device selector offers "Follow active device", "Follow system default" and the devices. Following the active device, the target is the device WirePlumber would make the default if OxiTone's node were not there, by WirePlumber's own rules: the effective default while it names a real device; otherwise the most recent configured default that is present and whose card route is not unplugged (`Route` parameter `available` is not `no`), then the current target, then the highest-`priority.session` available device. Each pipeline keeps that history in memory (16 entries), from the configured default seen at startup and every real device the configured default changes to. The hand-back at quit or when turned off writes the most recent choice, even if it is unplugged. It is the default: `state.json` stores `follow` (`active` or `default`) next to `device`, and a missing `follow` means `active`. A device chosen in the app falls back to following the active device while it is missing (D36 followed the system default).
 - **Problem (issue #24):** OxiTone holds the configured default, so WirePlumber's effective default is always OxiTone's node and its own device choice never shows. "Follow system default" therefore stayed on whatever device was the default at startup and ignored headphones being plugged in or reconnected.
 - **Alternatives:**
-  - Not taking the default and moving streams with `target.object`, as EasyEffects does: per-stream bookkeeping, rejected in D14.
+  - Not taking the default and moving streams with `target.object`: per-stream bookkeeping, rejected in D14.
   - Reading WirePlumber's state file for its history: private to WirePlumber, and its format differs between 0.4 and 0.5.
   - Persisting OxiTone's history in `state.json`: the configured default already carries the most recent choice across restarts, because the hand-back writes it. Older choices are lost at restart, which matters only when the most recent one is unavailable.
   - Mapping an old `"device": null` to "Follow system default": that value was written by every install that never chose a device, so it did not express a choice, and the new behaviour is what such users expect.
@@ -816,3 +816,325 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Decision:** at start-up, on activating a profile and on switching tabs, the first plugin that is on, in the profile's processing order, is selected, or none if all are off. With no selection the settings area is empty.
 - **Alternatives:** the first plugin of the default order, whether on or off; keeping the selection across profile and tab switches.
 - **Reason:** "Hide disabled" keeps the selected plugin listed, so a disabled plugin selected without the user picking it would always show.
+
+## D124: oxitone-stems stays outside the workspace while it is a study
+- **Decision:** `crates/oxitone-stems` has its own `Cargo.lock` and is excluded from the workspace. CI checks it in its own steps, without engines.
+- **Alternatives:** a workspace member (adds about 3600 lines to the app's lock file, and its Rust 1.92 applies to a workspace that promises 1.87).
+- **Reason:** nothing about the app changes unless the answer to M17 is go.
+
+## D125: the network of demucs-core is called directly
+- **Decision:** `BurnEngine` loads `HTDemucs` from `demucs-core` at commit `9f156d0` and calls its `forward`, with our own code around the transforms. Tensor names get the prefix `demucs-core` expects when the file is read.
+- **Alternatives:** patching its `Demucs` type, which pads every window to 7.8 s (needs a fork or an upstream change).
+- **Reason:** the network takes any length already, so no fork is needed, and ONNX Runtime can share the transforms.
+- **Consequence:** the first and last samples of a window do not come back, because the model drops the border frames; the official code does the same. A lookahead of any useful length covers it.
+
+## D126: OxiTone offers both CUDA and Vulkan, and the GPU comes before the CPU
+- **Decision** (user): both GPU engines are options for the user to choose from, whatever the measurements say. CUDA's small numeric difference is noted next to the option. The CPU is the fallback.
+- **Alternatives:** Vulkan alone (it passes the 1e-3 limit and covers AMD); CUDA alone (over twice as fast at 5 s, but up to 3.1e-3 off, Nvidia only).
+- **Reason:** in audio the ear decides, not the number. The GPU is faster than the CPU here and spreads the load better.
+- **Consequence:** CUDA needs the toolkit's `libnvrtc` and headers on the user's machine, so it can only be offered where they are found. Its first start takes minutes of tuning, so its caches must be kept.
+
+## D127: Burn runs with autotune, without its `DoubleUnit` matmul
+- **Decision:** `burn-cubecl` 0.20.1 is patched to leave `Strategy::DoubleUnit` out of the kernels autotune chooses from (`crates/oxitone-stems/patches`).
+- **Alternatives:** no autotune (correct, but about seven times slower); pinned autotune results (specific to one card and driver); a newer Burn (not tried, and `demucs-core` pins 0.20.1).
+- **Reason:** on an RTX 3080 Ti under Vulkan that kernel gives wrong results: up to 0.24 off at 7.8 s and 0.009 at 2 s. Excluding it alone brings every window below 4e-6 with no loss of speed.
+- **Consequence:** autotune picks by speed and never checks the output, so another card may meet another faulty kernel. The engine needs a self-test against a known result before its output is used. The fault is not reported to Burn (user).
+
+## D128: no f16, no fusion, no Burn on the CPU
+- **Decision:** the GPU engines run in f32 with autotune and without fusion. Burn's CPU backends are dropped.
+- **Reason:** f16 gives NaN on both GPU engines at every window. Fusion made Vulkan slower. NdArray needs over 20 s and `cpu` over 100 s for a 2 s window.
+
+## D129: 5 s window and 0.1 s lookahead; the hop follows the engine
+- *Changed for CUDA by D178.*
+- **Decision:** hop 0.25 s for CUDA, 0.5 s for Vulkan and 1.05 s for the CPU with ONNX Runtime, with 70 % of the hop reserved for the pass. The delay is then 0.53, 0.95 and 1.9 s.
+- **Alternatives:** 7.8 s (about 1 dB better, Vulkan's delay grows to about 1.5 s); 3 s (2.5 dB worse; on the CPU the delay falls to about 1.1 s).
+- **Reason:** the shortest delay before quality falls off: a 5 s window loses 3.7 dB on average against offline separation, a 3 s window 6.2 dB. The 99th percentile pass stays below 70 % of the hop on the measured machine.
+- **Consequence:** calculated from pass times, not measured in a stream. Other machines need the calibration planned for M18. The user listened to the clips and agreed with these settings.
+
+## D130: ONNX Runtime on the CPU, and no engine loads at start-up
+- **Decision:** the CPU fallback runs on ONNX Runtime. The app never loads an engine, its library or the model when it starts: that happens in the background once the plugin is switched on, while the original keeps playing.
+- **Alternatives:** OpenVINO (17 % shorter passes on the bare network, a calculated delay of about 1.3 s against 1.9 s, and 2 GB less memory, but 175 MB of libraries, made first for Intel's CPUs, and not wired up).
+- **Reason:** the user has no preference and asked to weigh maturity, delay and start-up. ONNX Runtime is the more widely used from Rust (13.1 million recent downloads of `ort` against 0.6 million of `openvino`), is not tied to a CPU vendor, and is verified in our code at every window. Both start in about 1 s.
+- **Consequence:** `ort` 2.0 is still a release candidate, so its version stays pinned. If the CPU delay matters more later, ONNX Runtime can also run models through OpenVINO; that was not tried.
+
+## D131: all six stems can be removed, piano included
+- **Decision** (user): piano removal stays, whatever the listening test says.
+- **Alternatives:** leaving it out if it sounds too weak (upstream calls the model's piano poor).
+- **Reason:** flexibility; the user judges by ear.
+- **Consequence:** the listening test no longer decides which stems exist, only the defaults.
+
+## D132: the separation settings are user parameters
+- **Decision** (user): what affects Demucs is a setting, with D129's values as defaults.
+  - For the plugin: engine, window (up to the trained 7.8 s), hop, lookahead, crossfade, and *shifts* (Demucs' own option: average several passes over shifted audio, which costs that many times the time).
+  - Per instrument: how much of the stem is removed, from none to all, instead of a switch.
+- **Alternatives:** fixed values from calibration; an on/off switch per stem.
+- **Reason:** machines and ears differ, and quality trades against delay.
+- **Consequence:** the model itself has no settings per instrument; the amounts act on its finished stems, so they are gain ramps without a new pass. The other settings change the delay or restart the engine, and a new window means tuning the GPU again. The UI shows the resulting delay and says when the machine cannot keep up. Precision is not offered, because f16 gives NaN (D128).
+
+## D133: Burn's patched crates live in the repository
+- **Decision:** `crates/oxitone-stems/vendor` holds `burn-cubecl` 0.20.1 without the `DoubleUnit` matmul (D127) and `cubecl-wgpu` 0.9.0 with a store for compiled kernels (D134), used through `[patch.crates-io]`. `patches` shows the changes as diffs.
+- **Alternatives:** patching a copy while building (M17's way: CI and the app could not do it); forks on GitHub (more repositories to keep); a newer Burn (0.22.1 exists, was not tried, and `demucs-core` pins 0.20.1).
+- **Reason:** it builds anywhere with plain `cargo build`, and offline.
+- **Consequence:** `[patch]` only counts in the workspace that is built, so the app needs the same lines in M19. The self-test (D138) refuses the engine if they are missing.
+
+## D134: compiled Vulkan kernels are kept on disk
+- **Decision:** the patched `cubecl-wgpu` stores each kernel's SPIR-V in the cache folder.
+- **Alternatives:** Burn as it is, whose first pass took 20 s at every start.
+- **Reason:** 13 s of those 20 went into compiling 138 kernels again and 8 s into the driver building pipelines. Only 38 of the 138 came out identical in two runs, so the driver's own cache missed the rest. With the store, the first pass takes 0.3 s.
+
+## D135: a stream is a set of rings addressed by absolute position
+- **Decision:** the audio thread writes the input into a ring of atomics and reads the delayed original from the same ring. The worker writes finished stems into a second ring. Both sides address frames by their position in the stream. One `eventfd` write per hop wakes the worker, which runs at nice 10 (user: low priority).
+- **Alternatives:** queues (they fill up or run dry when the worker is late, and then the delay changes); a real-time worker (it would compete with the audio thread for no gain, since it mostly waits for the card).
+- **Reason:** the delay is a constant by construction, and a late worker only leaves old positions behind. After a stall it catches up in one pass.
+- **Consequence:** new settings start a new set of rings, filled from the worker's history, and the audio thread crossfades to it over 50 ms. A new engine or window plays the original while it loads. Under full CPU load the worker does come late, on CUDA too.
+
+## D136: what the delay consists of
+- **Decision:** delay = hop + lookahead + 70 % of the hop for the pass + resamplers + a 10 ms fade + the largest block. Hop and lookahead are rounded to resampler blocks of 13.3 ms. The crossfade between hops lies inside the lookahead and adds nothing.
+- **Alternatives:** the crossfade after the lookahead (about 0.1 dB better, 50 ms more delay).
+- **Reason:** the stems' end is known one fade ahead, so a late worker fades to the original instead of being cut off.
+- **Consequence:** the defaults give 582 ms on CUDA, 1013 ms on Vulkan and 1942 ms on the CPU at 48 kHz, more than D129 calculated without resamplers, rounding and fade. The crossfade can be no longer than the lookahead.
+
+## D137: the calibration times the running stream
+- **Decision:** `calibrate` times the next 100 passes of the stream and changes to the shortest hop whose 99th percentile pass stays below 70 % of it. Without it, D129's hops apply, and `TooSlow` reports when they do not fit.
+- **Alternatives:** a benchmark before the stream starts (passes back to back run at other clocks than passes with pauses between them).
+- **Reason:** it measures what will run, next to whatever else uses the card.
+- **Consequence:** it takes 100 hops, and a busy moment during it lengthens the hop.
+
+## D138: an engine is tested against stored stems before it is heard
+- **Decision:** after loading, an engine separates a synthetic signal, and sums of its stems are compared with those of the official code, stored for each of the four windows. Over 5e-4 the engine is refused. Windows are 2, 3, 5 and 7.8 s and nothing between.
+- **Alternatives:** comparing with the CPU engine (needs ONNX Runtime and seconds more); any window (nothing to compare with, and autotune chooses kernels per size).
+- **Reason:** D127's faulty kernel gives 3.0e-3 at 2 s and 1.8e-3 at 7.8 s, sound engines at most 1.5e-4.
+
+## D139: engines are chosen at run time, and their caches belong to the app
+- **Decision:** one build holds CUDA and Vulkan. CUDA is opened only once its toolkit, headers and `libnvrtc` have been found, and otherwise returns an error. The app names a cache folder for Burn's results and CUDA's kernels. `prepare_environment` must be the first call in `main`, because it sets the variables Nvidia's libraries read. It loads nothing.
+- **Alternatives:** a build per engine; Burn's default cache folders, which lie in the working directory or are off.
+- **Consequence:** on the RTX 3080 Ti the first start with empty caches took up to 9 minutes on CUDA and 1.5 on Vulkan, per window. The original plays meanwhile.
+
+## D140: a new Vulkan engine runs 30 hops before it is heard
+- **Decision:** after loading on Vulkan, the stream runs at its normal pace for 30 hops, 15 s at the default hop, while the original still plays. The worker reports `Settling`, then `Running`.
+- **Alternatives:** 30 or 60 passes back to back while loading (the slow passes still came in the stream in some starts); heard at once (3 to 4 late hops at most starts); a hop over 0.9 s to cover it; a higher priority for the worker (no effect). The driver documents no switch for it.
+- **Reason:** Nvidia's driver analyses running kernels on a thread of its own (`[vkrt] Analysis`) and compiles them again. Once per start, some passes then take up to 0.67 s instead of 0.29 s. That was at pass 17 to 20 from the third start of a program on, around the 50th at its second and the 80th at its first.
+- **Consequence:** the first two starts after an update can still fade to the original for about two seconds; covering them would take a wait of 45 s. Found on one driver (620.70.10) with one card. Other cards wait the 30 hops too, probably for nothing.
+
+## D141: the CPU's network ships without its weights
+- **Decision:** the crate holds the ONNX graph per window without weights, 116 to 209 KB each compressed. They are filled from the same downloaded safetensors file the GPU engines read.
+- **Alternatives:** hosting complete ONNX files (over 100 MB per window, and weights are not to be shipped); exporting on the user's machine (needs Python and PyTorch).
+
+## D142: up to four shifts, off by default
+- **Decision:** 1 to 4 passes per hop over shifted audio.
+- **Reason:** in a simulated stream two passes gave about 0.5 dB and four about 1.1 dB on average, but some stems became worse. Each multiplies the time per hop.
+- **Consequence:** measured on 15 s of two tracks, and not listened to.
+
+## D143: the app has to unwind on panics
+- **Decision:** the worker catches panics and reports them as `Failed`, while the original keeps playing.
+- **Reason:** Burn panics where it could return an error, such as when the card is lost or its memory is full.
+- **Consequence:** the app is built with `panic = "abort"` today. M19 has to change that or move the worker into a process of its own.
+
+## D144: AMD and Intel GPUs are untested, and prepared for contributors
+- **Decision** (user): the project has one GPU, an RTX 3080 Ti, and an Intel CPU. Stem removal on AMD and Intel GPUs is documented as untested. M20 prepares what can be prepared without such a card, so that someone who has one can continue. Streaming next to a game or a video is out of scope.
+- **Alternatives:** offering Vulkan on Nvidia only (shuts out cards that may well work); leaving the topic undocumented; renting a machine with an AMD card (not asked for).
+- **Reason:** the Vulkan engine contains nothing made for one vendor, and the self-test (D138) refuses an engine that calculates wrongly, so on a card where it goes wrong the original should simply keep playing. A driver that hangs is a risk the self-test cannot rule out.
+- **Assumptions until someone measures:** AMD cards run the Vulkan engine through Mesa's RADV. The 30 unheard hops (D140) stay for every vendor. The default hop fits a card about as fast as the RTX 3080 Ti; slower ones need `calibrate`. Autotune may choose a kernel on them that no one has checked (D127).
+
+## D145: Burn's Candle backend is replaced by an empty crate
+- **Decision:** `crates/oxitone-stems/vendor/burn-candle` is an empty crate that stands in for the real one through `[patch.crates-io]`. Building it is an error.
+- **Alternatives:** dismissing Dependabot's alerts (user: no); waiting for a newer `candle-core` (0.9.2 asks for `zip` 7, the fixes are in 9.0.5, and Burn 0.20.1 is pinned, D133); patching `candle-core` to take the newer `zip` (more code to keep, for something that is never built).
+- **Reason:** Cargo locks optional dependencies even when nothing builds them. This one brought in `zip` 7.4.0 with five known vulnerabilities. No engine used it.
+- **Consequence:** 19 packages fewer in the lock file, and no other version changed. The app needs this line too in M19, or the alerts return with its own lock file.
+
+## D146: the stems crate joins the app's workspace
+- **Decision:** `crates/oxitone-stems` is a workspace member with one lock file, and the three `[patch.crates-io]` lines moved to the root `Cargo.toml`. `.cargo/config.toml` sets `CUDARC_CUDA_VERSION=13010` for every build. The app states Rust 1.95 and the stems crate 1.92; the other crates keep 1.87.
+- **Alternatives:** a path dependency on a crate outside the workspace (two lock files that drift apart); the variable in every CI file and script (a build started by hand would fail on a machine with a newer toolkit).
+- **Consequence:** every build of the app compiles Burn, CubeCL and `ort`. The binary grows from 24.7 to 55.0 MB, and a release build from clean takes about twice as long. D124's separation is over.
+
+## D147: one host owns the engine, chains only borrow it
+- **Decision:** `StemHost` is created once in `main` and owns the only worker and engine. A chain gets a `StemProcessor` that shares the audio-side state with its siblings. While a reorder runs two chains side by side, the old one feeds the rings and plays, and the new one follows: it takes the same stems, and its own input replaces the old chain's as it is faded in.
+- **Alternatives:** an engine per chain (loads for seconds, twice the card memory); handing the engine from the old chain to the new (a gap, and nothing to hand back if the order changes again at once); keeping it in a global.
+- **Reason:** `instantiate` runs for every new rate, layout and order, and a first start takes minutes.
+- **Consequence:** `Processor::begin_overlap` is new: a chain tells its processors that the previous chain runs on the same input. Only this plugin uses it. The pipeline tells the controller when it is switched off (`ChainController::release`), because a chain that is merely replaced says nothing about whether the engine is still wanted.
+
+## D148: the worker thread stays, the engine goes
+- **Decision:** the worker starts when the plugin is first switched on, and then sleeps for the rest of the program. Bypassing unloads the engine and frees the rings.
+- **Alternatives:** the engine in a process of its own, which would give back everything (audio over shared memory and a second program to package, for 1 GB while bypassed); ending the thread at each bypass (it cannot be interrupted while an engine loads, so a quick off and on would leave two, or block the UI until the first ends).
+- **Consequence:** CUDA keeps 256 MiB on the card for its context until the program ends. On Vulkan about 1 GB stays: Nvidia's driver compiles the running kernels again (D140) and keeps the result with the device, which CubeCL never closes. Neither grows with repeated use. CubeCL's cleanup has to be called twice, because it frees what is queued before it queues its pools, and `malloc_trim` returns what glibc held back.
+- **Consequence:** on exit the program calls `_exit` once everything is saved and the graph is torn down, if the worker was ever started. It may be tuning for minutes, and the drivers' exit handlers must not run beneath it.
+
+## D149: the delay is there as soon as the plugin is on
+- **Decision:** while the plugin is on, every channel is delayed by what the settings give, whether the engine runs, loads, fails or has no model. On switching on, the live music plays until the delay line has filled, and then crossfades to the delayed one within 50 ms. Bypassing crossfades back.
+- **Alternatives:** delaying only once the engine runs (the delay would jump some time after the switch, and video would lose step without the user having done anything); silence while the line fills.
+- **Consequence:** the last second or so before switching on is heard twice, and switching off skips as much.
+
+## D150: panics end the program, except on the engine's threads
+- **Decision:** the app unwinds. A hook prints every panic and then aborts, unless the thread is the worker or was started by it. Those are recognised by the kernel's thread name, which a new thread inherits from the one that starts it.
+- **Alternatives:** `panic = "abort"` with the worker in a process of its own (audio over shared memory, a second program to package, for one failure mode); a flag in thread-local storage (not inherited by the threads Burn starts).
+- **Reason:** D143. Without the hook, a panic on the PipeWire thread would leave a window without audio.
+- **Consequence:** a thread that Burn starts under a name of its own would end the program if it panicked. None was seen with CUDA, Vulkan or ONNX Runtime; the ones with other names belong to the drivers.
+
+## D151: amounts belong to channel groups, everything else to the plugin
+- **Decision:** each group has its own six amounts. Engine, window, hop, lookahead, crossfade and shifts are taken from the first group, and the view writes them to all groups.
+- **Alternatives:** an engine per group (D147); a separate place for settings that are not per group (a change to the profile format for one plugin).
+
+## D152: more than two channels are separated in pairs
+- **Decision** (user: process them all): left and right channels of the same name go through the network together, and channels without a partner go through as mono. That is one pass each, so 5.1 takes four. The hop in the settings is per pass and is multiplied by their number.
+- **Alternatives:** front channels only (user: no; the centre of a film holds the voices); a downmix (its stems cannot be taken out of the separate channels); the same hop for any layout (too slow for everything but stereo).
+- **Reason:** the network takes exactly two channels.
+- **Consequence:** a single change of settings holds for headphones and for a 5.1 receiver, but the delay in 5.1 is longer. See `docs/performance.md`.
+
+## D153: the longest block is 2048 frames
+- **Decision:** the delay leaves room for blocks of 2048 frames, PipeWire's default largest quantum. Longer blocks are played as several.
+- **Alternatives:** the 8192 frames the filter prepares for (170 ms more delay for a case that hardly occurs); 1024 (late whenever a player asks for more).
+- **Consequence:** the default delays are 21 ms longer than M18 measured with blocks of 1024.
+
+## D154: Vulkan is the default engine
+- **Decision:** a new profile names Vulkan. CUDA is offered only where the toolkit is found, and a profile that names an engine this machine does not have keeps it, shown as not available. Changing the engine sets that engine's default hop.
+- **Alternatives:** choosing by what is found (a profile copied to another machine, or a toolkit removed, would change its meaning silently).
+- **Reason:** Vulkan needs nothing but the driver, and its numbers are the closest to the official code's (D126).
+
+## D155: the model is downloaded on a click
+- **Decision** (user): a button downloads the file from its author's page at a fixed revision with `ureq` and rustls, on a thread of its own. It is written next to its destination, checked for size and SHA-256, and only then given its name. The text next to the button says where it comes from and that the licence is unclear and probably non-commercial.
+- **Alternatives:** instructions for the user to follow; bundling (user: never); `curl` as a subprocess (not on every system); Slint's or the desktop's HTTP (neither exists).
+- **Consequence:** OxiTone opens a network connection for the first time, and only on that click. The model is in `~/.local/share/oxitone/models`.
+
+## D156: the packages carry ONNX Runtime
+- **Decision** (user): `packaging/fetch-onnxruntime.sh` downloads Microsoft's build of 1.32.0, checked against a stored hash, and all three packages install it in `lib/oxitone` next to `bin`, with its licence and notices. The app finds it relative to its own path; `ORT_DYLIB_PATH` still wins.
+- **Alternatives:** the distribution's package (Debian and Fedora ship other versions, AlmaLinux none); linking it (a build from source); another download button.
+- **Consequence:** 35 MB more installed. It needs glibc 2.28, less than the AppImage's 2.34. A build started with `cargo run` has no CPU engine unless `ORT_DYLIB_PATH` is set.
+
+## D157: the number of stems follows the model, the amounts stay six
+- **Decision:** `Model` (`htdemucs_6s`, the default, or `htdemucs`) belongs to the settings. The rings, the network's outputs, the self-test and the ONNX graphs take their number of stems from it. The amounts are always six, on the audio thread and in the profile. The model is one value for the whole plugin (D151), and a profile without one means six stems, so the version of the settings stays 1.
+- **Alternatives:** amounts per model (switching would lose or duplicate vocals, drums, bass and other); a type parameter for the number of stems (two copies of the stream, and the model is chosen at run time).
+- **Reason:** `htdemucs` gives drums, bass, other and vocals, which are the first four of `htdemucs_6s` in the same order. The audio thread therefore only needs to know how many stems the ring holds.
+- **Consequence:** the amounts for guitar and piano are kept, unused and unseen, while four stems are chosen. An engine is loaded anew exactly when its kind, model or window changes (`EngineSpec`), always after the previous one is gone (D147).
+
+## D158: each model is a download of its own
+- **Decision:** D155 applies to each model separately: its own file, source, fixed revision, size, SHA-256, licence note, progress and failure. A download goes on when the user looks at the other model. The file is named after the model.
+- **Alternatives:** both at once (84 MB more for people who never use it); one list of downloads in the Settings (away from the message that a model is missing).
+
+## D159: "Restore defaults", and the hop when the model changes
+- **Decision:** the button puts window, shifts, hop, lookahead and crossfade back to `Settings::new(engine, model)`, and leaves engine, model and amounts. Changing the model keeps every setting, except that a hop still at the old model's default moves to the new one's.
+- **Alternatives:** also resetting engine and model (they are choices about the machine and the music); resetting everything when the model changes, as a change of engine resets the hop (a calibrated hop would be lost although the models differ by less than 20 %).
+- **Reason:** both models have the same defaults on every engine today: with four stems at 5 s, a pass takes 102 ms on CUDA, 268 ms on Vulkan and 656 ms on the CPU, and the default hops allow 175, 350 and 735 ms.
+
+## D160: information is behind an icon, not beside the control
+- **Decision** (user): in the stem removal view, explanations are tooltips of a small "i" next to the control. That includes where a model comes from and its licence, next to Download. States and failures stay visible as text.
+- **Alternatives:** captions below the controls, as before (user: never); a help page (the manual is one, but it is not next to the control).
+- **Consequence:** `ui/info.slint` can be used by any view; the captions in other views are unchanged. A tooltip needs a pointer. Screen readers get its text as the icon's description.
+
+## D161: what trades quality, delay or load and is not a setting
+Window, shifts, hop, lookahead and crossfade are settings (D132). The rest of the code was searched for anything else of the kind. None of it became a setting:
+- **A pass may take 70 % of the hop** (`PASS_SHARE`, D136). It is a margin against late hops and does not touch the separation. Hop and Calibrate cover the same ground, and a smaller margin fails only later and at random.
+- **The fade to the original when a pass is late, 10 ms.** Shorter clicks. It costs 10 ms of a delay of 600 or more.
+- **The resampler's block, 13.3 ms.** A shorter one costs treble in the stems, for a few milliseconds.
+- **The longest block, 2048 frames, 43 ms** (D153). A smaller one drops out when a player asks for more.
+- **The crossfade lies inside the lookahead** (D136). Outside it, the same delay would buy about 0.1 dB; the lookahead setting buys it as well.
+- **How far shifted passes are displaced, up to 0.5 s.** The official value.
+- **Windows of 2, 3, 5 and 7.8 s and nothing between.** The self-test has stored results only for these (D138).
+- **32-bit floats.** 16-bit gives NaN (D128).
+- **The threads of ONNX Runtime, one per physical core.** They do not change the result, and fewer make each pass longer; a longer hop or a shorter window is what lightens the load.
+- **30 unheard hops on Vulkan** (D140) and **the worker's nice level of 10.** Start-up and scheduling, not quality.
+- **Surround channels separated in pairs** (D152, user).
+
+## D162: the audio thread reports a new graph rate over an `eventfd`
+- **Decision:** the process callback compares the graph's rate with the last one. Only when it differs does it store it and write to an `eventfd`, which the PipeWire main loop waits for like for any of its descriptors. The main loop then prepares the chain. One descriptor serves both pipelines. It is the only thing that starts a chain for a new rate; the reconciliation no longer looks at the rate.
+- **Alternatives:** `pw_loop_signal_event` (the same system call, but its handle in `pipewire-rs` is tied to the loop's thread); `pipewire::channel` (locks and allocates); `spa_loop_invoke` (copies into a queue shared with others); following the driver node's `Format` or the `clock.force-rate` metadata (tells what was asked for, not what the filter runs at, and the two pipelines can differ); reading the atomic once more after some time (a timer).
+- **Reason:** under PipeWire 1.6 a change of rate does pause and restart the filter, and each change of state asks for a reconciliation. That one runs before the first cycle at the new rate, so it found the old rate, and every chain came one change too late.
+- **Consequence:** a deviation from "no system calls on the audio thread": one `write` of 8 bytes per pipeline and change of rate, and none otherwise. It cannot block. The stream of stem removal does the same once per hop (D135).
+
+## D163: Burn's `ordered_double` matmuls are left out as well
+- **Decision:** the patch to `burn-cubecl` (D127, D133) also removes the four `OrderedDouble` strategies (`mma` and `cmma`, 4 and 8 rows) from the kernels autotune chooses from.
+- **Alternatives:** leaving out only `mma` with 8 rows, the one first suspected (three of the four were caught giving wrong stems); only tuning again (D165), which at 3 s fails about two times in three; keeping the family for the sizes where it was right (nothing says which those are on another card).
+- **Reason:** on CUDA it is wrong for products of 1024 or 2048 by 64 with 64 by 1024, and there it is as fast as the right ones, so chance decides. 21 of 34 fresh tunings were refused with it and none of 24 without it. No engine became slower (`docs/performance.md`, "Bad tunings on CUDA").
+- **Consequence:** existing choices of matmul are made again. Vulkan never tried these kernels on the RTX 3080 Ti. The fault is not reported to Burn.
+
+## D164: every engine, model and window has a tuning of its own
+- **Decision:** `burn-cubecl` gets `set_tune_scope`, which puts the tuning in a folder such as `cuda-htdemucs_6s-220500` below the device's. It is set before an engine is loaded.
+- **Alternatives:** one tuning for all, as before; a new cache folder per window (Burn reads its configuration once per process); a fallback to another kernel in `cubecl-runtime` (one more crate to keep).
+- **Reason:** Burn rounds the sizes in its keys, so a choice made for one window is used for another. A tuning made at 3 s always chose a convolution that cannot run at 5 s, and the engine panicked.
+- **Consequence:** the self-test (D138) covers exactly the choices that will be used. Every tuning made before is made once more, per model and window, from the kernels already compiled. The old files stay in the cache unused, about 2 MB.
+
+## D165: a bad tuning is made anew, at most twice
+- **Decision:** if an engine fails its self-test or panics while it starts, its tuning is deleted and made again, up to two times. The number is kept in `retunes` in the cache folder until a start succeeds. The compiled kernels are kept. Lack of memory, a missing card and a missing or damaged model do not count.
+- **Alternatives:** no second try (an unknown fault on another card would need the cache deleted by hand); counting only within one start (a card that calculates wrongly would tune at every start).
+- **Reason:** D163 and D164 remove the two known faults. This is for those nobody has met yet.
+- **Consequence:** a card that really calculates wrongly is refused after three attempts, and at once at later starts. A panic with another cause, such as a lost device, can use up the attempts too; deleting the cache folder, or one successful start, gives them back.
+
+## D166: a contributor's report is one command, and each part of it a process
+- **Decision:** `stems-bench report` lists the cards, starts the engine twice at every window, streams for 60 s, and calibrates in a second stream. Every part is a new process of the same program, with one cache folder that is empty at first and belongs to the report, the driver's own cache included. What the parts print goes to the screen and into one text file line by line, without user name, computer name and folders. Nothing is sent.
+- **Alternatives:** everything in one process (a later start would not be a real one, and a crash in the driver would end the report); a machine-readable format (nobody reads one yet, and the person sending it should be able to check it); sending it from the program (the person should read it first, and OxiTone only connects on a click, D155).
+- **Reason:** what matters most is a card that does not work, so a refused engine, a panic, a crash and a report stopped by hand all have to leave something useful behind.
+- **Consequence:** folders are removed by looking for paths, and names as whole words, so a driver that printed a serial number would have it included; none does so far. After a failed self-test, the error of each stem and the kernels chosen are printed for every attempt (D165), before the tuning is discarded.
+
+## D167: a separate card is used before a built-in one, and a Vulkan tuning belongs to its card
+- **Decision:** OxiTone chooses the card itself: the first separate one, then the first built in, then virtual ones. `CUBECL_WGPU_DEFAULT_DEVICE` names another, spelled as CubeCL does (`IntegratedGpu(0)`); a name that fits no card is an error and not ignored. The folder of a Vulkan tuning (D164) now contains the card's PCI numbers, such as `vulkan-10de-2208-htdemucs_6s-220500`.
+- **Alternatives:** leaving the choice to CubeCL (the same order today, but nothing to test or to show before an engine is loaded); a setting in the app (one more control for the few who have two cards, and no such machine to try it on).
+- **Reason:** CubeCL calls whatever it chose "default", so after a change of card the new one took over the tuning of the old, and the number of attempts as well.
+- **Consequence:** Vulkan tunes itself once more per model and window. CUDA's tuning is not told apart by card, because CUDA has no such choice in OxiTone; the self-test still covers it. The order was tested with made-up lists, not on a machine with two cards.
+
+## D168: Mesa's software driver is for `stems-bench` only
+- **Decision:** `--software` runs the Vulkan engine on lavapipe. The app goes on refusing it.
+- **Alternatives:** no such check, since it says nothing about AMD's or Intel's compilers; a CI job (the weights must not be stored, D155, and a run takes minutes).
+- **Reason:** it is the only second driver available to the project. It works: see `docs/performance.md`, "Report for other graphics cards (M20)".
+
+## D169: samples that are not finite or beyond +60 dBFS become silence at the chain's input
+- **Decision:** the filter's input copy replaces every sample that is NaN, infinite or outside ±1000 by 0, before any plugin sees it.
+- **Alternatives:** a reset in each plugin whose state went bad (the equalizers cannot tell cheaply, and each new plugin would need it); clamping (a stream of 1000s is still a blast); a check after the chain (the state is already spoilt).
+- **Reason:** one NaN from any application silenced both equalizers until the chain was rebuilt, and 1e38 left the graphic EQ at +340 dB for seconds.
+- **Consequence:** ordinary audio is bit-identical. It costs 0.1 µs per quantum on two channels.
+
+## D170: an object that the server refuses is asked for five times, then not until the graph changes
+- **Decision:** `Owned` counts refusals in a row. After `MAX_FAILURES` it waits for a change of the graph, which is an event of its own.
+- **Alternatives:** a pause between tries (a timer); giving up for good (a server that recovers would need a restart of OxiTone).
+- **Reason:** without a limit, a lasting refusal repeated as fast as the server answered: a million lines of log in five seconds.
+
+## D171: *Calibrate* adds a tenth to the shortest hop
+- **Decision:** the user chose it. A calibrated hop is the shortest that the slowest passes allow, plus 10 %, the same margin as in the warning and its offer.
+- **Alternatives:** the warning alone waits for 10 % (a later warning); leaving it.
+- **Reason:** a hop with nothing to spare was called too slow seconds after it had been set, though no hop was late.
+- **Consequence:** somewhat more delay after calibrating. The measured hops and delays are in `docs/performance.md`.
+
+## D172: when a chain is rebuilt, each channel group keeps its own auto gain
+- **Decision:** the user chose it. `AutoGainProcessor` keeps loudness and gain for each channel position next to its meters, and a new chain starts every group from those of its channels. A position that the old chain did not have starts from the first group's.
+- **Alternatives:** the first group's gain for all, as before.
+- **Reason:** with separate groups, a change of rate, layout or order made the others jump.
+- **Declined at the same time:** cancelling each channel's own device volume (D64). It would undo a balance that somebody set on the device.
+
+## D173: equalizer settings are held to the ranges of the view
+- **Decision:** `ParametricSettings` and `GraphicSettings` are limited when a profile is read, and an Equalizer APO import says which line was limited.
+- **Alternatives:** wider limits for files than for the view (the view could then not show what is heard).
+- **Reason:** `Gain 5000 dB` was imported without a word and silenced the output.
+- **Consequence:** a profile edited by hand to more than ±24 dB sounds different. The app never wrote one, except from an import.
+
+## D174: untested graphics cards are warned about, from a list in the code
+- **Decision:** `cards.rs` holds `TESTED`, by the PCI numbers of maker and model. For any other card, the view shows a warning with the card's name and a button to the CPU engine, before the engine is loaded and as long as it is chosen. The card is looked up when the view of stem removal is first opened, on a thread of its own. CUDA's cards are read from `/sys` and `/proc`.
+- **Alternatives:** blocking such cards (no reports would ever come in, D144); asking CUDA for its cards (loads it into every program start); a dialog (easily clicked away, and gone when it matters).
+- **Reason:** the user wanted something clearly visible that does not block.
+- **Consequence:** with several Nvidia cards, one untested card is enough for the warning, because OxiTone does not know which one CUDA takes.
+
+## D175: standard controls carry the names, and one element gives focus to the rest
+- **Decision:** what is not a standard control (tabs, plugin rows, knobs) contains a `Chooser`: a `FocusScope` with a visible ring, chosen with Space or Enter. Every control has an `accessible-label`. Focusing a knob selects its band, and the arrow keys turn it.
+- **Alternatives:** standard tabs and lists of Slint (neither allows the drag to reorder nor a switch in each row).
+- **Reason:** no plugin could be chosen without a mouse, and screen readers had no names to read.
+- **Consequence:** in the band table's knobs, the arrow keys turn the knob; elsewhere in the view they nudge the selected band as before.
+
+## D176: a value typed into the band table counts when the field is left
+- **Decision:** leaving a field applies what was typed, as Enter does. An unchanged field applies nothing, so it adds no undo step.
+- **Alternatives:** putting the old value back on leaving.
+- **Reason:** the field went on showing 500 Hz while the band stayed at 110.
+
+## D177: credits are checked, and the notices are made when a package is built
+- **Decision:** `packaging/notices.py check` compares `docs/Credits.md` with the direct dependencies in the manifests, licence included, and runs in CI. `notices.py write` collects the licence files of everything linked in from Cargo's downloads, and each package carries the result as `NOTICES.rust`.
+- **Alternatives:** `cargo-about` or `cargo-deny` (another tool to build in each of three containers, for what 150 lines do); a notices file in the repository (out of date with the next `cargo update`).
+- **Reason:** the MIT, BSD and Apache licences of 463 libraries ask for their notices, and the packages had only two.
+- **Consequence:** building a package needs Python 3.
+
+## D178: a 7.8 s window and a 0.4 s hop by default on CUDA
+- **Decision** (user, after listening): on CUDA both models start with the 7.8 s window and a hop of 0.4 s. Vulkan and the CPU keep D129's values. Changing the engine brings the new engine's window along, unless another than the old engine's default was chosen.
+- **Alternatives:** 5 s everywhere, as D129 had it; 7.8 s on Vulkan too, where a pass takes about 340 ms and the hop would have to be 0.6 to 0.8 s.
+- **Reason:** in almost every comparison the user found 7.8 s more open and clear, and the guitars cleaner, though a little more voice stayed. The hop keeps the share of the card's time that 0.25 s had at 5 s.
+- **Consequence:** the delay on CUDA grows from 603 to 853 ms in stereo and from about 1.9 to 2.9 s in 5.1, and the engine takes about 130 MiB more on the card. Saved profiles keep their values. One listener, one card.
+
+## D179: one slow pass is not "too slow"
+- **Decision** (user): the view calls a hop too slow only from the second slow pass on. Before 100 passes are in, the hop is judged by the second slowest instead of the slowest. The hop on offer follows the same rule.
+- **Alternatives:** waiting for 100 passes, 40 s on CUDA, during which a really slow engine would not be reported; leaving it.
+- **Reason:** in the listening tests the message came twice soon after a start, when a single slow pass was enough for it.
+- **Consequence:** one late hop can be heard as the original for a moment without a message; the log still has it.

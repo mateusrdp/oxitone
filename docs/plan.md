@@ -22,6 +22,15 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M14 | done: compressor (PR into develop, stacked on PR #38) |
 | M15 | done: noise reduction (PR into develop, stacked on PR #39) |
 | M16 | mic auto gain and compressor (PR into develop, stacked on PR #40) |
+| M17 | done: stem removal is feasible, go (decisions D126 to D132) |
+| M18 | done: the streaming engine works (decisions D133 to D143) |
+| M19 | done (measured live on one Nvidia card with null sinks; listened to on a real sound card; AMD and Intel cards are open) |
+| M20 | done, as far as it needs no AMD or Intel card (decisions D166 to D168); the rest is for someone who has one, see `docs/gpu-support.md` |
+| M21 | done (measured live on one Nvidia card with null sinks; listened to on a real sound card) |
+| M22 | done: a change of the graph's rate is noticed at once (measured live with null sinks under PipeWire 1.6.12) |
+| M23 | done: full code review (`docs/review.md`), a warning on untested graphics cards, credits, and the README and documentation brought up to date (decisions D169 to D177) |
+
+No milestone is open. What was heard in the listening tests, and what stays untested, is at the end of this page.
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -108,7 +117,7 @@ Met by (under Xvfb with PipeWire 1.0.5 and WirePlumber 0.4.17; the capture devic
 - **Layouts:** mono (`module-remap-source channels=1`) and stereo capture both measured +12.00 dB. Switching the default source between them recreated the virtual source with the new layout, and an app recording from the default source followed it each time.
 - **Sample rate:** with `clock.force-rate` 96000 and back, each chain was rebuilt for the new rate and both still measured +12 / +6 dB.
 - **No feedback** (D53): the unit test `devices_exclude_own_nodes_and_monitors`, and live with `pw-link -l` after each step: setting the default source to `oxitone_output.monitor`, `speakers.monitor` and `mic.monitor`, writing `oxitone_output` and `oxitone_input` straight into the default metadata, and pinning OxiTone's nodes, a sink as input and a source as output in `state.json`. The input chain was only ever fed by TestMic or MonoMic, the output chain only fed Speakers, and the selectors listed only TestMic (input) and the two real sinks (output).
-- **UI:** the Input tab shows its own device, profile, plugins, groups and curve; each tab keeps its selected plugin. Profiles created and deleted on the Input tab showed in the tray at once, and a tray pick for Input left the Output tab untouched.
+- **UI:** the Input tab shows its own device, profile, plugins, groups and curve; each tab kept its selected plugin (since D123, changing the tab selects the first plugin that is on). Profiles created and deleted on the Input tab showed in the tray at once, and a tray pick for Input left the Output tab untouched.
 - **Tray** over `com.canonical.dbusmenu`: the Input check item turned the pipeline off and on (0 dB, then +12 dB), and the "Input profile" items switched profiles with the right check marks.
 - **Quit** from the tray, and SIGTERM, removed all four nodes and handed both defaults back; with the input off, quitting left the user's default source alone.
 - **Idle:** see `docs/performance.md`.
@@ -401,3 +410,265 @@ Met by (M16; live on Xvfb, PipeWire 1.0.5 and WirePlumber 0.4.17, a virtual mono
 - Pipeline, defaults and built-ins: `tests/profiles.rs`, `presets.rs` and `plugin.rs`. Gated groups: `oxitone-dsp/tests/auto_gain.rs`. Allocation: `tests/voice_chain_no_alloc.rs`.
 - Latency: 1536 frames reported (`pw-dump`) and measured (chirp pulses recorded before and after the chain) at 48 kHz.
 - CPU: `docs/performance.md`.
+
+## M17: stem removal, feasibility and engine choice (M)
+Can Demucs remove vocals, drums, bass, guitar, piano or other from what is playing, for playing along, and with how much delay? The result is measurements and a decision, not a plugin.
+
+- **Reference:** `github.com/adefossez/demucs` v4.1.0 with `htdemucs_6s`, weights from the author's Hugging Face repository. The weights are never committed: their licence is unclear and probably non-commercial.
+- **Crate:** `oxitone-stems` wraps `demucs-core` (`github.com/nikhilunni/demucs-rs`) at a pinned commit and has a benchmark binary, `stems-bench`. The app does not depend on it.
+- **Engines:** Burn on Vulkan and CUDA (f32 and f16), Burn's CPU backends, and ONNX Runtime on the CPU.
+- **Hardware order:** Nvidia GPU, Intel CPU, AMD GPU, AMD CPU. Nothing may need root.
+
+Acceptance criteria
+- With the real weights and a full 7.8 s window, every stem is within 1e-3 of the official code.
+- The window length is a parameter, and shorter windows match the official code with `use_train_segment=False` within 1e-3.
+- Best and 99th percentile time per pass after warm-up, first-use time, and peak RAM and VRAM are recorded for windows of 7.8, 5, 3 and 2 s.
+- Streaming is simulated offline for those windows and lookaheads of 0.25, 0.5 and 1 s, on at least three freely licensed tracks, and compared with full-window separation (SI-SDR per stem). Listening clips exist for the promising settings.
+- Binary size, clean build time, run-time libraries and the minimum Rust version are recorded.
+- One GPU engine and one CPU engine are chosen, each with a window, hop and lookahead. Vulkan is preferred unless CUDA is at least 1.5 times as fast. The 99th percentile pass stays below 70 % of the hop.
+- Decisions are in `docs/decisions.md` and measurements in `docs/performance.md`. All existing tests pass; fmt, clippy `-D warnings` and CI are green.
+
+Met by:
+- **Correctness:** `tools/measure.sh compare` with the real weights on two tracks, table in `docs/performance.md`. Vulkan with D127's patch stays within 4e-6 and ONNX Runtime within 1e-4 at every window. **Not met by CUDA** (up to 3.1e-3); it is offered all the same (D126).
+- **Speed and memory:** `stems-bench speed` on an RTX 3080 Ti and an i7-14700KF. At 5 s, medians of 123 ms (CUDA), 280 ms (Vulkan) and 586 ms (ONNX Runtime).
+- **Streaming quality:** `tools/stream.py` on three tracks, against offline separation.
+- **Listening test:** the user found all clips very reasonable, piano less effective but still very acceptable, and agreed with the 5 s default.
+- **Build cost:** `tools/build.sh`.
+- **Choice:** CUDA and Vulkan, with ONNX Runtime on the CPU as the fallback. 5 s window, 0.1 s lookahead, for a calculated delay of 0.53, 0.95 and 1.9 s (D126, D129, D130).
+
+Open:
+- How the CPU engine gets its model on a user's machine: the ONNX files are exported from the weights with Python, one per window length, and cannot be shipped because of the weights' licence.
+
+## M18: stem removal, streaming engine (L)
+`oxitone-stems` gains everything between the audio callback and the network: rings, a worker, resampling, engine start, calibration and parameters. There is no plugin and no UI (M19), and the app still does not depend on the crate.
+
+- **Burn:** D127's patch builds in CI. CUDA and Vulkan are in one build and picked at run time.
+- **Engine start:** nothing loads when the app starts. CUDA fails cleanly without the toolkit. Autotune, kernel and driver caches live in the user's cache folder. Each engine passes a self-test against a stored result before use.
+- **Streaming:** the audio thread writes a lock-free ring and wakes a low-priority worker with one `eventfd` write per hop. The worker resamples to and from 44.1 kHz and crossfades hops. Output is the delayed original minus each stem times its removal amount.
+- **Late worker:** crossfade to the delayed original, with the delay unchanged.
+- **Calibration:** the shortest hop whose 99th percentile pass stays below 70 % of it.
+- **Parameters (D132):** engine, window, hop, lookahead, crossfade, shifts, and an amount per stem. The delay each setting gives is reported, and settings the machine cannot keep up with are flagged.
+- **CPU model:** a way to get the ONNX model onto a user's machine without shipping weights.
+
+Acceptance criteria
+- With a test model whose stems are zero, the output is the input delayed by exactly the reported latency.
+- No allocation, lock or log in `process`; the only system call is the `eventfd` write.
+- One hour without a late hop on the RTX 3080 Ti, with each engine. The measured delay is recorded.
+- Changing a stem's removal amount is a gain ramp with no new pass.
+- Every parameter can be changed while audio plays, without a click or a crash.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Decisions are in `docs/decisions.md` and measurements in `docs/performance.md`.
+
+Met by
+- **One hour without a late hop:** 14210 passes on CUDA and 7105 on Vulkan, on an otherwise idle desktop.
+- **Exact delay, no clicks, gain ramps, late workers, failing engines:** `tests/stream.rs`, at 44.1, 48 and 96 kHz. **No allocation:** `tests/no_alloc.rs`. **System calls:** `strace` on CUDA.
+- **With the real engines:** `stems-bench play`, see "Streaming stem removal" in `docs/performance.md`. At the defaults the delay is 582 ms on CUDA and 1013 ms on Vulkan.
+- **CPU model:** graphs without weights in the crate, filled from the safetensors file (D141).
+- **For M19:** the app needs the crate's `[patch.crates-io]` lines (D133, D145) and `panic = "unwind"` (D143).
+
+## M19: stem removal, plugin and UI (L), output pipeline
+Removes vocals, drums, bass, guitar, piano or other from what is playing, for playing along. M18's engine becomes a plugin with an amount per instrument, the settings of D132, and a way to get the model onto the user's machine. Work for AMD cards is M20.
+
+Answers from the user
+- **Model:** a download button that checks the SHA-256. The model is never bundled, and the user is told about its unclear, probably non-commercial licence.
+- **ONNX Runtime:** bundled in the packages.
+- **More than two channels:** all of them are processed.
+- **Package size:** the engines stay in the one package. A separate one is looked into only if the size becomes an issue.
+
+Plugin
+- **Place:** output pipeline only, bypassed by default, first in the default order, because the model was trained on unprocessed music.
+- **Settings (D132):** an amount per stem from 0 to 100 %, engine, window (2, 3, 5 or 7.8 s), hop, lookahead, crossfade, shifts (1 to 4), and a calibrate button. Defaults are the engine crate's.
+- **One engine:** a host that outlives the chains owns the worker and the engine. Chains come and go around it, so that a new rate, layout or order never loads anything, and two chains during a reorder share one stream.
+- **Channel groups:** amounts belong to the group. Everything else is one value for the whole plugin.
+- **Surround:** channels are separated in pairs, one pass each, and the hop grows with their number. Every channel has the same delay.
+- **Bypass:** nothing loads at start-up or while bypassed (D130). Bypassing frees the engine and its memory. The delay is reported while the plugin is on and is 0 when bypassed.
+- **Panics:** the app unwinds, and a hook ends it for a panic on any thread that is not the engine's.
+
+UI
+- An amount per instrument, the engine settings, and the resulting delay in milliseconds, which follows the settings.
+- States: model missing, downloading, loading, settling, running, too slow (with the shortest hop that fits), failed (with the reason). The original plays in every state but running and too slow.
+- CUDA can be chosen only where the toolkit is found, with a note on its numeric difference (D126). AMD and Intel GPUs are described as untested (D144).
+- A page in `docs/manual`.
+
+Acceptance criteria
+- Live through PipeWire on the RTX 3080 Ti, with CUDA and with Vulkan: the measured delay equals the reported ProcessLatency, and 30 minutes pass without a late hop on an otherwise idle desktop.
+- Live on the CPU engine: the delay is measured, and late hops are recorded over 10 minutes.
+- Amounts, every setting, bypass, reordering, and a change of profile, device or rate all work while audio plays, without a click or a crash. The engine loads only when engine or window changes.
+- The app's start-up time and its memory use with the plugin bypassed do not change measurably against develop.
+- No allocation, lock or log on the audio thread, and no system call in the plugin except the `eventfd` write.
+- A missing model, a missing toolkit, a missing GPU, full card memory and a panicking engine each leave the original playing and show a reason.
+- Profiles round-trip the settings, and old profiles load unchanged.
+- The render counter shows 0 frames while the view is hidden, on another page or minimised, or while audio is stopped.
+- The `.deb`, `.rpm` and AppImage build and start on systems without CUDA, Vulkan or ONNX Runtime.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green. Dependabot reports nothing new.
+
+Met by (details in `docs/performance.md`, "Stem removal in the app")
+- **Delay and long runs:** measured equals reported, to the frame, on all three engines, at three rates and in 5.1. No late hop in 30 minutes on CUDA and on Vulkan, on an otherwise idle desktop, and none in 10 minutes on the CPU.
+- **Changes while playing:** a sine recorded through every change showed no click. Device changes and forced rates interrupt the audio as they do without the plugin.
+- **Start-up and memory:** no measurable difference with the plugin bypassed.
+- **Audio thread:** `tests/no_alloc.rs`, `tests/plugin_no_alloc.rs` (six channels, reorder, bypass) and `strace`.
+- **Failures:** each one provoked live; the original kept playing and the view gave the reason.
+- **Profiles:** `tests/plugin.rs`.
+- **Rendering:** 0 frames while hidden and with an unchanging view. Minimised was not tried, because the test display has no window manager; the view draws nothing by itself in any state.
+- **Packages:** built and installed in CI.
+- **Not fully met:** bypassing frees the engine's memory, but on Vulkan Nvidia's driver keeps about 1 GB of its own until the program ends (D148).
+
+## M20: stem removal on AMD and Intel GPUs, groundwork (S)
+The project has no such card (D144). This milestone builds what does not need one, on D144's assumptions, and leaves the rest as a list that a contributor can work through. It comes after M19, so that contributors can test in the app.
+
+**Without the card**
+- **Report:** `stems-bench report` runs everything a contributor should send, in one command: the card, driver and Vulkan version, the self-test's largest difference per window, first and later start times, 60 s of `play` with pass times and late hops, the slowest passes of the first 100 hops with their number, and the result of `calibrate`. It writes one text file without user names, paths or serial numbers, and sends nothing.
+- **A refused engine still tells something:** the report continues after a failed self-test and prints the difference per stem and the kernels autotune chose, which is what finding D127's kernel needed. Since D165 a refused tuning is made anew, at most twice, so it prints them for every attempt.
+- **Choice of card:** a machine with a built-in and a separate GPU uses the separate one. The report lists every card found and which one was used, and documents how to choose another (`CUBECL_WGPU_DEFAULT_DEVICE`).
+- **Mesa in general:** a self-test on lavapipe, Mesa's Vulkan on the CPU, behind a switch of `stems-bench` only. It checks the kernels under Mesa, but neither RADV's compiler nor speed. If it does not run there, that is written down and the switch dropped.
+- **Guide:** `docs/gpu-support.md` with what is known, what is assumed, how to build and run the report, how to read it, and the steps below. An issue template asks for the report.
+- **In the app:** the manual names the tested card and says that others are untested. The engine list does not hide them.
+
+**With the card, for a contributor**
+1. Run the report on the Vulkan engine. If the self-test passes at every window, correctness is settled.
+2. If it fails at all three attempts (D165), leave out autotune's matmul strategies one at a time, as D127 and D163 did, and add the faulty one to `vendor/burn-cubecl`, with a patch file. `DoubleUnit` and `OrderedDouble` are gone already. Each engine, model and window has its own tuning (D164), so each has to pass on its own.
+3. Check whether passes slow down once after a start. If they do not, limit the 30 unheard hops to Nvidia (D140).
+4. Stream for one hour without a late hop, and record hop, delay and memory in `docs/performance.md`.
+5. Only if Vulkan turns out wrong or too slow on AMD: try Burn's `rocm` backend as another engine. It needs AMD's ROCm libraries on the user's machine, as CUDA needs its toolkit, and has not been tried.
+
+Acceptance criteria
+- On the RTX 3080 Ti the report agrees with the figures in `docs/performance.md`, and it completes when the self-test is made to fail.
+- The report contains no user name, home folder or serial number.
+- Someone who has not worked on the crate can follow the guide from a fresh clone to a finished report.
+- No statement anywhere says that AMD or Intel GPUs work. All existing tests pass; fmt, clippy `-D warnings` and CI are green.
+
+Met by (details in `docs/performance.md`, "Report for other graphics cards"; decisions D166 to D168)
+- **Agreement:** self-test, pass times, delay, late hops and even the place of the slow passes are what was recorded before.
+- **Failures:** the report was completed with a self-test made to fail and without a card.
+- **Privacy:** a test, and a search through the finished reports. It does name the card, driver, processor, distribution and kernel.
+- **Mesa:** the self-test passes on lavapipe at 2, 3 and 5 s with both models. At 7.8 s lavapipe does not allow a buffer that long. The switch stays.
+- **Guide:** the build was followed from a fresh clone, and the report run from it. Nobody new to the crate has tried the guide yet.
+- **Choice of card:** tested with made-up lists only, for lack of a computer with two cards.
+- **Changed on the way:** a Vulkan tuning belongs to one card now, so Vulkan tunes itself once more (D167). CI also checks the build that contributors make.
+
+## M21: four stems as an option (M)
+The stem removal plugin offers the official `htdemucs` with four stems (vocals, drums, bass, other) besides `htdemucs_6s`. Guitar and piano are then part of other. The user decided to add it as an option without comparing the two first.
+
+It is not a lighter model: 42.0 M parameters against 27.4 M, and about 15 % longer per pass (official code, random weights, i7-14700KF: 700 against 610 ms at 5 s, 358 against 314 ms at 3 s). The manual says so. A shorter window is what makes stem removal lighter.
+
+Model
+- **Setting:** six or four stems, one value for the whole plugin, like the engine. Six stays the default, and old profiles load unchanged.
+- **Amounts:** the view shows only the stems the model has. The amounts for guitar and piano are kept and come back with the six-stem model.
+- **Change of model:** loads the engine again, like a change of window, without a click. The original plays meanwhile.
+- **Download:** each model has its own file, SHA-256, size and licence note, and its own missing state. Weights are never committed or bundled.
+- **Engine:** the number of stems comes from the model instead of the constant `STEMS`. The self-test's stored results and the ONNX graphs without weights exist for each model and window.
+
+Quality settings
+- Window, lookahead, hop, crossfade and shifts have been the user's to set since M19 (D132), and stay so for both models. Nothing that trades quality against delay or load is fixed in the code without a setting; anything found is made one or listed with the reason.
+- The defaults are the best values found on the RTX 3080 Ti and i7-14700KF (D129): a window of 5 s, 0.1 s of lookahead, 0.05 s of crossfade, one shift, and a hop of 0.25 s on CUDA, 0.5 s on Vulkan and 1.05 s on the CPU. The four-stem model uses the same, with a longer hop only on an engine that does not keep up.
+- A button puts these defaults back for the chosen engine and model, and leaves the amounts alone.
+- Each setting's text in the view and the manual says what it costs and what it gives: quality, delay or load.
+
+Acceptance criteria
+- Every stem of the four-stem model is within 1e-3 of the official code at every window, on Vulkan and ONNX Runtime. CUDA's difference is recorded (D126).
+- With the six-stem model, output, delay and pass times are the same as before.
+- Live with the four-stem model on all three engines at its defaults: the measured delay equals the reported one, and 30 minutes on CUDA and on Vulkan and 10 on the CPU pass without a late hop.
+- Changing the model, any quality setting, or going back to the defaults while audio plays gives no click or crash, and there are never two engines at once.
+- Profiles round-trip the model and every setting. A missing or damaged file for either model leaves the original playing and shows the reason.
+- No allocation, lock or log on the audio thread. The growth of the program and packages is recorded.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green.
+
+Met by (details in `docs/performance.md`, "Four stems"; decisions D157 to D161)
+- **Accuracy:** at most 1.1e-6 from the official code on Vulkan and 8.8e-5 on ONNX Runtime. CUDA differs by up to 1.5e-3, less than with six stems.
+- **Six stems:** the same delay and the same pass times as before on all three engines.
+- **Live:** 30 minutes on CUDA and on Vulkan and 10 on the CPU without a late hop. On Vulkan this took a second run: the first had two late hops, 22 s after the stems were first heard. That is the first start with a driver cache that is not filled yet (D140), and `develop` does the same with six stems. Measured delay equals reported, to the frame.
+- **Changes while playing:** a sine recorded through every change showed no click, and the card never held more than one engine.
+- **Failures and profiles:** a missing, damaged and truncated file of each model, live; `tests/plugin.rs`.
+- **Audio thread:** `tests/no_alloc.rs` changes models as it runs; `strace` shows one `write` per hop.
+- **Defaults:** the same for both models. No engine needs a longer hop for four stems.
+- **Found on the way, not fixed:** a fresh tuning on CUDA can choose kernels that calculate wrongly. The self-test refuses the engine, but the choice stays on disk until the cache is deleted. It concerns both models and is older than M21. Fixed since: D163 to D165, and "Bad tunings on CUDA" in `docs/performance.md`.
+
+## M22: notice a change of the graph's rate at once (S)
+Under PipeWire 1.6.12, forcing another rate while audio plays (`pw-metadata -n settings 0 clock.force-rate 96000`) reaches OxiTone's control side late. The chain for the new rate is prepared only when some other event arrives, seconds later, and the audio passes unprocessed until then. This was found during M19 and is older than it. With PipeWire 1.0.5, M6 found no such fault.
+
+- **Cause:** the process callback stores the rate in an atomic (`crates/oxitone-pw/src/filter.rs`), and `update_chain_rate` in `pipeline.rs` reads it only during a reconciliation. PipeWire 1.6 changes the rate without the filter's state change that used to start one.
+- **Fix:** the control side is told by an event, for both pipelines. No polling and no timers. The audio thread does not allocate, lock or log. If it has to signal, that is at most one system call per change of rate.
+
+Acceptance criteria
+- Live in a PipeWire session of its own with null sinks, back and forth between 44.1, 48 and 96 kHz during playback: both pipelines prepare their chain at once, with no other event, and the time it takes is recorded.
+- The same with stem removal on: the reported delay is right after each change, and the engine is not loaded again.
+- `strace` shows no system call from the plugin host on the audio thread while the rate stays the same.
+- A test covers it where one is feasible. The decision is in `docs/decisions.md`. All existing tests pass; fmt, clippy `-D warnings` and CI are green.
+
+Met by (details in `docs/performance.md`, "Changes of the graph's rate"; decision D162)
+- **Cause, more exactly:** the filter's state does change under 1.6, but the reconciliation this starts runs before the first cycle at the new rate. Every chain was prepared for the rate before.
+- **Time:** both chains are ready 7 to 11 ms after the command, 1 to 2 ms after the filter runs again.
+- **Stem removal:** reported and measured delay are equal after each of five changes, and the engine is loaded once.
+- **Audio thread:** one `write` per pipeline and change, none while the rate stays the same.
+- **Tests:** `rate::tests` in `oxitone-pw`: only a change raises the signal, and a change on another thread wakes a main loop that nothing else wakes. No test runs a real filter, because CI has no PipeWire server.
+
+## M23: full code review, hardware warnings and credits (L)
+The user asked for one review of the whole program once the open work is in, with the README and the documentation brought up to date at the end. It comes after M20, so that it covers the groundwork for AMD and Intel cards, and before the listening tests, so that they hear the final code.
+
+**1. Review**
+- **Known already:** a hop that *Calibrate* has just set can be reported as too slow seconds later (M20, `docs/performance.md`). Changing it changes the delay, so the user decides.
+- **Scope:** every crate, the UI, the packaging scripts and CI. Of the vendored crates, only our own patches.
+- **What to look for:** bugs; performance (audio thread, memory, start-up, redraws); code that can be simpler and more elegant, beginning with the largest files (`ui/mod.rs`, `pipeline.rs`); and the GUI (clarity, consistency, keyboard and screen reader use, narrow windows, both colour schemes).
+- **Result first:** `docs/review.md` lists each finding with its place, what it causes, the proposed change and its size. The user chooses among the GUI changes, with a picture of each, and among anything that changes sound, delay, profiles or defaults. Bugs and simplifications that change none of these are fixed without asking.
+- **Fixes:** small commits, grouped into one PR per area. A bug gets a test that fails without the fix, where one is feasible. A performance change is measured before and after, and dropped if it gains nothing.
+
+**2. Documentation in the code**
+- Each crate and module begins with a few lines: what it is for, how it fits in, and which thread runs it. Types and functions that are not obvious get a sentence. No comment repeats the code. The rule on comments in `CLAUDE.md` is widened to allow this.
+- **Code that could not be tested says so where it stands**, in one form that can be searched for (`UNTESTED:`): what is done, what is known to work, what is known not to, what nobody knows, and what is left to do. This is needed above all for AMD and Intel cards (M20, D144), but also for real sound cards, 5.1 and older PipeWire versions where they apply. Each note about a card points to its step in `docs/gpu-support.md`, which stays the one full list for contributors.
+
+**3. Warning on unsupported hardware**
+- Stem removal on a GPU engine with a card that nobody has tested shows a clear, visible warning, not only a tooltip: the card's name, that OxiTone was not tested on it, and that the CPU engine is the better tested way. A button switches to the CPU engine.
+- It comes before the engine is loaded for the first time on that card, and stays in the view while the engine is in use. It does not block: the user can go on, which is how reports from other cards come about (D144).
+- Whether a card counts as tested comes from a short list in one place in the code, so that a contributor's report can extend it. The software renderer (`llvmpipe`, `lavapipe`) counts as untested. If no card can be used at all, the message offers the CPU engine as well.
+- The text does not promise more than is known: the CPU engine too was only measured on one processor, and it needs a fast one.
+
+**4. README, documentation and credits**
+- **`docs/Credits.md`**, linked from the README and the manual. In one part, projects whose code was ported, adapted or included, each with what was taken, where it is and its licence. In another, every library used directly, with its licence. The model's authors and the published formulas are credited too. The list is made from the manifests and a search through the code, not from memory. To start with:
+  - included or patched: RNNoise, `burn-cubecl`, `cubecl-wgpu`, ONNX Runtime (in the packages);
+  - used for stem removal: Demucs (HTDemucs) and its authors, `demucs-core` from demucs-rs, Burn, CubeCL, `ort`;
+  - all other direct dependencies, such as Slint, `pipewire-rs`, `rubato`, `ebur128`, `rtrb`, `tiny-skia` and `zbus`;
+  - formats and formulas: Equalizer APO, AutoEQ, the RBJ Audio EQ Cookbook.
+- **EasyEffects is not named as an inspiration** anywhere: the README's two mentions go, and entries in `docs/decisions.md` that lean on it give OxiTone's own reason. The one exception (user): `docs/Credits.md` credits it as a source for the Equalizer APO import, because `apo.rs` follows its `equalizer_apo.cpp`, conversion values included. The comments in `apo.rs` and D29, which say what was taken, stay.
+- **Licences:** the packages carry every notice that the licences ask for. What is missing is added.
+- **README:** rewritten for what OxiTone is today. It still describes an equalizer and the first stage of a larger app, and its status ends at M7. The package descriptions and AppStream data are changed to match, and the screenshots renewed if the view changed.
+- **Everything else:** the manual, `architecture.md`, `performance.md`, `decisions.md`, `releasing.md` and `crates/oxitone-stems/README.md` are read against the code, and what no longer holds is corrected.
+
+Acceptance criteria
+- Every finding in `docs/review.md` is marked fixed, declined with a reason, or left for later with a place in this plan.
+- Output is bit-identical to before for every plugin where no intended change was made, and no benchmark or pass time is slower beyond its noise.
+- Searching for `UNTESTED:` finds every part that `docs/gpu-support.md` lists as open in the code, and each note says what is done, known, unknown and left to do.
+- With a card that is not on the list (simulated in a test, and live by leaving the RTX 3080 Ti off it), the warning appears before the first load and its button changes to the CPU engine. With the tested card it never appears.
+- `docs/Credits.md` names every direct dependency in the manifests and every included or ported piece of code, each with its licence. A check in CI fails if a direct dependency is missing.
+- No text names EasyEffects as an inspiration, and `docs/Credits.md` credits it for the Equalizer APO import. No statement says that an untested card works.
+- All existing tests pass; fmt, clippy `-D warnings` and CI are green.
+
+Met by (details in `docs/review.md` and in `docs/performance.md`, "After the code review (M23)"; decisions D169 to D177)
+- **Findings:** each has its final status. The user chose all six GUI proposals, a tenth to spare for *Calibrate*, and a gain of its own for each group; the balance of the device's volume stays.
+- **Output and speed:** 104 recorded outputs are bit-identical. No plugin or pass is slower beyond noise, except the idle limiter, by 0.2 to 0.5 µs of 21 333.
+- **`UNTESTED:`** covers the six steps of `docs/gpu-support.md`, and real sound cards and layouts beyond stereo.
+- **Warning:** with the RTX 3080 Ti off the list it appeared before anything was loaded, on Vulkan and on CUDA, and its button changed to the CPU engine. With the card on the list it did not appear. Without a Vulkan driver it says that none can be used.
+- **Credits:** `packaging/notices.py check` in CI; the packages carry the notices of all 463 linked libraries.
+- **Open:** a real download, two screens of different scale, a real screen reader and Wayland were not tried.
+
+## Listening tests
+Done by the user on 23 and 24 December 2026, with a Scarlett 2i2 in stereo, the merged M23 and CUDA unless noted. One listener, a few songs.
+
+| What | Heard |
+|---|---|
+| Vocals removed | 99 % gone. Guitars slightly damaged, but acceptable; piano, bass and drums good |
+| Guitar removed | Basically gone. The rest a bit muddy, with a fair bit of top end lost |
+| Guitar at less than 100 %, to play along | 70 % useless, 80 % not enough, 85 % ok, 90 % useful, 95 % too much |
+| One, two and four shifts | Four: guitars better, a little more voice left. Two: not commented on |
+| Window of 7.8 s against 5 s | Better almost every time, more open and clear, guitars better; a little more voice left. Now CUDA's default (D178) |
+| Lookahead of 300 ms against 100 | A bit darker. No flutter was mentioned |
+| CUDA against Vulkan | Basically the same |
+| Four stems against six, vocals removed | Guitars worse |
+| Four stems against six, drums and bass removed | Four much better: six distorts the guitars' mid range |
+| Other removed, both models | Keyboards suffer a little, mostly piano; a little hum at most |
+| Switching on and off, changing the model | No clicks |
+| *Calibrate*, on CUDA and Vulkan | The hop was never called too slow, and the original never came through |
+
+**Not tested**
+- 5.1, for stem removal and for auto gain by role. The user decided to leave it: it is unusual for music, the main use.
+- *Calibrate* for five minutes in one go: by the log, the music went on for 20 s after it on CUDA and for almost two minutes on Vulkan.
+
+**Found and changed:** "too slow" appeared twice within the first 100 passes, where one slow pass was enough. It now takes a second (D179). Not yet heard or seen again on a desktop in use.

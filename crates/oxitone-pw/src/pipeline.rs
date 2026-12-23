@@ -10,9 +10,19 @@
 //! metadata) with the objects OxiTone owns and creates or destroys only what
 //! differs. It is idempotent and runs after every coalesced batch of
 //! registry changes, so ports appearing one by one, devices being unplugged
-//! and layout changes all go through the same path.
+//! and layout changes all go through the same path. Everything here runs on
+//! the `oxitone-pw` thread; [`crate::device`] chooses the device.
+//!
+//! UNTESTED: real sound cards, and layouts beyond stereo on a real device.
+//! - Done: any channel layout, device volumes, profile changes and unplugged
+//!   jacks are handled.
+//! - Known: it works with null sinks and sources, and with the graphs in the
+//!   unit tests.
+//! - Unknown: how the drivers of real 5.1 and 7.1 devices report volume,
+//!   ports and routes, and PipeWire versions other than those named in
+//!   `docs/performance.md`.
+//! - Left: the listening list at the end of `docs/plan.md`.
 
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -25,21 +35,23 @@ use pipewire::link::Link;
 use pipewire::metadata::Metadata;
 use pipewire::node::Node;
 use pipewire::properties::properties;
-use pipewire::proxy::{ProxyListener, ProxyT};
 use pipewire::spa::param::ParamType;
 use pipewire::spa::pod::Pod;
 
+use crate::device::{
+    Choice, DefaultDevice, Defaults, Resolution, active_device, chosen_device, default_device,
+    remember, update_choices,
+};
 use crate::engine::{Device, Event, Scheduler};
 use crate::filter::{DspFilter, FilterConfig, FilterState};
-use crate::graph::{CardDevice, Graph, NodeInfo, OWN_NODE_PREFIX, PortDirection, match_ports};
+use crate::graph::{Graph, NodeInfo, PortDirection, match_ports};
+use crate::owned::{Owned, Retries};
 use crate::volume::{MIN_GAIN, props_pod};
 
 /// Rate assumed until the process callback has reported the real one.
 const INITIAL_RATE: u32 = 48_000;
 /// Largest quantum PipeWire allows by default; only informs `prepare`.
 const MAX_FRAMES: usize = 8192;
-/// Past system default choices kept for following the active device.
-const HISTORY_LEN: usize = 16;
 
 /// What differs between the output and the input pipeline.
 #[derive(Debug)]
@@ -52,10 +64,10 @@ pub struct Spec {
     pub filter_name: &'static str,
     filter_description: &'static str,
     /// Metadata key of the effective default device.
-    default_key: &'static str,
+    pub default_key: &'static str,
     /// Metadata key of the configured default device, which OxiTone takes
     /// while the pipeline is on.
-    configured_default_key: &'static str,
+    pub configured_default_key: &'static str,
     /// Whether the chain cancels the device's own volume. The virtual
     /// node's volume then is the only one that counts, so a given volume
     /// sounds as it does with no pipeline.
@@ -91,296 +103,6 @@ impl Spec {
         match kind {
             PipelineKind::Output => &OUTPUT,
             PipelineKind::Input => &INPUT,
-        }
-    }
-}
-
-/// One kind of default device from the `default` metadata.
-#[derive(Debug, Default)]
-pub struct DefaultDevice {
-    /// The effective default (`default.audio.*`).
-    pub effective: Option<String>,
-    /// The user-configured default (`default.configured.audio.*`).
-    pub configured: Option<String>,
-}
-
-impl DefaultDevice {
-    /// The session manager's own choice of device: the effective default,
-    /// unless the configured default is OxiTone's node. Then the effective
-    /// default is OxiTone's node, or, while that is being re-created for a
-    /// new channel layout, only a stand-in. Following the stand-in moved
-    /// the target to another device with another layout, whose re-creation
-    /// revealed the first device as the stand-in, endlessly.
-    fn session_choice(&self) -> Option<&str> {
-        match self.configured.as_deref() {
-            Some(name) if name.starts_with(OWN_NODE_PREFIX) => None,
-            _ => self.effective.as_deref(),
-        }
-    }
-}
-
-/// Default sink and source from the `default` metadata.
-#[derive(Debug, Default)]
-pub struct Defaults {
-    pub sink: DefaultDevice,
-    pub source: DefaultDevice,
-}
-
-impl Defaults {
-    pub fn get(&self, kind: PipelineKind) -> &DefaultDevice {
-        match kind {
-            PipelineKind::Output => &self.sink,
-            PipelineKind::Input => &self.source,
-        }
-    }
-
-    /// Records a metadata property. Returns whether the key is one of the
-    /// default-device keys; a `None` key clears every property.
-    pub fn update(&mut self, key: Option<&str>, value: Option<&str>) -> bool {
-        let Some(key) = key else {
-            *self = Defaults::default();
-            return true;
-        };
-        for (spec, device) in [(&OUTPUT, &mut self.sink), (&INPUT, &mut self.source)] {
-            if key == spec.default_key {
-                device.effective = parse_default_name(value);
-                return true;
-            }
-            if key == spec.configured_default_key {
-                device.configured = parse_default_name(value);
-                return true;
-            }
-        }
-        false
-    }
-}
-
-/// A device the user made the system default, and its card once seen. A
-/// card profile change (7.1 to stereo, A2DP to HFP) replaces the card's
-/// nodes with differently named ones; the card name carries the choice over.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Choice {
-    name: String,
-    card: Option<String>,
-}
-
-impl Choice {
-    fn new(name: &str) -> Self {
-        Choice {
-            name: name.to_owned(),
-            card: None,
-        }
-    }
-}
-
-/// Where a remembered device leads now.
-#[derive(Debug, PartialEq, Eq)]
-enum Resolution<'g> {
-    Device(&'g NodeInfo),
-    /// Its card is switching profiles and will bring a device back.
-    Pending,
-    /// Missing or unplugged.
-    Skip,
-}
-
-/// Resolves a device by name, or through its card once the node is gone.
-/// An unplugged device is skipped, not replaced by another of its card.
-fn resolve<'g>(
-    graph: &'g Graph,
-    kind: PipelineKind,
-    name: &str,
-    card: Option<&str>,
-) -> Resolution<'g> {
-    if let Some(node) = graph.node_by_name(name).filter(|n| n.is_device_for(kind)) {
-        return match graph.is_available(node) {
-            true => Resolution::Device(node),
-            false => Resolution::Skip,
-        };
-    }
-    match card.map(|c| graph.card_device(c, kind)) {
-        Some(CardDevice::Device(node)) if graph.is_available(node) => Resolution::Device(node),
-        Some(CardDevice::Pending) => Resolution::Pending,
-        _ => Resolution::Skip,
-    }
-}
-
-/// Resolves the device chosen in the app: its node while it exists (plugged
-/// in or not, since the user picked it), else its card's current device.
-fn chosen_device<'g>(
-    graph: &'g Graph,
-    kind: PipelineKind,
-    chosen: &ChosenDevice,
-) -> Resolution<'g> {
-    if let Some(node) = graph
-        .node_by_name(&chosen.name)
-        .filter(|n| n.is_device_for(kind))
-    {
-        return Resolution::Device(node);
-    }
-    match chosen.card.as_deref().map(|c| graph.card_device(c, kind)) {
-        Some(CardDevice::Device(node)) => Resolution::Device(node),
-        Some(CardDevice::Pending) => Resolution::Pending,
-        _ => Resolution::Skip,
-    }
-}
-
-/// The device the session manager would make the default without OxiTone's
-/// node, by WirePlumber's rules: while the configured default is a real
-/// device, the effective default is its own choice; otherwise the most recent choice in
-/// `history` that is plugged in, then the current target (each followed to
-/// its card's new device after a profile change), then the
-/// highest-priority device. Unplugged routes are skipped throughout.
-/// `None` while the device to use is still being created by a profile
-/// change, so that audio does not detour through another device meanwhile.
-fn active_device<'g>(
-    graph: &'g Graph,
-    kind: PipelineKind,
-    defaults: &DefaultDevice,
-    history: &[Choice],
-    target: Option<(&str, Option<&str>)>,
-) -> Option<&'g NodeInfo> {
-    if let Some(Resolution::Device(node)) = defaults
-        .session_choice()
-        .map(|name| resolve(graph, kind, name, None))
-    {
-        return Some(node);
-    }
-    let remembered = history
-        .iter()
-        .map(|c| (c.name.as_str(), c.card.as_deref()))
-        .chain(target);
-    for (name, card) in remembered {
-        match resolve(graph, kind, name, card) {
-            Resolution::Device(node) => return Some(node),
-            Resolution::Pending => return None,
-            Resolution::Skip => {}
-        }
-    }
-    graph
-        .devices(kind)
-        .filter(|n| graph.is_available(n))
-        .max_by_key(|n| n.priority)
-        // With every route unplugged, any device beats none.
-        .or_else(|| graph.devices(kind).max_by_key(|n| n.priority))
-}
-
-/// Moves `name` to the front of a choice history, as WirePlumber's
-/// default-node stack does. OxiTone's own nodes are not choices.
-fn remember(history: &mut Vec<Choice>, name: &str) {
-    if name.starts_with(OWN_NODE_PREFIX) {
-        return;
-    }
-    let choice = match history.iter().position(|c| c.name == name) {
-        Some(at) => history.remove(at),
-        None => Choice::new(name),
-    };
-    history.insert(0, choice);
-    history.truncate(HISTORY_LEN);
-}
-
-/// Keeps the choices in step with the graph: learns each present device's
-/// card, and renames a choice whose node is gone to its card's current
-/// device, so that the hand-back names a device that exists.
-fn update_choices(history: &mut Vec<Choice>, graph: &Graph, kind: PipelineKind) {
-    for choice in history.iter_mut() {
-        match graph
-            .node_by_name(&choice.name)
-            .filter(|n| n.is_device_for(kind))
-        {
-            Some(node) => {
-                if let Some(card) = graph.card_name(node) {
-                    if choice.card.as_deref() != Some(card) {
-                        choice.card = Some(card.to_owned());
-                    }
-                }
-            }
-            None => {
-                if let Some(CardDevice::Device(node)) =
-                    choice.card.as_deref().map(|c| graph.card_device(c, kind))
-                {
-                    choice.name.clone_from(&node.name);
-                }
-            }
-        }
-    }
-    let mut seen = Vec::with_capacity(history.len());
-    history.retain(|c| {
-        let first = !seen.contains(&c.name);
-        seen.push(c.name.clone());
-        first
-    });
-}
-
-/// Follows the system default: the session manager's choice while the
-/// configured default is a real device. While OxiTone's own node is the
-/// default (the normal state), keeps the current target, falling back to
-/// the highest-priority device if that disappears.
-fn default_device<'g>(
-    graph: &'g Graph,
-    kind: PipelineKind,
-    defaults: &DefaultDevice,
-    target: Option<&str>,
-) -> Option<&'g NodeInfo> {
-    let device = |name: &str| graph.node_by_name(name).filter(|n| n.is_device_for(kind));
-    defaults
-        .session_choice()
-        .and_then(device)
-        .or_else(|| target.and_then(device))
-        .or_else(|| graph.devices(kind).max_by_key(|n| n.priority))
-}
-
-/// Parses the `{"name": "..."}` JSON used by default-device metadata.
-pub fn parse_default_name(value: Option<&str>) -> Option<String> {
-    let json: serde_json::Value = serde_json::from_str(value?).ok()?;
-    json.get("name")?.as_str().map(str::to_owned)
-}
-
-/// A proxy for an object OxiTone created, with its server-side id once
-/// bound and a flag set if the server removed it or creation failed.
-///
-/// Dropping it destroys the server-side object: `pw_proxy_destroy` sends
-/// `core.destroy` itself. Destroying it any other way as well (registry or
-/// `Core::destroy_object`) destroys it twice, which PipeWire 1.0.5 answers
-/// with "unknown resource" errors and, racing with link teardown,
-/// intermittent heap corruption in the daemon.
-struct Owned<P> {
-    // Also kept alive for the listener, which is attached to it.
-    proxy: P,
-    global_id: Rc<Cell<Option<u32>>>,
-    dead: Rc<Cell<bool>>,
-    _listener: ProxyListener,
-}
-
-impl<P: ProxyT> Owned<P> {
-    fn new(proxy: P, scheduler: &Rc<Scheduler>) -> Self {
-        let global_id = Rc::new(Cell::new(None));
-        let dead = Rc::new(Cell::new(false));
-        let listener = {
-            let (id, dead_bound, dead_error) = (global_id.clone(), dead.clone(), dead.clone());
-            let (s1, s2, s3) = (scheduler.clone(), scheduler.clone(), scheduler.clone());
-            proxy
-                .upcast_ref()
-                .add_listener_local()
-                .bound(move |gid| {
-                    id.set(Some(gid));
-                    s1.request();
-                })
-                .removed(move || {
-                    dead_bound.set(true);
-                    s2.request();
-                })
-                .error(move |_, res, message| {
-                    log::warn!("object creation failed ({res}): {message}");
-                    dead_error.set(true);
-                    s3.request();
-                })
-                .register()
-        };
-        Owned {
-            proxy,
-            global_id,
-            dead,
-            _listener: listener,
         }
     }
 }
@@ -434,6 +156,9 @@ pub struct Pipeline {
     /// registry has not confirmed yet.
     removed_filter: Option<u32>,
     links: HashMap<(u32, u32), Owned<Link>>,
+    retries: Rc<Retries>,
+    /// Rate last reported to the application.
+    reported_rate: Option<u32>,
 }
 
 impl Pipeline {
@@ -465,6 +190,8 @@ impl Pipeline {
             chain: None,
             removed_filter: None,
             links: HashMap::new(),
+            retries: Rc::default(),
+            reported_rate: None,
         }
     }
 
@@ -556,7 +283,6 @@ impl Pipeline {
         }
         self.create_virtual_node(&layout);
         self.create_chain(&layout);
-        self.update_chain_rate();
 
         let (Some(node_id), Some(filter_id)) = (
             self.virtual_node
@@ -763,6 +489,9 @@ impl Pipeline {
             self.retire_chain(graph);
         } else if self.removed_filter.is_none() {
             self.virtual_node = None;
+            if !self.enabled {
+                self.controller.release();
+            }
         }
     }
 
@@ -854,7 +583,7 @@ impl Pipeline {
             Ok(node) => {
                 log::info!("created {} with layout {position}", spec.node_name);
                 self.virtual_node = Some(VirtualNode {
-                    node: Owned::new(node, &self.scheduler),
+                    node: Owned::new(node, &self.scheduler, &self.retries),
                     layout: layout.clone(),
                 });
                 // A replacement for a new layout keeps the user's volume;
@@ -881,14 +610,23 @@ impl Pipeline {
             node_name: self.spec.filter_name,
             description: self.spec.filter_description,
         };
-        match DspFilter::new(&self.core, &config, layout.clone(), chain, move |state| {
-            log::debug!("filter state: {state:?}");
-            events(Event::Streaming {
-                kind,
-                streaming: state == FilterState::Streaming,
-            });
-            scheduler.request();
-        }) {
+        let rate_changed = self.scheduler.rate_changed.clone();
+        match DspFilter::new(
+            &self.core,
+            &config,
+            layout.clone(),
+            chain,
+            MAX_FRAMES,
+            rate_changed,
+            move |state| {
+                log::debug!("filter state: {state:?}");
+                events(Event::Streaming {
+                    kind,
+                    streaming: state == FilterState::Streaming,
+                });
+                scheduler.request();
+            },
+        ) {
             Ok((filter, chain_sender)) => {
                 self.chain = Some(ChainSlot {
                     filter,
@@ -904,14 +642,24 @@ impl Pipeline {
 
     /// Rebuilds the chain off the audio thread when the graph rate differs
     /// from the rate it was prepared for. Until it arrives, the process
-    /// callback passes audio through unchanged.
-    fn update_chain_rate(&mut self) {
+    /// callback passes audio through unchanged. Called when the rate signal
+    /// was raised.
+    pub fn update_chain_rate(&mut self) {
         let Some(slot) = self.chain.as_mut() else {
             return;
         };
         let Some(rate) = slot.filter.observed_rate() else {
             return;
         };
+        // Also when the chain already has the rate: one built for a new
+        // layout starts from an assumed one, which may be right.
+        if self.reported_rate != Some(rate) {
+            self.reported_rate = Some(rate);
+            (self.events)(Event::SampleRate {
+                kind: self.spec.kind,
+                rate,
+            });
+        }
         if rate == slot.chain_rate {
             return;
         }
@@ -923,10 +671,6 @@ impl Pipeline {
         slot.chain_rate = rate;
         // Latencies given in time (a lookahead) change in frames with the rate.
         self.sync_latency();
-        (self.events)(Event::SampleRate {
-            kind: self.spec.kind,
-            rate,
-        });
     }
 
     /// The links of the whole path, or nothing until every port involved
@@ -989,8 +733,10 @@ impl Pipeline {
             };
             match self.core.create_object::<Link>("link-factory", &props) {
                 Ok(link) => {
-                    self.links
-                        .insert((output, input), Owned::new(link, &self.scheduler));
+                    self.links.insert(
+                        (output, input),
+                        Owned::new(link, &self.scheduler, &self.retries),
+                    );
                 }
                 Err(e) => log::error!("cannot link {output} → {input}: {e}"),
             }
@@ -1045,313 +791,5 @@ impl Pipeline {
     /// Teardown, stage 3, after the server has processed stage 2.
     pub fn teardown_node(&mut self) {
         self.virtual_node = None;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_default_metadata_values() {
-        assert_eq!(
-            parse_default_name(Some(r#"{"name":"alsa_output.pci"}"#)).as_deref(),
-            Some("alsa_output.pci")
-        );
-        assert_eq!(parse_default_name(Some("not json")), None);
-        assert_eq!(parse_default_name(None), None);
-    }
-
-    #[test]
-    fn defaults_are_kept_per_kind() {
-        let mut d = Defaults::default();
-        assert!(d.update(Some("default.audio.source"), Some(r#"{"name":"mic"}"#)));
-        assert!(d.update(
-            Some("default.configured.audio.sink"),
-            Some(r#"{"name":"oxitone_output"}"#)
-        ));
-        assert!(!d.update(Some("default.video.source"), Some(r#"{"name":"cam"}"#)));
-        assert_eq!(d.get(PipelineKind::Input).effective.as_deref(), Some("mic"));
-        assert_eq!(d.get(PipelineKind::Input).configured, None);
-        assert_eq!(
-            d.get(PipelineKind::Output).configured.as_deref(),
-            Some("oxitone_output")
-        );
-        assert!(d.update(None, None));
-        assert_eq!(d.get(PipelineKind::Input).effective, None);
-    }
-
-    const OUT: PipelineKind = PipelineKind::Output;
-    const CARD: &str = "alsa_card.pci";
-
-    fn sink(id: u32, name: &str, priority: i64, route: Option<(u32, i32)>) -> NodeInfo {
-        NodeInfo {
-            id,
-            name: name.into(),
-            description: String::new(),
-            media_class: "Audio/Sink".into(),
-            priority,
-            card: route.map(|r| r.0),
-            profile_device: route.map(|r| r.1),
-        }
-    }
-
-    /// Speakers and a headphone jack on one card (separate nodes, as with
-    /// UCM), plus OxiTone's own sink holding the default.
-    fn laptop() -> Graph {
-        let mut g = Graph::default();
-        g.insert_card(9, CARD.into());
-        g.set_card_classes(9, vec!["Audio/Sink".into()]);
-        g.insert_node(sink(1, "oxitone_output", 0, None));
-        g.insert_node(sink(2, "speakers", 1000, Some((9, 0))));
-        g.insert_node(sink(3, "headphones", 900, Some((9, 1))));
-        g
-    }
-
-    fn held() -> DefaultDevice {
-        DefaultDevice {
-            effective: Some("oxitone_output".into()),
-            configured: Some("oxitone_output".into()),
-        }
-    }
-
-    fn name(node: Option<&NodeInfo>) -> Option<&str> {
-        node.map(|n| n.name.as_str())
-    }
-
-    fn choices(names: &[&str]) -> Vec<Choice> {
-        names.iter().map(|n| Choice::new(n)).collect()
-    }
-
-    #[test]
-    fn the_active_device_is_the_latest_choice_that_is_plugged_in() {
-        let mut g = laptop();
-        let history = choices(&["bluetooth", "headphones"]);
-        let pick = |g: &Graph| {
-            active_device(g, OUT, &held(), &history, Some(("speakers", Some(CARD))))
-                .map(|n| n.name.clone())
-        };
-        assert_eq!(pick(&g).as_deref(), Some("headphones"));
-        // Unplugging the jack moves to the current target, the speakers.
-        g.set_route_available(9, 1, false);
-        assert_eq!(pick(&g).as_deref(), Some("speakers"));
-        // Connecting the earlier choice takes it back.
-        g.insert_node(sink(4, "bluetooth", 500, None));
-        assert_eq!(pick(&g).as_deref(), Some("bluetooth"));
-    }
-
-    #[test]
-    fn without_a_usable_choice_the_active_device_falls_back_by_priority() {
-        let mut g = laptop();
-        assert_eq!(
-            name(active_device(&g, OUT, &held(), &[], None)),
-            Some("speakers")
-        );
-        assert_eq!(
-            name(active_device(
-                &g,
-                OUT,
-                &held(),
-                &[],
-                Some(("headphones", None))
-            )),
-            Some("headphones")
-        );
-        g.set_route_available(9, 0, false);
-        assert_eq!(
-            name(active_device(&g, OUT, &held(), &[], None)),
-            Some("headphones")
-        );
-        g.set_route_available(9, 1, false);
-        assert_eq!(
-            name(active_device(&g, OUT, &held(), &[], None)),
-            Some("speakers")
-        );
-    }
-
-    #[test]
-    fn a_real_effective_default_is_the_session_managers_own_choice() {
-        let g = laptop();
-        let defaults = DefaultDevice {
-            effective: Some("headphones".into()),
-            configured: Some("speakers".into()),
-        };
-        assert_eq!(
-            name(active_device(
-                &g,
-                OUT,
-                &defaults,
-                &choices(&["speakers"]),
-                None
-            )),
-            Some("headphones")
-        );
-    }
-
-    /// A 7.1 card switched to stereo, with an HDMI sink of higher priority
-    /// on another card, which the user once chose.
-    #[test]
-    fn a_profile_change_is_followed_to_the_cards_new_device() {
-        let mut g = Graph::default();
-        g.insert_card(9, CARD.into());
-        g.set_card_classes(9, vec!["Audio/Sink".into()]);
-        g.insert_card(8, "alsa_card.hdmi".into());
-        g.insert_node(sink(2, "analog-surround-71", 1000, Some((9, 0))));
-        g.insert_node(sink(5, "hdmi", 2000, Some((8, 0))));
-        let mut history = choices(&["analog-surround-71", "hdmi"]);
-        update_choices(&mut history, &g, OUT);
-        assert_eq!(history[0].card.as_deref(), Some(CARD));
-        let target = Some(("analog-surround-71", Some(CARD)));
-
-        // The old node is gone and the new one is not there yet: wait
-        // rather than detour through HDMI.
-        g.remove(2);
-        update_choices(&mut history, &g, OUT);
-        assert_eq!(history[0].name, "analog-surround-71");
-        assert_eq!(active_device(&g, OUT, &held(), &history, target), None);
-
-        g.insert_node(sink(3, "analog-stereo", 1000, Some((9, 0))));
-        assert_eq!(
-            name(active_device(&g, OUT, &held(), &history, target)),
-            Some("analog-stereo")
-        );
-        // The choice now names the new device, for the hand-back.
-        update_choices(&mut history, &g, OUT);
-        assert_eq!(history[0].name, "analog-stereo");
-
-        // The same holds for the target alone.
-        assert_eq!(
-            name(active_device(&g, OUT, &held(), &[], target)),
-            Some("analog-stereo")
-        );
-    }
-
-    #[test]
-    fn a_chosen_device_follows_its_card_and_stays_chosen_while_unplugged() {
-        let mut g = laptop();
-        let chosen = ChosenDevice {
-            name: "headphones".into(),
-            card: Some(CARD.into()),
-            description: None,
-        };
-        g.set_route_available(9, 1, false);
-        // Picked by the user, so used even while unplugged.
-        assert!(matches!(
-            chosen_device(&g, OUT, &chosen),
-            Resolution::Device(n) if n.name == "headphones"
-        ));
-        g.remove(2);
-        g.remove(3);
-        assert_eq!(chosen_device(&g, OUT, &chosen), Resolution::Pending);
-        g.insert_node(sink(4, "hdmi-surround", 1000, Some((9, 0))));
-        assert!(matches!(
-            chosen_device(&g, OUT, &chosen),
-            Resolution::Device(n) if n.name == "hdmi-surround"
-        ));
-        // Without a card, a missing device leaves the choice to the active
-        // device.
-        assert_eq!(
-            chosen_device(&g, OUT, &ChosenDevice::named("headphones")),
-            Resolution::Skip
-        );
-    }
-
-    #[test]
-    fn a_profile_without_the_device_falls_back() {
-        let mut g = laptop();
-        let history = choices(&["speakers"]);
-        let mut history = history;
-        update_choices(&mut history, &g, OUT);
-        g.remove(2);
-        g.remove(3);
-        g.insert_node(sink(5, "usb_dac", 100, None));
-        assert_eq!(active_device(&g, OUT, &held(), &history, None), None);
-        // The card switched to an input-only or "off" profile.
-        g.set_card_classes(9, vec!["Audio/Source".into()]);
-        assert_eq!(
-            name(active_device(&g, OUT, &held(), &history, None)),
-            Some("usb_dac")
-        );
-        // The card itself is gone.
-        g.set_card_classes(9, vec!["Audio/Sink".into()]);
-        g.remove(9);
-        assert_eq!(
-            name(active_device(&g, OUT, &held(), &history, None)),
-            Some("usb_dac")
-        );
-    }
-
-    /// Re-creating OxiTone Output for a new layout leaves the configured
-    /// default naming it while the session manager stands in another
-    /// device. Following that device looped between two layouts.
-    #[test]
-    fn a_stand_in_for_oxitones_own_node_is_not_a_choice() {
-        let mut g = laptop();
-        g.remove(1);
-        g.insert_node(sink(5, "scarlett", 1500, None));
-        let recreating = DefaultDevice {
-            effective: Some("scarlett".into()),
-            configured: Some("oxitone_output".into()),
-        };
-        assert_eq!(
-            name(active_device(
-                &g,
-                OUT,
-                &recreating,
-                &choices(&["headphones"]),
-                None
-            )),
-            Some("headphones")
-        );
-        assert_eq!(
-            name(default_device(&g, OUT, &recreating, Some("speakers"))),
-            Some("speakers")
-        );
-    }
-
-    #[test]
-    fn choices_move_to_the_front_and_own_nodes_are_skipped() {
-        let mut history = Vec::new();
-        for name in ["a", "b", "oxitone_output", "a"] {
-            remember(&mut history, name);
-        }
-        assert_eq!(history, choices(&["a", "b"]));
-        for i in 0..HISTORY_LEN + 4 {
-            remember(&mut history, &i.to_string());
-        }
-        assert_eq!(history.len(), HISTORY_LEN);
-        assert_eq!(history[0].name, (HISTORY_LEN + 3).to_string());
-    }
-
-    #[test]
-    fn renamed_choices_are_merged() {
-        let mut g = laptop();
-        let mut history = choices(&["speakers", "stereo"]);
-        update_choices(&mut history, &g, OUT);
-        g.remove(2);
-        g.remove(3);
-        g.insert_node(sink(4, "stereo", 1000, Some((9, 0))));
-        update_choices(&mut history, &g, OUT);
-        assert_eq!(history.len(), 1);
-        assert_eq!(history[0].name, "stereo");
-    }
-
-    #[test]
-    fn following_the_default_keeps_the_target_and_ignores_hotplug() {
-        let mut g = laptop();
-        g.set_route_available(9, 1, false);
-        assert_eq!(
-            name(default_device(&g, OUT, &held(), Some("headphones"))),
-            Some("headphones")
-        );
-        g.insert_node(sink(4, "usb_dac", 2000, None));
-        assert_eq!(
-            name(default_device(&g, OUT, &held(), Some("speakers"))),
-            Some("speakers")
-        );
-        assert_eq!(
-            name(default_device(&g, OUT, &held(), None)),
-            Some("usb_dac")
-        );
     }
 }

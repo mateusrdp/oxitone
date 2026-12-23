@@ -34,12 +34,12 @@ Switching profiles clears the pipeline's [undo history](undo-redo.md).
 
 The buttons next to the selector act on the shown pipeline:
 
-- **New…** creates a flat profile and makes it active. Type a name and press Enter.
+- **New…** creates a flat profile and makes it active. Type a name, then press Enter or **Create**.
 - **Rename…** renames the active profile.
 - **Duplicate…** copies the active profile under a new name and makes the copy active. Use it to try changes while keeping the original.
 - **Delete** deletes the active profile after you confirm, and activates the next one in the list. It is disabled while the pipeline has only one profile.
 
-**Cancel** closes the name field or the confirmation without changes.
+**Cancel** closes the name field or the confirmation without changes. So does choosing another profile or tab.
 
 Profile names must not be empty, start or end with a space, start with a dot, or contain `/` or control characters, and can be up to 200 bytes long. Names are unique within a pipeline; the list is sorted alphabetically, ignoring case.
 

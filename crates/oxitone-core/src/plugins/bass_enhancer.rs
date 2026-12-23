@@ -22,7 +22,7 @@ use crate::handover::{StateReceiver, StateSender, handover};
 use crate::layout::ChannelLayout;
 use crate::meters::MeterWriter;
 use crate::plugin::{
-    ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings, SettingsError,
+    ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings, SettingsError, decode,
 };
 use crate::processor::Processor;
 use crate::slices::SliceTable;
@@ -66,13 +66,7 @@ impl Plugin for BassEnhancer {
         version: u32,
         value: Value,
     ) -> Result<Box<dyn PluginSettings>, SettingsError> {
-        if version > Self::INFO.settings_version {
-            return Err(SettingsError::Newer {
-                found: version,
-                supported: Self::INFO.settings_version,
-            });
-        }
-        let settings: BassSettings = serde_json::from_value(value)?;
+        let settings: BassSettings = decode(&Self::INFO, version, value)?;
         Ok(Box::new(settings.clamped()))
     }
 

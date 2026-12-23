@@ -7,7 +7,6 @@
 use std::ffi::{CString, c_char, c_void};
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use libspa_sys as spa_sys;
 use oxitone_core::{Chain, ChannelLayout, SliceTable, StateReceiver, StateSender, handover};
@@ -18,6 +17,7 @@ use pipewire::spa::pod::{Object, Pod, Property, Value, serialize::PodSerializer}
 use pipewire_sys as pw_sys;
 
 use crate::Error;
+use crate::rate::{GraphRate, RateSignal};
 
 /// Connection state of a filter, as reported on the main loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +52,7 @@ pub struct FilterConfig<'a> {
 pub struct DspFilter {
     raw: NonNull<pw_sys::pw_filter>,
     layout: ChannelLayout,
-    observed_rate: Arc<AtomicU32>,
+    rate: Arc<GraphRate>,
     // Referenced by the C side until `pw_filter_destroy`; dropped after it.
     _rt: Box<RtData>,
     _status: Box<StatusData>,
@@ -61,12 +61,16 @@ pub struct DspFilter {
 
 impl DspFilter {
     /// Creates and connects a filter whose ports follow `layout`, running
-    /// `chain`. `on_state` is called on the main loop for every state change.
+    /// `chain`. `on_state` is called on the main loop for every state change,
+    /// `max_frames` is the longest cycle a port without a buffer is made up
+    /// for, and `rate_changed` is raised when [`Self::observed_rate`] changes.
     pub fn new(
         core: &CoreRc,
         config: &FilterConfig<'_>,
         layout: ChannelLayout,
         chain: Box<Chain>,
+        max_frames: usize,
+        rate_changed: RateSignal,
         on_state: impl Fn(FilterState) + 'static,
     ) -> Result<(Self, StateSender<Chain>), Error> {
         let props = properties! {
@@ -90,14 +94,15 @@ impl DspFilter {
         let raw = NonNull::new(raw).ok_or(Error::Create("pw_filter"))?;
 
         let (chain_sender, updates) = handover();
-        let observed_rate = Arc::new(AtomicU32::new(0));
+        let rate = Arc::new(GraphRate::new(rate_changed));
         let rt = Box::new(RtData {
             inputs: Vec::with_capacity(layout.channels()),
             outputs: Vec::with_capacity(layout.channels()),
             chain,
             updates,
             slices: SliceTable::with_capacity(layout.channels()),
-            observed_rate: observed_rate.clone(),
+            unheard: vec![vec![0.0; max_frames]; layout.channels()],
+            rate: rate.clone(),
         });
         let status = Box::new(StatusData {
             on_state: Box::new(on_state),
@@ -105,7 +110,7 @@ impl DspFilter {
         let mut filter = DspFilter {
             raw,
             layout,
-            observed_rate,
+            rate,
             _rt: rt,
             _status: status,
             _hooks: [zeroed_hook(), zeroed_hook()],
@@ -228,10 +233,7 @@ impl DspFilter {
     /// Sample rate of the graph as last seen by the process callback, or
     /// `None` if it has not run yet.
     pub fn observed_rate(&self) -> Option<u32> {
-        match self.observed_rate.load(Ordering::Relaxed) {
-            0 => None,
-            rate => Some(rate),
-        }
+        self.rate.get()
     }
 }
 
@@ -284,7 +286,9 @@ struct RtData {
     chain: Box<Chain>,
     updates: StateReceiver<Chain>,
     slices: SliceTable,
-    observed_rate: Arc<AtomicU32>,
+    /// Stands in for the output of a port that has no buffer.
+    unheard: Vec<Vec<f32>>,
+    rate: Arc<GraphRate>,
 }
 
 impl RtData {
@@ -308,11 +312,13 @@ impl RtData {
         };
         let frames = position.clock.duration as u32;
         let rate = position.clock.rate.denom;
-        self.observed_rate.store(rate, Ordering::Relaxed);
+        self.rate.observe(rate);
 
         let mut buffers = self.slices.take();
         let mut complete = true;
-        for (&input, &output) in self.inputs.iter().zip(&self.outputs) {
+        let ports = self.inputs.iter().zip(&self.outputs);
+        let mut heard = false;
+        for ((&input, &output), unheard) in ports.zip(&mut self.unheard) {
             // SAFETY: port pointers come from `pw_filter_add_port` and stay
             // valid while connected; DSP buffers hold `frames` f32 samples.
             let (src, dst) = unsafe {
@@ -321,12 +327,18 @@ impl RtData {
                     pw_sys::pw_filter_get_dsp_buffer(output, frames).cast::<f32>(),
                 )
             };
-            if dst.is_null() {
+            // A port that nothing is linked to has no buffer. The chain still
+            // needs its channel, or the others would go unprocessed.
+            let out = if !dst.is_null() {
+                heard = true;
+                // SAFETY: see above; input and output buffers never alias.
+                unsafe { std::slice::from_raw_parts_mut(dst, frames as usize) }
+            } else if let Some(out) = unheard.get_mut(..frames as usize) {
+                out
+            } else {
                 complete = false;
                 continue;
-            }
-            // SAFETY: see above; input and output buffers never alias.
-            let out = unsafe { std::slice::from_raw_parts_mut(dst, frames as usize) };
+            };
             if src.is_null() {
                 out.fill(0.0);
             } else {
@@ -337,7 +349,7 @@ impl RtData {
         }
         // Until the control side has rebuilt the chain for a new sample rate,
         // pass audio through unchanged rather than filter at the wrong rate.
-        if complete && self.chain.sample_rate() as u32 == rate {
+        if heard && complete && self.chain.sample_rate() as u32 == rate {
             self.chain.process(&mut buffers);
         }
         self.slices.put_back(buffers);

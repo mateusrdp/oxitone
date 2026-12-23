@@ -13,7 +13,26 @@ pub struct ParametricBand {
     pub solo: bool,
 }
 
+/// Largest boost or cut of a band and of the preamp, in dB.
+pub const MAX_GAIN_DB: f64 = 24.0;
+/// Range of a band's Q.
+pub const MIN_Q: f64 = 0.1;
+pub const MAX_Q: f64 = 40.0;
+/// Range of a band's frequency, in Hz.
+pub const MIN_FREQ: f64 = 10.0;
+pub const MAX_FREQ: f64 = 22_000.0;
+
 impl ParametricBand {
+    /// The band held to the ranges above, which are those of the view.
+    pub fn clamped(&self) -> Self {
+        ParametricBand {
+            freq: self.freq.clamp(MIN_FREQ, MAX_FREQ),
+            gain_db: self.gain_db.clamp(-MAX_GAIN_DB, MAX_GAIN_DB),
+            q: self.q.clamp(MIN_Q, MAX_Q),
+            ..self.clone()
+        }
+    }
+
     pub fn new(kind: FilterKind, freq: f64, gain_db: f64, q: f64) -> Self {
         ParametricBand {
             kind,
@@ -44,6 +63,15 @@ pub struct ParametricSettings {
 }
 
 impl ParametricSettings {
+    /// The settings held to their ranges, so that a file cannot ask for a
+    /// gain that overflows.
+    pub fn clamped(&self) -> Self {
+        ParametricSettings {
+            bands: self.bands.iter().map(ParametricBand::clamped).collect(),
+            preamp_db: self.preamp_db.clamp(-MAX_GAIN_DB, MAX_GAIN_DB),
+        }
+    }
+
     /// Bands that contribute to the output: enabled bands, restricted to the
     /// soloed ones while any enabled band is soloed.
     pub fn audible_bands(&self) -> impl Iterator<Item = &ParametricBand> {

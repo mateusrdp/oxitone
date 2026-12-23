@@ -1,6 +1,6 @@
 # OxiTone manual
 
-OxiTone is an equalizer for PipeWire. It processes what your applications play (the output pipeline) and, if you turn it on, what your microphone records (the input pipeline). Each pipeline runs a graphic EQ and a parametric EQ, plus the plugins listed below, configured through profiles.
+OxiTone processes what your applications play (the output pipeline) and, if you turn it on, what your microphone records (the input pipeline). Each pipeline runs a chain of plugins, such as equalizers, a compressor and noise reduction, and keeps their settings in profiles.
 
 Settings → **Manual** opens this page for the version you have installed.
 
@@ -27,12 +27,16 @@ Settings → **Manual** opens this page for the version you have installed.
 | [Compressor](manual/compressor.md) | Evening out loud and quiet passages |
 | [Limiter](manual/limiter.md) | Holding the output under a ceiling, so boosts cannot clip |
 | [Noise reduction](manual/noise-reduction.md) | Removing background noise from the microphone |
+| [Stem removal](manual/stem-removal.md) | Taking vocals, drums, bass, guitar, piano or the rest out of the music, for playing along, with a six-stem or a four-stem model |
 | [Noise gate](manual/noise-gate.md) | Turning the microphone down between words, with the threshold set over a live level |
 | [Parametric EQ](manual/parametric-eq.md) | Unlimited bands of eight filter types, edited in the table, with knobs or directly on the curve |
 | [Equalizer APO and AutoEQ presets](manual/equalizer-apo.md) | Importing and exporting `ParametricEQ.txt` files |
 | [Response curves](manual/response-curves.md) | Reading the frequency-response view |
 | [Channel groups](manual/channel-groups.md) | Different settings for front, centre, LFE, surround and rear speakers, or for each channel |
+| [Keyboard](manual/keyboard.md) | Reaching and changing everything without a mouse |
 | [Undo and redo](manual/undo-redo.md) | Stepping back and forward through every profile change |
 | [Tray icon](manual/tray.md) | Showing and hiding the window, switching pipelines and profiles, quitting |
 | [Settings](manual/settings.md) | Appearance, starting minimised, starting at login, quitting, version |
 | [Files and troubleshooting](manual/troubleshooting.md) | Where OxiTone keeps its files, logs, and common problems |
+
+Whose work is in OxiTone, and under which licences: [Credits](Credits.md).
