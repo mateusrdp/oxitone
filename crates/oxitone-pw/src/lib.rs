@@ -3,9 +3,11 @@
 //! devices and the links between them.
 
 mod card;
+mod device;
 mod engine;
 mod filter;
 mod graph;
+mod owned;
 mod pipeline;
 mod rate;
 mod volume;
