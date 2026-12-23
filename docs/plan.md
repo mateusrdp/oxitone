@@ -671,5 +671,4 @@ Done by the user on 23 and 24 December 2026, with a Scarlett 2i2 in stereo, the 
 - 5.1, for stem removal and for auto gain by role. The user decided to leave it: it is unusual for music, the main use.
 - *Calibrate* for five minutes in one go: by the log, the music went on for 20 s after it on CUDA and for almost two minutes on Vulkan.
 
-**Open**
-- "Too slow" can appear in the first 100 passes because of one slow pass (`docs/performance.md`, "After the listening tests"). A second slow pass could be required before it does.
+**Found and changed:** "too slow" appeared twice within the first 100 passes, where one slow pass was enough. It now takes a second (D179). Not yet heard or seen again on a desktop in use.

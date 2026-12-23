@@ -1132,3 +1132,9 @@ Window, shifts, hop, lookahead and crossfade are settings (D132). The rest of th
 - **Alternatives:** 5 s everywhere, as D129 had it; 7.8 s on Vulkan too, where a pass takes about 340 ms and the hop would have to be 0.6 to 0.8 s.
 - **Reason:** in almost every comparison the user found 7.8 s more open and clear, and the guitars cleaner, though a little more voice stayed. The hop keeps the share of the card's time that 0.25 s had at 5 s.
 - **Consequence:** the delay on CUDA grows from 603 to 853 ms in stereo and from about 1.9 to 2.9 s in 5.1, and the engine takes about 130 MiB more on the card. Saved profiles keep their values. One listener, one card.
+
+## D179: one slow pass is not "too slow"
+- **Decision** (user): the view calls a hop too slow only from the second slow pass on. Before 100 passes are in, the hop is judged by the second slowest instead of the slowest. The hop on offer follows the same rule.
+- **Alternatives:** waiting for 100 passes, 40 s on CUDA, during which a really slow engine would not be reported; leaving it.
+- **Reason:** in the listening tests the message came twice soon after a start, when a single slow pass was enough for it.
+- **Consequence:** one late hop can be heard as the original for a moment without a message; the log still has it.

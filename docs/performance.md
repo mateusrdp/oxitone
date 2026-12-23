@@ -854,4 +854,4 @@ The app's output against its input, 20 s of the same track, CUDA, six stems, in 
 
 ### "Too slow" with the desktop in use
 
-Twice, after 5 s on CUDA at a hop of 0.25 s and after 22 s on Vulkan at 0.5 s, the view called the hop too slow; one hop was late. Until 100 passes are in, the 99th percentile is the slowest single pass, so one slow pass is enough. Why those passes were slow is not known: it did not happen on the idle desktop.
+Twice, after 5 s on CUDA at a hop of 0.25 s and after 22 s on Vulkan at 0.5 s, the view called the hop too slow; one hop was late. Until 100 passes were in, the 99th percentile was the slowest single pass, so one slow pass was enough. It now takes a second one (D179). Whether that would have kept both messages away is not known, because the log does not hold the pass times. Why passes were slow is not known either: it did not happen on the idle desktop.
