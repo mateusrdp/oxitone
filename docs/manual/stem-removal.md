@@ -60,8 +60,23 @@ When you switch it on, the last moment of the music is heard a second time, beca
 | Engine | Needs | Usual delay (stereo) | Notes |
 |---|---|---|---|
 | CUDA | An Nvidia card and Nvidia's CUDA toolkit | 600 ms | Offered only where the toolkit is found. Its results differ very slightly (by up to 0.003) from the original program's |
-| Vulkan | A graphics card with a Vulkan driver | 1030 ms | Tested on one Nvidia card only. **AMD and Intel cards are untested**: they may work. An engine that calculates wrongly is refused |
+| Vulkan | A graphics card with a Vulkan driver | 1030 ms | Tested on one card only, an Nvidia GeForce RTX 3080 Ti. **AMD, Intel and other Nvidia cards are untested**; see [below](#graphics-cards) |
 | CPU | A fast processor | 1960 ms | Keeps several cores busy |
+
+### Graphics cards
+
+OxiTone has been tested on one graphics card, an Nvidia GeForce RTX 3080 Ti. Nobody has tried any other, so nobody knows whether stem removal works there. Trying does no harm to your music: the engine is checked before you hear it, and if it calculates wrongly or does not start, the original plays and the reason is shown. A graphics driver that hangs cannot be ruled out, so save your work before the first try. The CPU engine does not use the graphics card.
+
+If you have another card, a report helps, whether it works or not: [Stem removal on graphics cards](../gpu-support.md) says how to make one.
+
+On a computer with a separate and a built-in graphics card, Vulkan uses the separate one. To choose another, quit OxiTone and start it with the card's name:
+
+```sh
+CUBECL_WGPU_DEFAULT_DEVICE='IntegratedGpu(0)' oxitone    # the first built-in one
+CUBECL_WGPU_DEFAULT_DEVICE='DiscreteGpu(1)' oxitone      # the second separate one
+```
+
+The log names the card in use.
 
 ## Status
 

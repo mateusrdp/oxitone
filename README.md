@@ -144,6 +144,7 @@ Design documents:
 - [`docs/architecture.md`](docs/architecture.md): structure, threads, graph handling
 - [`docs/decisions.md`](docs/decisions.md): decisions with alternatives and reasons
 - [`docs/performance.md`](docs/performance.md): measurements
+- [`docs/gpu-support.md`](docs/gpu-support.md): stem removal on untested graphics cards, and how to report on one
 - [`docs/releasing.md`](docs/releasing.md): release process, packages and repositories
 
 ## Licence

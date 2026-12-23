@@ -3,7 +3,9 @@
 Stem separation with `htdemucs_6s` (six stems) or `htdemucs` (four) on windows of any length, and the engine that runs it on a stream, and the app's stem removal plugin (M17 to M19 and M21 in `docs/plan.md`). It needs Rust 1.92. Without features it builds no engine.
 
 ## Which GPUs work
-Tested on one card only, an Nvidia RTX 3080 Ti with driver 620.70.10, with CUDA and Vulkan. The Vulkan engine has nothing made for Nvidia in it and should run on AMD and Intel GPUs, but nobody has tried (D144). The self-test refuses an engine that calculates wrongly. M20 in `docs/plan.md` lists what is left to do and what someone with such a card can do now.
+Tested on one card only, an Nvidia RTX 3080 Ti with driver 620.70.10, with CUDA and Vulkan. Nobody has tried any other (D144). The Vulkan engine has nothing made for Nvidia in it, and the self-test refuses an engine that calculates wrongly. [`docs/gpu-support.md`](../../docs/gpu-support.md) says how to report on another card with `stems-bench report`, how to read the report, and what is left to do.
+
+`cards()` lists the cards with a Vulkan driver without loading an engine, and `choose_card` picks a separate one before a built-in one (D167). `stems-bench cards` shows both.
 
 ## The streaming engine
 ```rust
@@ -24,16 +26,18 @@ processor.process(&mut [&mut left, &mut right]); // on the audio thread
 - The worker reports through `on_event`, on its own thread: `Loading`, `Settling` (Vulkan only, D140), `Running`, `TooSlow`, `KeepsUp`, `Late`, `Calibrated`, `Released`, `Failed`.
 - Burn panics on lost devices and full memory. The worker catches that, so the program has to be built with `panic = "unwind"` (D150).
 
-A tuning belongs to one engine, model and window (D164). If an engine fails its self-test or panics as it starts, `Tuning` has it tuned again, at most twice (D165). `stems-bench self-test` starts engines the same way.
+A tuning belongs to one engine, model and window (D164), and on Vulkan to one card (D167). If an engine fails its self-test or panics as it starts, `Tuning` has it tuned again, at most twice (D165). `stems-bench self-test` starts engines the same way.
 
 The lines of `[patch.crates-io]` are in the workspace's `Cargo.toml`. `vendor` holds the two patched Burn crates, `patches` what was changed in them, and an empty `burn-candle` in place of a backend that is never built (D145).
 
-`stems-bench … play` streams a file in real time and reports pass times, late hops and the measured delay:
+`stems-bench … play` streams a file, or without `--audio` the self-test's signal, in real time and reports pass times, late hops and the measured delay:
 
 ```sh
 cargo build --release -p oxitone-stems --features gpu,onnx
 target/release/stems-bench --engine vulkan --weights 5c90dfd2.safetensors play --audio track.wav --seconds 60
 ```
+
+`--software` runs Vulkan on the processor with Mesa's lavapipe, which checks the kernels under a second driver (D168).
 
 ### Files made with the official code
 - `src/networks/<model>`: the network per window for ONNX Runtime, without weights, from `tools/export_onnx.py`, packed with `gzip -9n`.

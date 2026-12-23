@@ -25,12 +25,12 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M17 | done: stem removal is feasible, go (decisions D126 to D132) |
 | M18 | done: the streaming engine works (decisions D133 to D143) |
 | M19 | done (measured live on one Nvidia card with null sinks; listening, and AMD and Intel cards, are open) |
-| M20 | planned: groundwork for AMD and Intel GPUs, to be continued by someone who has one (decision D144) |
+| M20 | done, as far as it needs no AMD or Intel card (decisions D166 to D168); the rest is for someone who has one, see `docs/gpu-support.md` |
 | M21 | done (measured live on one Nvidia card with null sinks; listening is open) |
 | M22 | done: a change of the graph's rate is noticed at once (measured live with null sinks under PipeWire 1.6.12) |
-| M23 | planned, after M20: full code review, a warning on untested hardware, credits, and the README and documentation brought up to date |
+| M23 | planned: full code review, a warning on untested hardware, credits, and the README and documentation brought up to date |
 
-Order of the open work: the part of M20 that needs no AMD or Intel card, then M23, then the listening tests; see the end of this page.
+Order of the open work: M23, then the listening tests; see the end of this page.
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -517,7 +517,7 @@ The project has no such card (D144). This milestone builds what does not need on
 
 **Without the card**
 - **Report:** `stems-bench report` runs everything a contributor should send, in one command: the card, driver and Vulkan version, the self-test's largest difference per window, first and later start times, 60 s of `play` with pass times and late hops, the slowest passes of the first 100 hops with their number, and the result of `calibrate`. It writes one text file without user names, paths or serial numbers, and sends nothing.
-- **A refused engine still tells something:** the report continues after a failed self-test and prints the difference per stem and the kernels autotune chose, which is what finding D127's kernel needed.
+- **A refused engine still tells something:** the report continues after a failed self-test and prints the difference per stem and the kernels autotune chose, which is what finding D127's kernel needed. Since D165 a refused tuning is made anew, at most twice, so it prints them for every attempt.
 - **Choice of card:** a machine with a built-in and a separate GPU uses the separate one. The report lists every card found and which one was used, and documents how to choose another (`CUBECL_WGPU_DEFAULT_DEVICE`).
 - **Mesa in general:** a self-test on lavapipe, Mesa's Vulkan on the CPU, behind a switch of `stems-bench` only. It checks the kernels under Mesa, but neither RADV's compiler nor speed. If it does not run there, that is written down and the switch dropped.
 - **Guide:** `docs/gpu-support.md` with what is known, what is assumed, how to build and run the report, how to read it, and the steps below. An issue template asks for the report.
@@ -525,7 +525,7 @@ The project has no such card (D144). This milestone builds what does not need on
 
 **With the card, for a contributor**
 1. Run the report on the Vulkan engine. If the self-test passes at every window, correctness is settled.
-2. If it fails, leave out autotune's matmul strategies one at a time, as D127 did, and add the faulty one to the patch in `vendor/burn-cubecl`.
+2. If it fails at all three attempts (D165), leave out autotune's matmul strategies one at a time, as D127 and D163 did, and add the faulty one to `vendor/burn-cubecl`, with a patch file. `DoubleUnit` and `OrderedDouble` are gone already. Each engine, model and window has its own tuning (D164), so each has to pass on its own.
 3. Check whether passes slow down once after a start. If they do not, limit the 30 unheard hops to Nvidia (D140).
 4. Stream for one hour without a late hop, and record hop, delay and memory in `docs/performance.md`.
 5. Only if Vulkan turns out wrong or too slow on AMD: try Burn's `rocm` backend as another engine. It needs AMD's ROCm libraries on the user's machine, as CUDA needs its toolkit, and has not been tried.
@@ -535,6 +535,15 @@ Acceptance criteria
 - The report contains no user name, home folder or serial number.
 - Someone who has not worked on the crate can follow the guide from a fresh clone to a finished report.
 - No statement anywhere says that AMD or Intel GPUs work. All existing tests pass; fmt, clippy `-D warnings` and CI are green.
+
+Met by (details in `docs/performance.md`, "Report for other graphics cards"; decisions D166 to D168)
+- **Agreement:** self-test, pass times, delay, late hops and even the place of the slow passes are what was recorded before.
+- **Failures:** the report was completed with a self-test made to fail and without a card.
+- **Privacy:** a test, and a search through the finished reports. It does name the card, driver, processor, distribution and kernel.
+- **Mesa:** the self-test passes on lavapipe at 2, 3 and 5 s with both models. At 7.8 s lavapipe does not allow a buffer that long. The switch stays.
+- **Guide:** the build was followed from a fresh clone, and the report run from it. Nobody new to the crate has tried the guide yet.
+- **Choice of card:** tested with made-up lists only, for lack of a computer with two cards.
+- **Changed on the way:** a Vulkan tuning belongs to one card now, so Vulkan tunes itself once more (D167). CI also checks the build that contributors make.
 
 ## M21: four stems as an option (M)
 The stem removal plugin offers the official `htdemucs` with four stems (vocals, drums, bass, other) besides `htdemucs_6s`. Guitar and piano are then part of other. The user decided to add it as an option without comparing the two first.
@@ -596,6 +605,7 @@ Met by (details in `docs/performance.md`, "Changes of the graph's rate"; decisio
 The user asked for one review of the whole program once the open work is in, with the README and the documentation brought up to date at the end. It comes after M20, so that it covers the groundwork for AMD and Intel cards, and before the listening tests, so that they hear the final code.
 
 **1. Review**
+- **Known already:** a hop that *Calibrate* has just set can be reported as too slow seconds later (M20, `docs/performance.md`). Changing it changes the delay, so the user decides.
 - **Scope:** every crate, the UI, the packaging scripts and CI. Of the vendored crates, only our own patches.
 - **What to look for:** bugs; performance (audio thread, memory, start-up, redraws); code that can be simpler and more elegant, beginning with the largest files (`ui/mod.rs`, `pipeline.rs`); and the GUI (clarity, consistency, keyboard and screen reader use, narrow windows, both colour schemes).
 - **Result first:** `docs/review.md` lists each finding with its place, what it causes, the proposed change and its size. The user chooses among the GUI changes, with a picture of each, and among anything that changes sound, delay, profiles or defaults. Bugs and simplifications that change none of these are fixed without asking.

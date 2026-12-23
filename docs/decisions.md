@@ -1056,3 +1056,20 @@ Window, shifts, hop, lookahead and crossfade are settings (D132). The rest of th
 - **Alternatives:** no second try (an unknown fault on another card would need the cache deleted by hand); counting only within one start (a card that calculates wrongly would tune at every start).
 - **Reason:** D163 and D164 remove the two known faults. This is for those nobody has met yet.
 - **Consequence:** a card that really calculates wrongly is refused after three attempts, and at once at later starts. A panic with another cause, such as a lost device, can use up the attempts too; deleting the cache folder, or one successful start, gives them back.
+
+## D166: a contributor's report is one command, and each part of it a process
+- **Decision:** `stems-bench report` lists the cards, starts the engine twice at every window, streams for 60 s, and calibrates in a second stream. Every part is a new process of the same program, with one cache folder that is empty at first and belongs to the report, the driver's own cache included. What the parts print goes to the screen and into one text file line by line, without user name, computer name and folders. Nothing is sent.
+- **Alternatives:** everything in one process (a later start would not be a real one, and a crash in the driver would end the report); a machine-readable format (nobody reads one yet, and the person sending it should be able to check it); sending it from the program (the person should read it first, and OxiTone only connects on a click, D155).
+- **Reason:** what matters most is a card that does not work, so a refused engine, a panic, a crash and a report stopped by hand all have to leave something useful behind.
+- **Consequence:** folders are removed by looking for paths, and names as whole words, so a driver that printed a serial number would have it included; none does so far. After a failed self-test, the error of each stem and the kernels chosen are printed for every attempt (D165), before the tuning is discarded.
+
+## D167: a separate card is used before a built-in one, and a Vulkan tuning belongs to its card
+- **Decision:** OxiTone chooses the card itself: the first separate one, then the first built in, then virtual ones. `CUBECL_WGPU_DEFAULT_DEVICE` names another, spelled as CubeCL does (`IntegratedGpu(0)`); a name that fits no card is an error and not ignored. The folder of a Vulkan tuning (D164) now contains the card's PCI numbers, such as `vulkan-10de-2208-htdemucs_6s-220500`.
+- **Alternatives:** leaving the choice to CubeCL (the same order today, but nothing to test or to show before an engine is loaded); a setting in the app (one more control for the few who have two cards, and no such machine to try it on).
+- **Reason:** CubeCL calls whatever it chose "default", so after a change of card the new one took over the tuning of the old, and the number of attempts as well.
+- **Consequence:** Vulkan tunes itself once more per model and window. CUDA's tuning is not told apart by card, because CUDA has no such choice in OxiTone; the self-test still covers it. The order was tested with made-up lists, not on a machine with two cards.
+
+## D168: Mesa's software driver is for `stems-bench` only
+- **Decision:** `--software` runs the Vulkan engine on lavapipe. The app goes on refusing it.
+- **Alternatives:** no such check, since it says nothing about AMD's or Intel's compilers; a CI job (the weights must not be stored, D155, and a run takes minutes).
+- **Reason:** it is the only second driver available to the project. It works: see `docs/performance.md`, "Report for other graphics cards (M20)".
