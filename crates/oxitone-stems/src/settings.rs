@@ -8,6 +8,11 @@ use crate::{Model, SAMPLE_RATE, TRAINED_WINDOW};
 /// has a stored result for each, and a new window means tuning the GPU again.
 pub const WINDOWS: [usize; 4] = [88_200, 132_300, 220_500, TRAINED_WINDOW];
 
+/// A window's length in seconds, as it is shown and kept in profiles.
+pub fn window_s(window: usize) -> f64 {
+    (window as f64 / f64::from(SAMPLE_RATE) * 10.0).round() / 10.0
+}
+
 /// Share of a hop that a pass may take.
 pub const PASS_SHARE: f64 = 0.7;
 
