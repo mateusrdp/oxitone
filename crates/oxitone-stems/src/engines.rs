@@ -1,11 +1,19 @@
 //! Loads the engines. Nothing here runs before the user wants a stem removed,
 //! except for [`prepare_environment`], which only looks at a few paths.
+//!
+//! UNTESTED: an engine of AMD's own, Burn's `rocm` backend.
+//! - Done: nothing. AMD cards use the Vulkan engine.
+//! - Known: it needs AMD's ROCm libraries on the user's computer.
+//! - Unknown: whether it runs, and whether it is right or faster.
+//! - Left: step 6 of "What is left to do" in `docs/gpu-support.md`, and only if
+//!   Vulkan is wrong or too slow there.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[allow(unused_imports, reason = "unused without an engine")]
 use crate::EngineKind;
+use crate::cards::{CardCheck, check_cards, nvidia_cards};
 use crate::{
     Engine, EngineSpec, Error, Loader, Model, Result, Separator, selftest, tuning::Tuning,
 };
@@ -59,6 +67,22 @@ impl Engines {
         let mut separator = Separator::new(engine);
         selftest::accept(&selftest::measure(&mut separator, spec.model, spec.window)?)?;
         Ok(separator.into_engine())
+    }
+
+    /// Whether stem removal was tested on the card that an engine would use.
+    /// Asks the driver, so it can take a moment.
+    pub fn check_card(&self, kind: EngineKind) -> CardCheck {
+        match kind {
+            EngineKind::Cpu => CardCheck::Tested,
+            EngineKind::Cuda => check_cards(&nvidia_cards(Path::new("/sys/bus/pci/devices"))),
+            #[cfg(feature = "vulkan")]
+            EngineKind::Vulkan => match gpu::vulkan_card(self.software) {
+                Ok((card, _)) => check_cards(&[(card.vendor, card.device, card.name)]),
+                Err(error) => CardCheck::Unusable(error.to_string()),
+            },
+            #[cfg(not(feature = "vulkan"))]
+            EngineKind::Vulkan => CardCheck::Unusable("Vulkan is not in this build".into()),
+        }
     }
 
     pub fn load_untested(&self, spec: EngineSpec) -> Result<Box<dyn Engine>> {

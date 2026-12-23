@@ -4,7 +4,16 @@
 //! engine takes seconds to minutes. So the plugin has a [`StemHost`] that
 //! outlives the chains and owns the only engine; what a chain gets is a view
 //! of the host's stream.
+//!
+//! UNTESTED: the app with a card other than the RTX 3080 Ti.
+//! - Done: the view warns about such a card and offers the CPU engine.
+//! - Known: changing settings, switching off and on, and new rates and layouts
+//!   work on that card.
+//! - Unknown: the same on other cards, and suspending the computer on any.
+//! - Left: step 5 of "What is left to do" in `docs/gpu-support.md`.
 
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use oxitone_core::{
@@ -15,8 +24,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Amounts, EngineKind, Engines, Error, Event, Link, Loader, Model, Pair, SAMPLE_RATE,
+    Amounts, CardCheck, EngineKind, Engines, Error, Event, Link, Loader, Model, Pair, SAMPLE_RATE,
     SHIFT_RANGE, STEMS, Settings, StemProcessor, StemRemover, StreamFormat, Timing, WINDOWS,
+    window_s,
 };
 
 /// PipeWire's default for its largest block. Longer ones work, and take from
@@ -140,7 +150,7 @@ impl StemSettings {
         Self {
             engine: self.engine,
             model: self.model,
-            window_s: (window as f64 / f64::from(SAMPLE_RATE) * 10.0).round() / 10.0,
+            window_s: window_s(window),
             hop_s: self.hop_s.clamp(0.05, room.min(3.0)),
             lookahead_s,
             crossfade_s: self.crossfade_s.clamp(0.0, lookahead_s),
@@ -187,6 +197,8 @@ pub enum Notice {
     },
     /// The rate or layout changed, and with it the delay.
     Stream,
+    /// [`StemHost::check_card`] knows more now.
+    Card,
 }
 
 struct Stream {
@@ -209,10 +221,16 @@ struct Inner {
     newest: u64,
 }
 
+/// Says what is known about the card an engine would use. Can take a moment.
+type Checker = Arc<dyn Fn(EngineKind) -> CardCheck + Send + Sync>;
+
 /// Owns the engine, its worker and the stream, for as long as the program runs.
 pub struct StemHost {
     loader: Mutex<Option<Loader>>,
     notify: Box<dyn Fn(Notice) + Send + Sync>,
+    checker: Checker,
+    /// What was found, or `None` while a thread looks.
+    checks: Mutex<HashMap<EngineKind, Option<CardCheck>>>,
     inner: Mutex<Inner>,
     me: Weak<StemHost>,
 }
@@ -221,16 +239,21 @@ impl StemHost {
     /// Nothing is loaded and no thread started before the plugin is first
     /// switched on.
     pub fn new(engines: Engines, notify: impl Fn(Notice) + Send + Sync + 'static) -> Arc<Self> {
-        Self::with_loader(engines.loader(), notify)
+        let checker = engines.clone();
+        let checker = Arc::new(move |kind| checker.check_card(kind));
+        Self::with_loader(engines.loader(), checker, notify)
     }
 
     pub fn with_loader(
         loader: Loader,
+        checker: Checker,
         notify: impl Fn(Notice) + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             loader: Mutex::new(Some(loader)),
             notify: Box::new(notify),
+            checker,
+            checks: Mutex::default(),
             inner: Mutex::default(),
             me: me.clone(),
         })
@@ -238,6 +261,35 @@ impl StemHost {
 
     pub fn status(&self) -> Status {
         self.inner().status.clone().unwrap_or(Status::Off)
+    }
+
+    /// What is known about the card that an engine would use. `None` until a
+    /// thread has looked; [`Notice::Card`] follows.
+    pub fn check_card(&self, kind: EngineKind) -> Option<CardCheck> {
+        let mut checks = self.checks();
+        if let Some(check) = checks.get(&kind) {
+            return check.clone();
+        }
+        let (checker, me) = (self.checker.clone(), self.me.clone());
+        let look = move || {
+            // A driver's bug should not leave the answer open for good.
+            let check = catch_unwind(AssertUnwindSafe(|| checker(kind)));
+            let check = check.unwrap_or_else(|_| CardCheck::Unusable("the driver failed".into()));
+            if let Some(host) = me.upgrade() {
+                host.checks().insert(kind, Some(check));
+                (host.notify)(Notice::Card);
+            }
+        };
+        let thread = std::thread::Builder::new().name("stems-cards".into());
+        match thread.spawn(look) {
+            Ok(_) => _ = checks.insert(kind, None),
+            Err(e) => log::warn!("stem removal: cannot look at the card: {e}"),
+        }
+        None
+    }
+
+    fn checks(&self) -> MutexGuard<'_, HashMap<EngineKind, Option<CardCheck>>> {
+        self.checks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The delay that `settings` give the current stream, in seconds.
