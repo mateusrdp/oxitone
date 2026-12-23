@@ -255,7 +255,7 @@ export component View inherits VerticalLayout {
         Choice {
             label: "Model";
             label-width: 44px;
-            info: "Six stems tells vocals, drums, bass, guitar, piano and other apart. With four stems, guitar and piano are part of other; their amounts are kept for when you switch back.\n\nFour stems is not the lighter model: it takes about as much work, or a little more. A shorter window is what lightens the load.\n\nEach model is a download of its own. A change loads the engine again, and the original plays meanwhile.";
+            info: "Six stems tells vocals, drums, bass, guitar, piano and other apart. With four stems, guitar and piano are part of other; their amounts are kept for when you switch back.\n\nFour stems is not necessarily lighter: it takes a little more or a little less work, depending on the engine. A shorter window is what lightens the load.\n\nEach model is a download of its own. A change loads the engine again, and the original plays meanwhile.";
             model: StemRemovalUi.models;
             index <=> StemRemovalUi.model;
             chosen(i) => {
