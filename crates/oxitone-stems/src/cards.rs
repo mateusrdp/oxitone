@@ -34,6 +34,9 @@ pub struct Card {
     pub driver_version: String,
     /// Newest version of Vulkan that the driver offers.
     pub vulkan: [u32; 3],
+    /// Longest buffer in MiB that a kernel can use. A window of 7.8 s needs 221,
+    /// and a card with less fails as if its memory were full.
+    pub buffer_mib: u64,
 }
 
 impl Card {
@@ -55,8 +58,9 @@ impl fmt::Display for Card {
         let [major, minor, patch] = self.vulkan;
         write!(
             f,
-            "{} ({kind}, {:04x}:{:04x}), driver {} {}, Vulkan {major}.{minor}.{patch}",
-            self.name, self.vendor, self.device, self.driver, self.driver_version
+            "{} ({kind}, {:04x}:{:04x}), driver {} {}, Vulkan {major}.{minor}.{patch}, \
+             buffers up to {} MiB",
+            self.name, self.vendor, self.device, self.driver, self.driver_version, self.buffer_mib
         )
     }
 }
@@ -129,6 +133,7 @@ pub fn cards() -> Vec<Card> {
             driver: info.driver,
             driver_version: info.driver_info,
             vulkan: vulkan_version(adapter),
+            buffer_mib: u64::from(adapter.limits().max_storage_buffer_binding_size) >> 20,
         }
     };
     adapters.iter().map(card).collect()
@@ -162,6 +167,7 @@ mod tests {
             driver: "radv".into(),
             driver_version: "Mesa".into(),
             vulkan: [1, 4, 0],
+            buffer_mib: 4095,
         }
     }
 
@@ -203,7 +209,8 @@ mod tests {
         let text = card(CardKind::Separate).to_string();
         assert_eq!(
             text,
-            "Separate (separate, 1002:744c), driver radv Mesa, Vulkan 1.4.0"
+            "Separate (separate, 1002:744c), driver radv Mesa, Vulkan 1.4.0, \
+             buffers up to 4095 MiB"
         );
     }
 }
