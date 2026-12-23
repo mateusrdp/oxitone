@@ -81,7 +81,7 @@ Each callback of the audio thread does the following:
 3. Copy each input port into the corresponding output buffer.
 4. Run the chain in place on the output buffers. This is skipped while the graph rate differs from the chain's rate, until the control side delivers a chain prepared for the new rate.
 
-The callback takes no locks, does no logging, makes no system calls, never allocates or frees, and never drops the last reference to an `Arc`. Its per-cycle table of channel slices reuses one allocation.
+The callback takes no locks, does no logging, makes no system calls except one `write` to an `eventfd` when the graph's rate changes, never allocates or frees, and never drops the last reference to an `Arc`. Its per-cycle table of channel slices reuses one allocation.
 
 ## Plugin model
 
@@ -214,7 +214,7 @@ So OxiTone's links form two separate chains, from a real source to OxiTone Input
 
 **Idle input.** The filter is passive (D16), so the capture device and the input chain stay idle until an app records from OxiTone Input; turning the input pipeline on does not start the microphone by itself. If the device runs for another reason (an app recording from it directly), the chain runs with it.
 
-**Sample rate.** The process callback publishes the graph rate in an atomic. A rate change renegotiates the graph, which changes the filter's state; that triggers a reconciliation, which builds a chain for the new rate off the audio thread. Until the new chain arrives, audio passes through unfiltered. The two pipelines can run in different driver groups, so each reports its own rate. This was verified with `clock.force-rate` 96000 and back to 48000; an idle input chain is rebuilt when it next runs. The quantum needs no handling, because the bank processes any block length in fixed 64-frame chunks without scratch allocation.
+**Sample rate.** The process callback compares the graph's rate with the last one it saw. When it differs, it stores it and writes to an `eventfd` (`rate.rs`), and the main loop builds a chain for the new rate off the audio thread (D162). A reconciliation cannot do this: it runs when the filter's state changes, before the first cycle at the new rate. Until the new chain arrives, audio passes through unfiltered. The two pipelines can run in different driver groups, so each reports its own rate. This was verified with `clock.force-rate` 96000 and back to 48000; an idle input chain is rebuilt when it next runs. The quantum needs no handling, because the bank processes any block length in fixed 64-frame chunks without scratch allocation.
 
 **Shutdown** runs in three stages for both pipelines together, each confirmed by a server round-trip: restore the defaults and unlink, destroy the filters, destroy the virtual nodes, then quit. If the connection to the server is lost, the loop quits immediately.
 

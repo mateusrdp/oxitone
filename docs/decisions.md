@@ -1032,3 +1032,9 @@ Window, shifts, hop, lookahead and crossfade are settings (D132). The rest of th
 - **The threads of ONNX Runtime, one per physical core.** They do not change the result, and fewer make each pass longer; a longer hop or a shorter window is what lightens the load.
 - **30 unheard hops on Vulkan** (D140) and **the worker's nice level of 10.** Start-up and scheduling, not quality.
 - **Surround channels separated in pairs** (D152, user).
+
+## D162: the audio thread reports a new graph rate over an `eventfd`
+- **Decision:** the process callback compares the graph's rate with the last one. Only when it differs does it store it and write to an `eventfd`, which the PipeWire main loop waits for like for any of its descriptors. The main loop then prepares the chain. One descriptor serves both pipelines. It is the only thing that starts a chain for a new rate; the reconciliation no longer looks at the rate.
+- **Alternatives:** `pw_loop_signal_event` (the same system call, but its handle in `pipewire-rs` is tied to the loop's thread); `pipewire::channel` (locks and allocates); `spa_loop_invoke` (copies into a queue shared with others); following the driver node's `Format` or the `clock.force-rate` metadata (tells what was asked for, not what the filter runs at, and the two pipelines can differ); reading the atomic once more after some time (a timer).
+- **Reason:** under PipeWire 1.6 a change of rate does pause and restart the filter, and each change of state asks for a reconciliation. That one runs before the first cycle at the new rate, so it found the old rate, and every chain came one change too late.
+- **Consequence:** a deviation from "no system calls on the audio thread": one `write` of 8 bytes per pipeline and change of rate, and none otherwise. It cannot block. The stream of stem removal does the same once per hop (D135).
