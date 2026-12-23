@@ -576,7 +576,7 @@ Acceptance criteria
 
 Met by (details in `docs/performance.md`, "Changes of the graph's rate"; decision D162)
 - **Cause, more exactly:** the filter's state does change under 1.6, but the reconciliation this starts runs before the first cycle at the new rate. Every chain was prepared for the rate before.
-- **Time:** both chains are ready 7 to 9 ms after the command, 1 to 2 ms after the filter runs again.
+- **Time:** both chains are ready 7 to 11 ms after the command, 1 to 2 ms after the filter runs again.
 - **Stem removal:** reported and measured delay are equal after each of five changes, and the engine is loaded once.
 - **Audio thread:** one `write` per pipeline and change, none while the rate stays the same.
 - **Tests:** `rate::tests` in `oxitone-pw`: only a change raises the signal, and a change on another thread wakes a main loop that nothing else wakes. No test runs a real filter, because CI has no PipeWire server.

@@ -571,12 +571,12 @@ Changing the device or forcing the graph's rate interrupts the audio, on `develo
 
 ## Changes of the graph's rate (M22)
 
-PipeWire 1.6.12 and WirePlumber 0.5.21, a session of its own with null sinks and a null source, both pipelines running with music playing and an app recording. The rate was forced with `pw-metadata -n settings 0 clock.force-rate`, in the order 44.1, 96, 48, 96, 44.1 and 48 kHz. The command itself takes 6 to 7 ms.
+PipeWire 1.6.12 and WirePlumber 0.5.21, a session of its own with null sinks and a null source, both pipelines running with music playing and an app recording. The rate was forced with `pw-metadata -n settings 0 clock.force-rate`, in the order 44.1, 96, 48, 96, 44.1 and 48 kHz. The command itself takes 5 to 7 ms.
 
 | Time from the command until | before | M22 |
 |---|---:|---:|
-| the filters run again | 7–11 ms | 7–9 ms |
-| both chains are prepared for the new rate | only at the next event, so one change late | 7–9 ms |
+| the filters run again | 7–11 ms | 6–9 ms |
+| both chains are prepared for the new rate | only at the next event, so one change late | 7–11 ms |
 
 - With stem removal on (CUDA, six stems, defaults), the reported and the measured delay were equal after each of five changes: 26186 frames at 44.1 kHz, 28960 at 48 and 55872 at 96. The engine was loaded once. At one change one hop came late, while a compiler ran on the same machine.
 - `strace` of the audio thread: in 6 s at a steady rate no `write` other than PipeWire's own wake-ups, and then one of 8 bytes per pipeline at each of two changes.
