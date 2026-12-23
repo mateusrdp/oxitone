@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::layout::ChannelLayout;
 use crate::meters::MeterWriter;
 use crate::plugin::{
-    ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings, SettingsError,
+    ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings, SettingsError, decode,
 };
 use crate::processor::Processor;
 
@@ -72,13 +72,9 @@ impl Plugin for LatencyProbe {
         version: u32,
         value: Value,
     ) -> Result<Box<dyn PluginSettings>, SettingsError> {
-        if version > Self::INFO.settings_version {
-            return Err(SettingsError::Newer {
-                found: version,
-                supported: Self::INFO.settings_version,
-            });
-        }
-        Ok(Box::new(serde_json::from_value::<LatencyProbeSettings>(
+        Ok(Box::new(decode::<LatencyProbeSettings>(
+            &Self::INFO,
+            version,
             value,
         )?))
     }

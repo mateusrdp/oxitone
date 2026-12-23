@@ -59,12 +59,11 @@ fn processing_and_parameter_changes_do_not_allocate() {
         },
         attack_s: 0.005,
         release_s: 0.1,
-        lookahead: 96,
         ..DynamicsParams::UNITY
     };
     let mut detect = vec![true; channels];
     detect[3] = false;
-    let mut dynamics = Dynamics::new(48_000.0, &detect, 480, params);
+    let mut dynamics = Dynamics::new(48_000.0, &detect, params);
     let mut data: Vec<Vec<f32>> = (0..channels)
         .map(|c| {
             (0..1024)
@@ -78,7 +77,7 @@ fn processing_and_parameter_changes_do_not_allocate() {
         for round in 0..20 {
             dynamics.process(&mut slices);
             // New settings in every shape: curve, times, sidechain on and
-            // off, lookahead, make-up, detector.
+            // off, make-up, detector.
             dynamics.set_params(DynamicsParams {
                 detector: if round % 2 == 0 {
                     DetectorMode::Peak
@@ -86,7 +85,6 @@ fn processing_and_parameter_changes_do_not_allocate() {
                     DetectorMode::Rms
                 },
                 sidechain_hz: (round % 3 != 0).then_some(40.0 + round as f32 * 10.0),
-                lookahead: (round * 20) % 480,
                 makeup_db: round as f32 * 0.5,
                 attack_s: 0.001 * (round + 1) as f32,
                 ..params

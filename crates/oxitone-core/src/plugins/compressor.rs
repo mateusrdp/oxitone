@@ -15,14 +15,13 @@ use oxitone_dsp::dynamics::{Curve, CurveKind, DetectorMode, Dynamics, DynamicsPa
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::groups::Role;
 use crate::handover::{StateReceiver, StateSender, handover};
 use crate::layout::ChannelLayout;
 use crate::meters::MeterWriter;
 use crate::plugin::{
-    ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings, SettingsError,
+    ChannelSettings, Plugin, PluginControl, PluginInfo, PluginSettings, SettingsError, decode,
 };
-use crate::plugins::partition;
+use crate::plugins::{Grouped, detected, listening};
 use crate::processor::Processor;
 
 /// Meter slot of the highest level the detector saw in the quantum, in dBFS
@@ -201,7 +200,6 @@ impl CompressorSettings {
             curve: s.curve(),
             attack_s: (s.attack_ms / 1000.0) as f32,
             release_s: (s.release_ms / 1000.0) as f32,
-            lookahead: 0,
             makeup_db: s.makeup_gain_db(),
         }
     }
@@ -239,13 +237,7 @@ impl Plugin for Compressor {
         version: u32,
         value: Value,
     ) -> Result<Box<dyn PluginSettings>, SettingsError> {
-        if version > Self::INFO.settings_version {
-            return Err(SettingsError::Newer {
-                found: version,
-                supported: Self::INFO.settings_version,
-            });
-        }
-        let settings: CompressorSettings = serde_json::from_value(value)?;
+        let settings: CompressorSettings = decode(&Self::INFO, version, value)?;
         Ok(Box::new(settings.clamped()))
     }
 
@@ -264,13 +256,8 @@ impl Plugin for Compressor {
         let volume = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let mut control = Control {
             sample_rate: sample_rate as f32,
-            detects: layout
-                .positions()
-                .iter()
-                .map(|p| Role::of(p) != Role::Lfe)
-                .collect(),
-            // Until a grouping is known, one group of every channel.
-            partition: vec![(0..layout.channels()).collect()],
+            detects: detected(layout),
+            groups: Grouped::new(layout.channels()),
             sender,
             volume: volume.clone(),
         };
@@ -288,8 +275,7 @@ struct Control {
     sample_rate: f32,
     /// Per channel: whether the detector listens to it (not an LFE).
     detects: Vec<bool>,
-    /// The grouping last seen, kept for a bypass, which carries none.
-    partition: Vec<Vec<usize>>,
+    groups: Grouped,
     sender: StateSender<Vec<Dynamics>>,
     volume: Arc<AtomicU32>,
 }
@@ -298,35 +284,13 @@ impl Control {
     /// A whole new set of stages for `settings`; the audio thread brings it
     /// up to date from the one it has.
     fn build(&mut self, settings: ChannelSettings<'_>) -> Vec<Dynamics> {
-        let params: Vec<DynamicsParams> = match settings {
-            ChannelSettings::Groups {
-                groups,
-                channel_group,
-            } if channel_group.len() == self.detects.len() => {
-                self.partition = partition(channel_group);
-                self.partition
-                    .iter()
-                    .map(|members| {
-                        groups
-                            .get(channel_group[members[0]])
-                            .and_then(|s| s.as_any().downcast_ref::<CompressorSettings>())
-                            .map_or(OFF, CompressorSettings::params)
-                    })
-                    .collect()
-            }
-            _ => vec![OFF; self.partition.len()],
-        };
         let channels = self.detects.len();
-        self.partition
-            .iter()
-            .zip(params)
+        self.groups
+            .params(settings, OFF, CompressorSettings::params)
+            .into_iter()
             .map(|(members, params)| {
-                let detect: Vec<usize> = members
-                    .iter()
-                    .copied()
-                    .filter(|&c| self.detects[c])
-                    .collect();
-                Dynamics::for_group(self.sample_rate, channels, members, &detect, 0, params)
+                let detect = listening(members, &self.detects);
+                Dynamics::for_group(self.sample_rate, channels, members, &detect, params)
             })
             .collect()
     }
@@ -354,17 +318,11 @@ pub struct CompressorProcessor {
 impl CompressorProcessor {
     /// Takes the newest stages, if the last ones have room to go back.
     fn adopt(&mut self) {
-        if !self.updates.can_retire() {
-            return;
-        }
-        let Some(mut next) = self.updates.try_recv() else {
-            return;
-        };
-        for group in next.iter_mut() {
-            group.inherit(&self.groups);
-        }
-        std::mem::swap(&mut self.groups, &mut *next);
-        self.updates.retire_with(|| Some(next));
+        self.updates.take_over(&mut self.groups, |next, old| {
+            for group in next {
+                group.inherit(old);
+            }
+        });
     }
 }
 

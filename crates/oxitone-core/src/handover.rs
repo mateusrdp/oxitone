@@ -116,6 +116,20 @@ impl<T: Send> StateReceiver<T> {
         }
     }
 
+    /// Replaces `current` with the latest published state after `inherit`
+    /// has carried what must live on from the old one (second argument) to
+    /// the new. The old state goes back to the control side to be freed.
+    pub fn take_over(&mut self, current: &mut T, inherit: impl FnOnce(&mut T, &mut T)) {
+        if !self.can_retire() {
+            return;
+        }
+        if let Some(mut next) = self.try_recv() {
+            inherit(&mut next, current);
+            std::mem::swap(current, &mut next);
+            self.retire_with(|| Some(next));
+        }
+    }
+
     /// Replaces `current` with the latest published state, retiring the old
     /// one. Returns whether anything was replaced.
     pub fn swap_latest(&mut self, current: &mut Box<T>) -> bool {

@@ -461,6 +461,10 @@ impl BiquadPlugin for Extra {
         bypassed_by_default: true,
     };
 
+    fn clamped(settings: Self::Settings) -> Self::Settings {
+        settings
+    }
+
     fn designer(_sample_rate: f64) {}
 
     fn stages(_designer: &(), _settings: &ParametricSettings) -> Vec<oxitone_dsp::Coefficients> {
@@ -899,4 +903,50 @@ fn the_input_pipeline_starts_the_dynamics_from_voice_settings() {
         (limiter.ceiling_db, limiter.lookahead),
         (-1.0, Lookahead::Ms2)
     );
+}
+
+#[test]
+fn out_of_range_equalizer_settings_are_held_to_their_ranges_on_load() {
+    let registry = Registry::builtin();
+    let load = |id: &str, value: Value| {
+        let plugin = registry.get(id).unwrap();
+        plugin.decode_settings(1, value).unwrap()
+    };
+    let band = json!({"kind": "bell", "freq": 0.0, "gain_db": 5000.0, "q": 0.0,
+        "enabled": true, "solo": false});
+    let parametric = load(PARAMETRIC, json!({"preamp_db": 5000.0, "bands": [band]}));
+    let s: &ParametricSettings = parametric.as_any().downcast_ref().unwrap();
+    assert_eq!(s.preamp_db, 24.0);
+    let b = &s.bands[0];
+    assert_eq!((b.freq, b.gain_db, b.q), (10.0, 24.0, 0.1));
+
+    let graphic = load(GRAPHIC, json!({"preamp_db": -5000.0, "range_db": 5000.0}));
+    let s: &GraphicSettings = graphic.as_any().downcast_ref().unwrap();
+    assert_eq!((s.preamp_db, s.range_db), (-24.0, 24.0));
+}
+
+#[test]
+fn an_interrupted_first_start_is_made_up_for() {
+    let registry = Registry::builtin();
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(dir.path());
+    let partial = store.profile_dir(OUT).with_extension("new");
+    std::fs::create_dir_all(&partial).unwrap();
+    std::fs::write(partial.join("Flat.json"), "{").unwrap();
+    assert!(store.seed_builtin(OUT, &registry).unwrap());
+    assert!(!partial.exists());
+    for name in builtin_names(OUT) {
+        store.load(OUT, name, &registry).unwrap();
+    }
+}
+
+#[test]
+fn a_linked_file_is_written_through_its_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let (real, link) = (dir.path().join("real.json"), dir.path().join("link.json"));
+    std::fs::write(&real, "old").unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    oxitone_core::store::write_atomic(&link, b"new").unwrap();
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read(&real).unwrap(), b"new");
 }
