@@ -124,6 +124,29 @@ impl StemSettings {
         .clamped()
     }
 
+    /// With another engine, and the hop that suits its speed. The window stays,
+    /// unless it is the old engine's default: one that CUDA keeps up with is too
+    /// long for the others at their hops.
+    pub fn with_engine(&self, engine: EngineKind) -> Self {
+        if engine == self.engine {
+            return *self;
+        }
+        let old = Self::defaults(self.engine, self.model);
+        let new = Self::defaults(engine, self.model);
+        let is_default = self.window() == old.window();
+        Self {
+            engine,
+            window_s: if is_default {
+                new.window_s
+            } else {
+                self.window_s
+            },
+            hop_s: new.hop_s,
+            ..*self
+        }
+        .clamped()
+    }
+
     /// Whether anything is removed that the model can tell apart.
     pub fn removes(&self) -> bool {
         let amounts = self.remove.amounts();
@@ -668,6 +691,24 @@ mod tests {
         assert_eq!(of("FL,FR,FC,LFE,RL,RR"), [[0, 1], [4, 5], [2, 2], [3, 3]]);
         assert_eq!(of("AUX0,AUX1,AUX2"), [[0, 1], [2, 2]]);
         assert_eq!(of("FR,FL"), [[1, 0]]);
+    }
+
+    #[test]
+    fn another_engine_brings_its_own_window_and_hop() {
+        let of = |engine| StemSettings::defaults(engine, Model::default());
+        for from in [EngineKind::Cuda, EngineKind::Vulkan, EngineKind::Cpu] {
+            for to in [EngineKind::Cuda, EngineKind::Vulkan, EngineKind::Cpu] {
+                assert_eq!(of(from).with_engine(to), of(to), "{from:?} to {to:?}");
+            }
+        }
+        let chosen = StemSettings {
+            window_s: 3.0,
+            shifts: 2,
+            ..of(EngineKind::Cuda)
+        };
+        let changed = chosen.with_engine(EngineKind::Vulkan);
+        assert_eq!((changed.window_s, changed.shifts), (3.0, 2));
+        assert_eq!(changed.hop_s, of(EngineKind::Vulkan).hop_s);
     }
 
     #[test]

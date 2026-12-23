@@ -64,14 +64,17 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// D129's values.
+    /// The values of D129, and of D178 for CUDA.
     pub fn new(engine: EngineKind, model: Model) -> Self {
         Self {
             engine,
             model,
-            window: 220_500,
+            window: match engine {
+                EngineKind::Cuda => 343_980,
+                EngineKind::Vulkan | EngineKind::Cpu => 220_500,
+            },
             hop_s: match engine {
-                EngineKind::Cuda => 0.25,
+                EngineKind::Cuda => 0.4,
                 EngineKind::Vulkan => 0.5,
                 EngineKind::Cpu => 1.05,
             },
@@ -268,7 +271,7 @@ mod tests {
                 Timing::new(format, &Settings::new(EngineKind::Cuda, Model::SixStems)).unwrap();
             assert_eq!(timing.unit * 44_100, timing.unit_44k * rate as usize);
             assert_eq!((timing.unit % 2, timing.unit_44k % 2), (0, 0));
-            assert!((timing.hop_s() - 0.25).abs() < 0.015, "{rate}");
+            assert!((timing.hop_s() - 0.4).abs() < 0.015, "{rate}");
         }
         assert_eq!(
             Timing::new(
@@ -299,7 +302,7 @@ mod tests {
                 .unwrap()
                 .hop_s()
         };
-        assert!((hop(3) - 0.75).abs() < 0.015);
+        assert!((hop(3) - 1.2).abs() < 0.015);
         let settings = Settings::new(EngineKind::Cpu, Model::SixStems);
         let surround = StreamFormat { pairs: 5, ..FORMAT };
         let timing = Timing::new(surround, &settings).unwrap();

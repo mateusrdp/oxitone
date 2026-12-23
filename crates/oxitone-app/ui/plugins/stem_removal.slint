@@ -326,7 +326,7 @@ export component View inherits VerticalLayout {
 
             Choice {
                 label: "Window";
-                info: "How much music the network looks at in one pass.\n\nLonger separates more cleanly. It costs load, because each pass takes longer, and delay if the hop has to grow with it.\n\nShorter is what makes stem removal lighter. It costs quality: 5 s comes close to 7.8 s, while 3 and 2 s leave clearly more behind.\n\nA change loads the engine again, and the original plays meanwhile.";
+                info: "How much music the network looks at in one pass.\n\nLonger separates more cleanly. It costs load, because each pass takes longer, and delay if the hop has to grow with it.\n\nShorter is what makes stem removal lighter. It costs quality: 7.8 s sounds a little clearer than 5 s, and 3 and 2 s leave clearly more behind.\n\nA change loads the engine again, and the original plays meanwhile.";
                 model: StemRemovalUi.windows;
                 index <=> StemRemovalUi.window;
                 chosen(i) => {

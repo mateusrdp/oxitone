@@ -845,6 +845,7 @@ Each entry records the decision, the alternatives considered and the reason.
 - **Reason:** f16 gives NaN on both GPU engines at every window. Fusion made Vulkan slower. NdArray needs over 20 s and `cpu` over 100 s for a 2 s window.
 
 ## D129: 5 s window and 0.1 s lookahead; the hop follows the engine
+- *Changed for CUDA by D178.*
 - **Decision:** hop 0.25 s for CUDA, 0.5 s for Vulkan and 1.05 s for the CPU with ONNX Runtime, with 70 % of the hop reserved for the pass. The delay is then 0.53, 0.95 and 1.9 s.
 - **Alternatives:** 7.8 s (about 1 dB better, Vulkan's delay grows to about 1.5 s); 3 s (2.5 dB worse; on the CPU the delay falls to about 1.1 s).
 - **Reason:** the shortest delay before quality falls off: a 5 s window loses 3.7 dB on average against offline separation, a 3 s window 6.2 dB. The 99th percentile pass stays below 70 % of the hop on the measured machine.
@@ -1125,3 +1126,15 @@ Window, shifts, hop, lookahead and crossfade are settings (D132). The rest of th
 - **Alternatives:** `cargo-about` or `cargo-deny` (another tool to build in each of three containers, for what 150 lines do); a notices file in the repository (out of date with the next `cargo update`).
 - **Reason:** the MIT, BSD and Apache licences of 463 libraries ask for their notices, and the packages had only two.
 - **Consequence:** building a package needs Python 3.
+
+## D178: a 7.8 s window and a 0.4 s hop by default on CUDA
+- **Decision** (user, after listening): on CUDA both models start with the 7.8 s window and a hop of 0.4 s. Vulkan and the CPU keep D129's values. Changing the engine brings the new engine's window along, unless another than the old engine's default was chosen.
+- **Alternatives:** 5 s everywhere, as D129 had it; 7.8 s on Vulkan too, where a pass takes about 340 ms and the hop would have to be 0.6 to 0.8 s.
+- **Reason:** in almost every comparison the user found 7.8 s more open and clear, and the guitars cleaner, though a little more voice stayed. The hop keeps the share of the card's time that 0.25 s had at 5 s.
+- **Consequence:** the delay on CUDA grows from 603 to 853 ms in stereo and from about 1.9 to 2.9 s in 5.1, and the engine takes about 130 MiB more on the card. Saved profiles keep their values. One listener, one card.
+
+## D179: one slow pass is not "too slow"
+- **Decision** (user): the view calls a hop too slow only from the second slow pass on. Before 100 passes are in, the hop is judged by the second slowest instead of the slowest. The hop on offer follows the same rule.
+- **Alternatives:** waiting for 100 passes, 40 s on CUDA, during which a really slow engine would not be reported; leaving it.
+- **Reason:** in the listening tests the message came twice soon after a start, when a single slow pass was enough for it.
+- **Consequence:** one late hop can be heard as the original for a moment without a message; the log still has it.

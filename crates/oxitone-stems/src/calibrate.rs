@@ -11,8 +11,7 @@ use crate::settings::PASS_SHARE;
 pub struct PassTimes(VecDeque<Duration>);
 
 impl PassTimes {
-    /// About a minute of hops. The 99th percentile of fewer than 100 passes is
-    /// the slowest.
+    /// About a minute of hops.
     const KEPT: usize = 200;
     pub(crate) const ENOUGH: usize = 20;
     /// What a calibration waits for.
@@ -34,15 +33,23 @@ impl PassTimes {
     }
 
     pub fn percentile(&self, share: f64) -> Duration {
-        let mut sorted: Vec<_> = self.0.iter().copied().collect();
-        sorted.sort();
-        let rank = (sorted.len() as f64 * share).ceil() as usize;
-        sorted.get(rank.max(1) - 1).copied().unwrap_or_default()
+        self.ranked((self.0.len() as f64 * share).ceil() as usize)
     }
 
     /// The shortest hop whose 99th percentile pass stays below [`PASS_SHARE`].
+    /// The slowest pass alone never decides, as it would among fewer than 100:
+    /// single slow ones happen while the desktop is in use.
     pub fn shortest_hop_s(&self) -> f64 {
-        self.percentile(0.99).as_secs_f64() / PASS_SHARE
+        let count = self.0.len();
+        let rank = (count as f64 * 0.99).ceil() as usize;
+        self.ranked(rank.min(count.saturating_sub(1))).as_secs_f64() / PASS_SHARE
+    }
+
+    /// The pass at a rank, counted from 1 for the fastest.
+    fn ranked(&self, rank: usize) -> Duration {
+        let mut sorted: Vec<_> = self.0.iter().copied().collect();
+        sorted.sort();
+        sorted.get(rank.max(1) - 1).copied().unwrap_or_default()
     }
 }
 
@@ -60,5 +67,17 @@ mod tests {
         times.add(Duration::from_millis(900));
         // Two slow passes of 101.
         assert!((times.shortest_hop_s() - 0.9 / 0.7).abs() < 1e-9);
+    }
+
+    /// The view called a hop too slow 5 s after a start because of one pass.
+    #[test]
+    fn one_slow_pass_does_not_decide_soon_after_a_start() {
+        let mut times = PassTimes::default();
+        assert_eq!(times.shortest_hop_s(), 0.0);
+        times.add(Duration::from_millis(900));
+        (1..PassTimes::ENOUGH).for_each(|_| times.add(Duration::from_millis(70)));
+        assert!((times.shortest_hop_s() - 0.1).abs() < 1e-9);
+        times.add(Duration::from_millis(800));
+        assert!((times.shortest_hop_s() - 0.8 / 0.7).abs() < 1e-9);
     }
 }
