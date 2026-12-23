@@ -1,10 +1,8 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-
-use oxitone_core::{StateSender, handover};
 
 use crate::calibrate::PassTimes;
 use crate::processor::{Shared, Tap};
@@ -12,14 +10,16 @@ use crate::resample::Blocks;
 use crate::ring::{Ring, load};
 use crate::wake::Wake;
 use crate::{
-    Engine, EngineKind, Error, Hops, Result, STEM_CHANNELS, Separator, Settings, StemProcessor,
-    StreamFormat, Timing,
+    Engine, EngineKind, Error, Hops, Link, Result, STEM_CHANNELS, Separator, Settings,
+    StemProcessor, StreamFormat, Timing,
 };
 
-/// More than the longest delay, and more than the longest window with some hops.
-const INPUT_S: usize = 12;
+/// More than the longest delay, window and hop together.
+const INPUT_S: usize = 21;
 /// Below the desktop and the audio server, which matter more.
 const NICE: i32 = 10;
+/// Threads that the engines start have the same name, unless they get their own.
+const THREAD_NAME: &str = "stems";
 
 /// Hops of a newly loaded Vulkan engine that are not heard. Nvidia's driver
 /// compiles running kernels again, and once, before the 27th hop, that makes
@@ -41,106 +41,153 @@ pub enum Event {
     Running(Timing),
     /// One hop is done, and how long that took.
     Pass(Duration),
-    /// The 99th percentile pass takes more than its share of the hop. The hop
-    /// given is the shortest that this machine keeps up with.
+    /// The 99th percentile pass takes more than its share of the hop. The
+    /// setting of the hop given is the shortest that this machine keeps up with.
     TooSlow { shortest_hop_s: f64 },
-    /// A calibration is done, and these settings are taken into use.
-    Calibrated(Settings),
+    /// `TooSlow` no longer holds.
+    KeepsUp,
+    /// The original was played because stems came too late, this many times
+    /// since the stream's format last changed.
+    Late(u64),
+    /// A calibration is done. The hop is the shortest that this machine keeps
+    /// up with, and is not taken into use by itself.
+    Calibrated { hop_s: f64 },
     /// The original plays until new settings arrive.
     Failed(Error),
+    /// The engine and its memory are freed.
+    Released,
+}
+
+/// What the control side wants, and the way to the audio thread.
+#[derive(Default)]
+struct Desk {
+    /// Counts the changes, so that the worker never answers an old one.
+    generation: u64,
+    /// `None` is off.
+    settings: Option<Settings>,
+    link: Option<Link>,
+    /// The engine whose stems the audio thread hears or waits for.
+    running: Option<(EngineKind, usize)>,
 }
 
 struct Control {
-    settings: Mutex<Option<Settings>>,
+    desk: Mutex<Desk>,
     calibrate: AtomicBool,
     quit: AtomicBool,
 }
 
-/// The control side of one stream.
+/// The control side. It owns the worker and with it the one engine, which stays
+/// loaded while streams come and go.
 pub struct StemRemover {
-    format: StreamFormat,
-    shared: Arc<Shared>,
     control: Arc<Control>,
     wake: Arc<Wake>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl StemRemover {
-    /// Starts the worker, which loads the engine in the background. The
-    /// original plays, already delayed, until it is ready.
+    /// Starts the worker, which has nothing to do yet.
+    pub fn spawn(loader: Loader, events: impl FnMut(Event) + Send + 'static) -> Result<Self> {
+        let wake = Arc::new(Wake::new()?);
+        let control = Arc::new(Control {
+            desk: Mutex::default(),
+            calibrate: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+        });
+        let (worker_wake, worker_control) = (wake.clone(), control.clone());
+        // Engines cannot move between threads, so the worker is made on its own.
+        let run = move || {
+            let worker = Worker {
+                wake: worker_wake,
+                control: worker_control,
+                loader,
+                events: Box::new(events),
+                seen: 0,
+                engine: None,
+                stream: None,
+                calibrating: false,
+                settling: 0,
+                late: 0,
+            };
+            worker.run();
+        };
+        let thread = std::thread::Builder::new()
+            .name(THREAD_NAME.into())
+            .spawn(run)?;
+        Ok(Self {
+            control,
+            wake,
+            thread: Some(thread),
+        })
+    }
+
+    /// Starts the worker for one stream of stereo or mono.
     pub fn new(
         format: StreamFormat,
         settings: Settings,
         loader: Loader,
         events: impl FnMut(Event) + Send + 'static,
     ) -> Result<(Self, StemProcessor)> {
-        let timing = Timing::new(format, &settings)?;
-        let rate = format.rate as usize;
-        let capacity = (INPUT_S * rate).next_power_of_two();
-        // The silence before the first frame can be read like any other audio.
-        let input = Arc::new(Ring::new(2, capacity, capacity as u64));
-        let wake = Arc::new(Wake::new()?);
-        let shared = Arc::new(Shared {
-            amounts: Default::default(),
-            delay: AtomicU64::new(timing.delay() as u64),
-            late: AtomicU64::new(0),
-            slack: AtomicI64::new(i64::MAX),
-        });
-        let control = Arc::new(Control {
-            settings: Mutex::new(Some(settings)),
-            calibrate: AtomicBool::new(false),
-            quit: AtomicBool::new(false),
-        });
-        let (sender, receiver) = handover();
-        let processor = StemProcessor::new(
-            input.clone(),
-            wake.clone(),
-            shared.clone(),
-            receiver,
-            &timing,
-        );
-        let (worker_wake, worker_control) = (wake.clone(), control.clone());
-        // Engines cannot move between threads, so the worker is made on its own.
-        let run = move || {
-            let worker = Worker {
-                format,
-                input,
-                wake: worker_wake,
-                control: worker_control,
-                taps: sender,
-                loader,
-                events: Box::new(events),
-                engine: None,
-                stream: None,
-                calibrating: false,
-                settling: 0,
-            };
-            worker.run();
-        };
-        let thread = std::thread::Builder::new()
-            .name("stems".into())
-            .spawn(run)?;
-        let remover = Self {
-            format,
-            shared,
-            control,
-            wake,
-            thread: Some(thread),
-        };
+        let (processor, link) = StemProcessor::new(format, 2, &[[0, 1]]);
+        let remover = Self::spawn(loader, events)?;
+        remover.update(Some(link), Some(settings))?;
         Ok((remover, processor))
     }
 
-    /// Checks the settings and hands them to the worker. The old ones stay in
-    /// use until the new ones are ready, unless the engine or window changes:
-    /// then the original plays meanwhile.
-    pub fn set_settings(&self, settings: Settings) -> Result<Timing> {
-        let timing = Timing::new(self.format, &settings)?;
-        *lock(&self.control.settings) = Some(settings);
+    /// Changes the stream, the settings or both. Without settings, the engine
+    /// is freed and the original plays without a delay.
+    ///
+    /// The old settings stay in use until the new ones are ready, unless the
+    /// stream, engine or window changes: then the original plays meanwhile, at
+    /// the new delay. The same settings again load an engine that failed.
+    pub fn update(&self, link: Option<Link>, settings: Option<Settings>) -> Result<Option<Timing>> {
+        let mut desk = self.control.desk();
+        let Some(format) = link.as_ref().or(desk.link.as_ref()).map(|link| link.format) else {
+            return Err(Error::Engine("there is no stream".into()));
+        };
+        let timing = settings.map(|s| Timing::new(format, &s)).transpose()?;
+        desk.generation += 1;
+        desk.settings = settings;
+        if link.is_some() {
+            desk.link = link;
+            desk.running = None;
+        }
+        let engine = settings.map(|settings| (settings.engine, settings.window));
+        let mut original = desk.running != engine;
+        if original {
+            desk.running = None;
+        }
+        if let Some(link) = &mut desk.link {
+            match timing {
+                None if link.input.take().is_some() => {
+                    link.taps
+                        .send(Box::new(Tap::bypass(Some(self.wake.clone()))));
+                }
+                None => {}
+                Some(timing) => {
+                    let input = link.input.get_or_insert_with(|| {
+                        original = true;
+                        let capacity = (INPUT_S * format.rate as usize).next_power_of_two();
+                        // The silence before the first frame can be read like any other audio.
+                        Arc::new(Ring::new(2 * format.pairs, capacity, capacity as u64))
+                    });
+                    if original {
+                        let tap = Tap::original(&timing, input.clone(), self.wake.clone());
+                        link.taps.send(Box::new(tap));
+                    }
+                }
+            }
+        }
+        drop(desk);
         self.wake.wake();
         Ok(timing)
     }
 
-    /// Times the next 100 passes, then changes to the shortest hop this machine
+    /// Checks the settings and hands them to the worker.
+    pub fn set_settings(&self, settings: Settings) -> Result<Option<Timing>> {
+        self.update(None, Some(settings))
+    }
+
+    /// Times the next 100 passes, then reports the shortest hop this machine
     /// keeps up with. The passes are those of the stream, because on their own,
     /// without the pauses between hops, they are faster. New settings cancel it.
     pub fn calibrate(&self) {
@@ -148,30 +195,37 @@ impl StemRemover {
         self.wake.wake();
     }
 
-    /// How much of a stem is removed, from 0 to 1. Takes effect at once, as a
-    /// short ramp.
+    /// How much of a stem is removed from every channel, from 0 to 1.
     pub fn set_amount(&self, stem: usize, amount: f32) {
-        let amount = if amount.is_nan() {
-            0.0
-        } else {
-            amount.clamp(0.0, 1.0)
-        };
-        self.shared.amounts[stem].store(amount.to_bits(), Ordering::Relaxed);
+        if let Some(link) = &self.control.desk().link {
+            let amounts = link.amounts();
+            (0..link.shared.amounts.len()).for_each(|channel| amounts.set(channel, stem, amount));
+        }
+    }
+
+    fn shared<T>(&self, read: impl FnOnce(&Shared) -> T) -> Option<T> {
+        self.control
+            .desk()
+            .link
+            .as_ref()
+            .map(|link| read(&link.shared))
     }
 
     /// The delay in use, in frames.
     pub fn delay(&self) -> usize {
-        self.shared.delay.load(Ordering::Relaxed) as usize
+        self.shared(|shared| shared.delay.load(Ordering::Relaxed) as usize)
+            .unwrap_or_default()
     }
 
     /// How often the original was played because stems came too late.
     pub fn late_hops(&self) -> u64 {
-        self.shared.late.load(Ordering::Relaxed)
+        self.shared(|shared| shared.late.load(Ordering::Relaxed))
+            .unwrap_or_default()
     }
 
     /// The closest finished stems came to being late, in frames, since the last call.
     pub fn take_least_slack(&self) -> Option<i64> {
-        let slack = self.shared.slack.swap(i64::MAX, Ordering::Relaxed);
+        let slack = self.shared(|shared| shared.slack.swap(i64::MAX, Ordering::Relaxed))?;
         (slack != i64::MAX).then_some(slack)
     }
 
@@ -196,6 +250,15 @@ impl Drop for StemRemover {
     }
 }
 
+/// Whether the calling thread is the worker or one that an engine started. A
+/// panic there is caught or ends only the engine, so the program can go on.
+pub fn is_engine_thread() -> bool {
+    let mut name = [0u8; 16];
+    // SAFETY: writes at most 16 bytes, the terminating zero included.
+    unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
+    name.starts_with(THREAD_NAME.as_bytes()) && name[THREAD_NAME.len()] == 0
+}
+
 struct LoadedEngine {
     kind: EngineKind,
     window: usize,
@@ -203,18 +266,28 @@ struct LoadedEngine {
 }
 
 struct Worker {
-    format: StreamFormat,
-    input: Arc<Ring>,
     wake: Arc<Wake>,
     control: Arc<Control>,
-    taps: StateSender<Tap>,
     loader: Loader,
     events: Box<dyn FnMut(Event) + Send>,
+    /// The generation last looked at.
+    seen: u64,
     engine: Option<LoadedEngine>,
     stream: Option<Stream>,
     calibrating: bool,
     /// Hops left before the stream is heard.
     settling: usize,
+    late: u64,
+}
+
+impl Control {
+    fn desk(&self) -> MutexGuard<'_, Desk> {
+        self.desk.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn quits(&self) -> bool {
+        self.quit.load(Ordering::Acquire)
+    }
 }
 
 impl Worker {
@@ -222,24 +295,36 @@ impl Worker {
         // SAFETY: plain system call; on Linux it affects this thread, and the
         // threads that the engine starts from it.
         unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, NICE) };
-        while !self.control.quit.load(Ordering::Acquire) {
+        while !self.control.quits() {
             // Burn panics on lost devices and full memory.
             let step = catch_unwind(AssertUnwindSafe(|| self.step()));
             let failure = match step {
                 Ok(result) => result.err(),
-                Err(panic) => Some(Error::Engine(panic_text(&*panic))),
+                Err(panic) => Some(Error::from_panic(&panic_text(&*panic))),
             };
             if let Some(error) = failure {
                 self.stream = None;
-                let engine = self.engine.take();
-                let _ = catch_unwind(AssertUnwindSafe(|| drop(engine)));
+                self.unload();
+                self.play_original();
                 (self.events)(Event::Failed(error));
             }
-            self.taps.collect();
-            if lock(&self.control.settings).is_none() {
+            let mut desk = self.control.desk();
+            if let Some(link) = &mut desk.link {
+                link.taps.collect();
+            }
+            let waits = desk.generation == self.seen;
+            drop(desk);
+            if waits {
                 self.wake.wait();
             }
         }
+        self.unload();
+    }
+
+    /// Freeing an engine can panic as well, if its device is gone.
+    fn unload(&mut self) {
+        let engine = self.engine.take();
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(engine)));
     }
 
     fn step(&mut self) -> Result<()> {
@@ -253,19 +338,40 @@ impl Worker {
         // What is due comes next, so that a change does not make it late.
         self.hops()?;
         self.finish_calibration();
-        let Some(settings) = lock(&self.control.settings).take() else {
+
+        let desk = self.control.desk();
+        if desk.generation == self.seen {
+            return Ok(());
+        }
+        self.seen = desk.generation;
+        let settings = desk.settings;
+        let link = desk.link.as_ref();
+        let source = link.and_then(|link| {
+            let input = link.input.clone()?;
+            Some((link.format, input, link.shared.clone()))
+        });
+        drop(desk);
+        self.calibrating = false;
+        let (Some(settings), Some((format, input, shared))) = (settings, source) else {
+            self.stream = None;
+            if self.engine.is_some() {
+                self.unload();
+                // glibc keeps hundreds of megabytes of what an engine freed.
+                #[cfg(target_env = "gnu")]
+                // SAFETY: may be called at any time from any thread.
+                unsafe {
+                    libc::malloc_trim(0)
+                };
+                (self.events)(Event::Released);
+            }
             return Ok(());
         };
-        let timing = Timing::new(self.format, &settings)?;
+        let timing = Timing::new(format, &settings)?;
         let loaded = |e: &LoadedEngine| (e.kind, e.window) == (settings.engine, settings.window);
         if !self.engine.as_ref().is_some_and(loaded) {
-            if let Some(old) = self.stream.take() {
-                // Back to the original before the old stems run out.
-                let original = Tap::new(&old.timing, None, u64::MAX);
-                self.taps.send(Box::new(original));
-            }
+            self.stream = None;
             // First, because two engines may not fit on the card.
-            self.engine = None;
+            self.unload();
             (self.events)(Event::Loading(settings.engine));
             self.engine = Some(LoadedEngine {
                 kind: settings.engine,
@@ -276,12 +382,33 @@ impl Worker {
                 EngineKind::Vulkan => VULKAN_SETTLING,
                 EngineKind::Cuda | EngineKind::Cpu => 0,
             };
-            if lock(&self.control.settings).is_some() || self.control.quit.load(Ordering::Acquire) {
+            if self.control.desk().generation != self.seen || self.control.quits() {
                 return Ok(());
             }
         }
-        self.calibrating = false;
-        self.start(timing, settings)
+        self.late = shared.late.load(Ordering::Relaxed);
+        self.start(Source { input, shared }, timing, settings)
+    }
+
+    /// Before the old stems run out, unless something newer is wanted already.
+    fn play_original(&mut self) {
+        let mut desk = self.control.desk();
+        if desk.generation != self.seen {
+            return;
+        }
+        desk.running = None;
+        let Desk {
+            settings: Some(settings),
+            link: Some(link),
+            ..
+        } = &mut *desk
+        else {
+            return;
+        };
+        if let (Ok(timing), Some(input)) = (Timing::new(link.format, settings), &link.input) {
+            let tap = Tap::original(&timing, input.clone(), self.wake.clone());
+            link.taps.send(Box::new(tap));
+        }
     }
 
     fn finish_calibration(&mut self) {
@@ -291,21 +418,15 @@ impl Worker {
         if self.calibrating && stream.times.len() >= PassTimes::CALIBRATION {
             self.calibrating = false;
             let hop_s = stream.timing.hop_from(stream.times.shortest_hop_s());
-            let settings = Settings {
-                hop_s,
-                ..stream.settings
-            };
-            (self.events)(Event::Calibrated(settings));
-            // Settings from the user that came meanwhile matter more.
-            lock(&self.control.settings).get_or_insert(settings);
+            (self.events)(Event::Calibrated { hop_s });
         }
     }
 
-    fn start(&mut self, timing: Timing, settings: Settings) -> Result<()> {
+    fn start(&mut self, source: Source, timing: Timing, settings: Settings) -> Result<()> {
         let Some(engine) = &mut self.engine else {
             return Ok(());
         };
-        let stream = Stream::start(&self.input, timing, settings, &mut engine.separator)?;
+        let stream = Stream::start(source, timing, settings, &mut engine.separator)?;
         self.stream = Some(stream);
         self.connect();
         Ok(())
@@ -314,12 +435,22 @@ impl Worker {
     /// Hands the stream to the audio thread. While it settles, the audio thread
     /// wakes the worker for it but plays the original.
     fn connect(&mut self) {
-        let Some(stream) = &mut self.stream else {
+        let Some(stream) = &self.stream else {
             return;
         };
+        let mut desk = self.control.desk();
+        if desk.generation != self.seen {
+            return;
+        }
+        desk.running = Some((stream.settings.engine, stream.settings.window));
         let stems = (self.settling == 0).then(|| stream.stems.clone());
-        let tap = Tap::new(&stream.timing, stems, stream.next_wake());
-        self.taps.send(Box::new(tap));
+        let input = stream.source.input.clone();
+        let tap = Tap::original(&stream.timing, input, self.wake.clone());
+        if let Some(link) = &mut desk.link {
+            let tap = tap.with_stems(stems, stream.next_wake());
+            link.taps.send(Box::new(tap));
+        }
+        drop(desk);
         (self.events)(match self.settling {
             0 => Event::Running(stream.timing),
             _ => Event::Settling(stream.timing),
@@ -331,7 +462,7 @@ impl Worker {
             return Ok(());
         };
         let start = Instant::now();
-        match stream.advance(&self.input, &mut engine.separator)? {
+        match stream.advance(&mut engine.separator)? {
             Progress::Nothing => {}
             Progress::Done => {
                 let time = start.elapsed();
@@ -346,16 +477,29 @@ impl Worker {
                     }
                     return Ok(());
                 }
-                let shortest_hop_s = stream.times.shortest_hop_s();
-                let slow = stream.times.len() >= PassTimes::ENOUGH && shortest_hop_s > hop_s;
-                if slow && !stream.slow {
-                    (self.events)(Event::TooSlow { shortest_hop_s });
+                let late = stream.source.shared.late.load(Ordering::Relaxed);
+                if late > self.late {
+                    (self.events)(Event::Late(late));
+                }
+                self.late = late;
+                let shortest = stream.times.shortest_hop_s();
+                let slow = stream.times.len() >= PassTimes::ENOUGH && shortest > hop_s;
+                if slow != stream.slow {
+                    (self.events)(match slow {
+                        true => Event::TooSlow {
+                            // Longer pauses let the card clock down, and passes
+                            // then take up to 10 % longer.
+                            shortest_hop_s: stream.timing.hop_from(1.1 * shortest),
+                        },
+                        false => Event::KeepsUp,
+                    });
                 }
                 stream.slow = slow;
             }
             Progress::TooFarBehind => {
+                let source = stream.source.clone();
                 let (timing, settings) = (stream.timing, stream.settings);
-                self.start(timing, settings)?;
+                self.start(source, timing, settings)?;
             }
         }
         Ok(())
@@ -368,13 +512,22 @@ enum Progress {
     TooFarBehind,
 }
 
+/// Where a stream's audio comes from.
+#[derive(Clone)]
+struct Source {
+    input: Arc<Ring>,
+    shared: Arc<Shared>,
+}
+
 /// The worker's side of one set of settings.
 struct Stream {
+    source: Source,
     timing: Timing,
     settings: Settings,
     down: Blocks,
     up: Blocks,
-    hops: Hops,
+    /// One for each pair of channels.
+    hops: Vec<Hops>,
     stems: Arc<Ring>,
     /// Input position up to which audio was taken.
     position: u64,
@@ -386,30 +539,32 @@ impl Stream {
     /// Fills the window from the audio already heard, so that the stems of the
     /// whole delay are ready before the audio thread switches over.
     fn start(
-        input: &Ring,
+        source: Source,
         timing: Timing,
         settings: Settings,
         separator: &mut Separator<Box<dyn Engine>>,
     ) -> Result<Self> {
-        let unit = timing.unit;
+        let (unit, pairs) = (timing.unit, timing.pairs);
         // One unit more, for the resampler to settle.
         let units = timing.window.div_ceil(timing.unit_44k) + 1;
-        let end = input.end();
+        let end = source.input.end();
         let run = (timing.delay().div_ceil(unit) + 2).min(timing.longest_run());
         let first = end - ((run + timing.lookahead_units) * unit + timing.resampling) as u64;
         let capacity = 2 * (timing.delay() + timing.hop()) + (run + 1) * unit;
+        let stem_channels = pairs * STEM_CHANNELS;
         let mut stream = Self {
+            source,
             timing,
             settings,
-            down: Blocks::new(unit, timing.unit_44k, 2)?,
-            up: Blocks::new(timing.unit_44k, unit, STEM_CHANNELS)?,
-            hops: Hops::new(&timing),
-            stems: Arc::new(Ring::new(STEM_CHANNELS, capacity, first)),
+            down: Blocks::new(unit, timing.unit_44k, 2 * pairs)?,
+            up: Blocks::new(timing.unit_44k, unit, stem_channels)?,
+            hops: (0..pairs).map(|_| Hops::new(&timing)).collect(),
+            stems: Arc::new(Ring::new(stem_channels, capacity, first)),
             position: end - (units * unit) as u64,
             times: PassTimes::default(),
             slow: false,
         };
-        stream.pass(input, separator, units, run)?;
+        stream.pass(separator, units, run)?;
         Ok(stream)
     }
 
@@ -417,18 +572,14 @@ impl Stream {
         self.position + self.timing.hop() as u64
     }
 
-    fn advance(
-        &mut self,
-        input: &Ring,
-        separator: &mut Separator<Box<dyn Engine>>,
-    ) -> Result<Progress> {
-        let hops = (input.end() - self.position) as usize / self.timing.hop();
+    fn advance(&mut self, separator: &mut Separator<Box<dyn Engine>>) -> Result<Progress> {
+        let hops = (self.source.input.end() - self.position) as usize / self.timing.hop();
         // Hops that were missed are caught up with in one pass.
         let units = hops * self.timing.hop_units;
         if units == 0 {
             return Ok(Progress::Nothing);
         }
-        if units > self.timing.longest_run() || !self.pass(input, separator, units, units)? {
+        if units > self.timing.longest_run() || !self.pass(separator, units, units)? {
             return Ok(Progress::TooFarBehind);
         }
         Ok(Progress::Done)
@@ -438,11 +589,12 @@ impl Stream {
     /// if the input was already gone.
     fn pass(
         &mut self,
-        input: &Ring,
         separator: &mut Separator<Box<dyn Engine>>,
         units: usize,
         run: usize,
     ) -> Result<bool> {
+        let input = &self.source.input;
+        let pairs = self.timing.pairs;
         let frames = units * self.timing.unit;
         let end = self.position + frames as u64;
         let audio: Vec<f32> = (self.position..end)
@@ -453,21 +605,29 @@ impl Stream {
             return Ok(false);
         }
         self.position = end;
-        let mut audio_44k = Vec::with_capacity(units * self.timing.unit_44k * 2);
+        let mut audio_44k = Vec::with_capacity(units * self.timing.unit_44k * 2 * pairs);
         self.down.process(&audio, &mut audio_44k)?;
         let run_44k = run * self.timing.unit_44k;
-        let stems_44k = self.hops.advance(separator, &audio_44k, run_44k)?;
-        let mut stems = Vec::with_capacity(run * self.timing.unit * STEM_CHANNELS);
+        let channels = pairs * STEM_CHANNELS;
+        let mut stems_44k = vec![0.0; run_44k * channels];
+        for (pair, hops) in self.hops.iter_mut().enumerate() {
+            let frames = audio_44k.chunks_exact(2 * pairs);
+            let audio: Vec<f32> = frames
+                .flat_map(|frame| [frame[2 * pair], frame[2 * pair + 1]])
+                .collect();
+            let stems = hops.advance(separator, &audio, run_44k)?;
+            let stems = stems.as_chunks::<STEM_CHANNELS>().0;
+            for (all, stems) in stems_44k.chunks_exact_mut(channels).zip(stems) {
+                all[pair * STEM_CHANNELS..][..STEM_CHANNELS].copy_from_slice(stems);
+            }
+        }
+        let mut stems = Vec::with_capacity(run * self.timing.unit * channels);
         self.up.process(&stems_44k, &mut stems)?;
         self.stems.write(run * self.timing.unit, |frame, channel| {
-            stems[frame * STEM_CHANNELS + channel]
+            stems[frame * channels + channel]
         });
         Ok(true)
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(crate) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {

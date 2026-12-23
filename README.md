@@ -17,6 +17,7 @@ Done:
 - Click-free parameter changes through a 10 ms crossfade.
 - PipeWire output pipeline: apps → virtual sink "OxiTone Output" → one N-channel `pw_filter` running Graphic EQ → Parametric EQ → the active device. It handles any channel layout the device exposes and follows device changes, hotplug and unplugged jacks.
 - PipeWire input pipeline (off until turned on): the capture device → its own chain → virtual source "OxiTone Input", which becomes the default source so apps record the processed microphone. Neither pipeline ever uses OxiTone's own nodes or a sink monitor as its device, so they cannot feed each other.
+- Stem removal for playing along: takes vocals, drums, bass, guitar, piano or the rest out of what is playing, with the neural network HTDemucs on the graphics card (Vulkan or CUDA) or the CPU. It delays the audio by half a second to two seconds, is off until turned on, and downloads its model (55 MB, licence unclear and probably non-commercial) on a click. Tested on one Nvidia card only; AMD and Intel cards are untested.
 - Noise reduction for the microphone with RNNoise 0.2, built in and off until turned on.
 - A plugin registry: a new plugin needs only its implementation plus one registration line. Each plugin can be bypassed without clicks, and the plugins can be dragged into any order (saved per profile, switched without clicks).
 - Channel groups: settings are linked across all channels by default and can be split by speaker role (front, centre, LFE, surrounds, rears) or into individual channels.
@@ -81,7 +82,7 @@ chmod +x OxiTone-*-x86_64.AppImage
 ./OxiTone-*-x86_64.AppImage
 ```
 
-It needs glibc 2.34 or newer and the system's PipeWire 1.0 or newer: for example RHEL/AlmaLinux/Rocky 9.4+, Ubuntu 24.04+, Debian 13+ and Fedora 40+. It bundles nothing that has to match the system (PipeWire, graphics drivers, X11 or Wayland), so it uses the system's. "Start at login" starts the AppImage file from where it is, so keep it in one place (for example `~/Applications`). AppImageUpdate and AppImageLauncher can update it in place from the GitHub releases.
+It needs glibc 2.34 or newer and the system's PipeWire 1.0 or newer: for example RHEL/AlmaLinux/Rocky 9.4+, Ubuntu 24.04+, Debian 13+ and Fedora 40+. It needs no CUDA, Vulkan or ONNX Runtime to be installed. It bundles nothing that has to match the system (PipeWire, graphics drivers, X11 or Wayland), so it uses the system's. "Start at login" starts the AppImage file from where it is, so keep it in one place (for example `~/Applications`). AppImageUpdate and AppImageLauncher can update it in place from the GitHub releases.
 
 ## Building
 

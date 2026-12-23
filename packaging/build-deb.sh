@@ -12,5 +12,6 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 [[ $# -eq 0 ]] || packaging/set-version.sh "$1"
 
+packaging/fetch-onnxruntime.sh
 cargo deb -p oxitone-app --output dist/
 ls dist/*.deb

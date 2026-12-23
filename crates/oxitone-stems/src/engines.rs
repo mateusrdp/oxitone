@@ -13,6 +13,8 @@ pub struct Engines {
     /// Keeps tuning results and compiled kernels. Without them the first pass
     /// takes minutes. The first engine loaded in a process decides.
     pub cache: PathBuf,
+    /// `libonnxruntime.so`. `ORT_DYLIB_PATH` comes first.
+    pub onnx_runtime: Option<PathBuf>,
 }
 
 impl Engines {
@@ -47,6 +49,7 @@ impl Engines {
                 &self.weights()?,
                 window,
                 physical_cores(),
+                self.onnx_runtime.as_deref(),
             )?)),
             #[allow(unreachable_patterns, reason = "depends on the features")]
             _ => Err(Error::Engine(format!(
@@ -57,8 +60,10 @@ impl Engines {
 
     #[allow(dead_code, reason = "unused without an engine")]
     fn weights(&self) -> Result<Vec<u8>> {
-        std::fs::read(&self.weights)
-            .map_err(|e| Error::Weights(format!("{}: {e}", self.weights.display())))
+        std::fs::read(&self.weights).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Error::NoModel,
+            _ => Error::Weights(format!("{}: {e}", self.weights.display())),
+        })
     }
 }
 
@@ -194,7 +199,7 @@ mod gpu {
         });
         match found {
             true => Ok(device),
-            false => Err(Error::Engine("there is no GPU with Vulkan".into())),
+            false => Err(Error::NoCard("a graphics card with a Vulkan driver")),
         }
     }
 }

@@ -23,6 +23,11 @@ pub trait Processor: Send {
     /// same length.
     fn process(&mut self, buffers: &mut [&mut [f32]]);
 
+    /// Announces that the chain this one replaces keeps running for a while,
+    /// ahead of this one in every block, until this one has faded in. Called
+    /// on the audio thread.
+    fn begin_overlap(&mut self) {}
+
     /// Delay the processor adds to the signal, in frames at its sample
     /// rate, with the state it has now. Zero (the default) for processors
     /// that add none, and for a plugin while it is bypassed.
@@ -137,6 +142,7 @@ impl Chain {
         match self.fade_in.as_deref_mut() {
             Some(fade) if compatible && fade.previous.is_none() && fade.pos == 0 => {
                 fade.previous = Some(previous);
+                self.processors.iter_mut().for_each(|p| p.begin_overlap());
                 None
             }
             _ => Some(previous),

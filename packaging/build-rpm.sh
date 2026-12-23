@@ -13,6 +13,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 [[ $# -eq 0 ]] || packaging/set-version.sh "$1"
 
+packaging/fetch-onnxruntime.sh
 cargo build --release -p oxitone-app
 mkdir -p dist
 # RPM versions cannot contain "-"; "~" sorts a pre-release before its release.

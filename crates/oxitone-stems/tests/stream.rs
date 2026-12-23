@@ -165,8 +165,16 @@ impl Player {
 }
 
 fn format(rate: u32, max_block: usize) -> StreamFormat {
-    StreamFormat { rate, max_block }
+    StreamFormat {
+        rate,
+        max_block,
+        pairs: 1,
+    }
 }
+
+/// The original plays without a delay until enough was heard to fill it, in
+/// whole blocks. Then comes the change, 50 ms at up to 96 kHz.
+const FILLED: usize = 2 * 1024 + 4800;
 
 /// Short windows keep the transforms cheap.
 fn quick() -> Settings {
@@ -233,10 +241,10 @@ fn silent_stems_leave_the_input_delayed_by_exactly_the_reported_latency() {
         assert_eq!(delay, player.timing.delay());
         assert_eq!(delay, player.processor.delay());
         for (i, out) in out.iter().enumerate() {
-            let expected = if i < delay {
-                [0.0; 2]
-            } else {
-                noise(i - delay)
+            let expected = match i {
+                _ if i < delay => noise(i),
+                _ if i < delay + FILLED => continue,
+                _ => noise(i - delay),
             };
             assert_eq!(*out, expected, "{rate} Hz, frame {i}");
         }
@@ -450,9 +458,10 @@ fn a_failing_engine_leaves_the_original_and_new_settings_recover() {
         })
         .unwrap();
     assert_eq!(failure(&player), "engine: device lost");
-    let delay = player.remover.delay();
-    let out = player.play(&noise, 1.0);
-    assert!((delay..out.len()).all(|i| out[i] == noise(i - delay)));
+    let delay = Timing::new(player.format, &quick()).unwrap().delay();
+    let out = player.play(&noise, 1.5);
+    assert_eq!(player.remover.delay(), delay);
+    assert!((delay + FILLED..out.len()).all(|i| out[i] == noise(i - delay)));
 
     player.change(Settings {
         engine: EngineKind::Cpu,
@@ -478,12 +487,13 @@ fn a_calibration_changes_to_the_hop_that_the_machine_allows() {
     // The 100th pass ends it.
     player.due = usize::MAX;
     player.play(&tone, before);
-    let settings = loop {
-        if let Event::Calibrated(settings) = player.event() {
-            break settings;
+    let hop_s = loop {
+        if let Event::Calibrated { hop_s } = player.event() {
+            break hop_s;
         }
     };
-    player.wait_until_running();
+    let settings = Settings { hop_s, ..settings };
+    player.change(settings);
     assert!((player.timing.hop_s() - settings.hop_s).abs() < 1e-9);
     assert!(player.timing.hop_s() < before, "{settings:?}");
     player.play(&tone, 1.0);

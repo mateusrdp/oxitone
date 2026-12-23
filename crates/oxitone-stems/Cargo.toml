@@ -1,10 +1,10 @@
 [package]
 name = "oxitone-stems"
 description = "Stem separation with HTDemucs for OxiTone"
-version = "0.1.0"
-edition = "2024"
-license = "GPL-3.0-or-later"
-repository = "https://github.com/mateusrdp/oxitone"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
 # Burn 0.20 needs 1.89 and ort 1.92.
 rust-version = "1.92"
@@ -15,10 +15,13 @@ demucs-core = { git = "https://github.com/nikhilunni/demucs-rs", rev = "9f156d08
 clap = { version = "4", features = ["derive"] }
 half = "2"
 safetensors = "0.5"
-thiserror = "2"
+thiserror.workspace = true
 libc = "0.2"
 # The hand-over of state to the audio thread.
-oxitone-core = { path = "../oxitone-core" }
+oxitone-core.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 rubato = { version = "5.1", default-features = false, features = ["fft_resampler"] }
 # Loads libonnxruntime at run time: the crate's own download is not used.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"], optional = true }
@@ -46,24 +49,5 @@ default-features = false
 features = ["multi-threads"]
 optional = true
 
-[lints.clippy]
-all = { level = "warn", priority = -1 }
-
-# The transforms take a second per pass without it.
-[profile.dev]
-opt-level = 2
-
-[profile.release]
-lto = true
-codegen-units = 1
-
-# burn-cubecl 0.20.1 without its faulty matmul (D127). The app needs the same
-# lines in its own workspace, because a dependency's patches are ignored.
-[patch.crates-io]
-burn-cubecl = { path = "vendor/burn-cubecl" }
-cubecl-wgpu = { path = "vendor/cubecl-wgpu" }
-# Never built; the real one locks a vulnerable `zip` (D145).
-burn-candle = { path = "vendor/burn-candle" }
-
-# Kept out of the app's workspace.
-[workspace]
+[lints]
+workspace = true

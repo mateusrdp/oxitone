@@ -1,0 +1,4 @@
+# `cudarc` 0.18 knows CUDA up to 13.1 and stops the build if it finds a newer
+# toolkit. What it builds also runs with newer ones.
+[env]
+CUDARC_CUDA_VERSION = "13010"

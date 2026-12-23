@@ -1,4 +1,5 @@
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use flate2::read::GzDecoder;
@@ -11,8 +12,7 @@ use crate::{Engine, Error, FREQ_BINS, Result, Spectrum, TRAINED_WINDOW, frames_f
 /// `ort` allows one environment per process, even after the first is dropped.
 static ENVIRONMENT: Mutex<Option<Environment>> = Mutex::new(None);
 
-/// Runs the network on ONNX Runtime's CPU provider. `ORT_DYLIB_PATH` names the
-/// runtime library.
+/// Runs the network on ONNX Runtime's CPU provider.
 pub struct OnnxEngine {
     session: Session,
 }
@@ -20,13 +20,13 @@ pub struct OnnxEngine {
 impl OnnxEngine {
     /// `file` is the upstream safetensors file. The networks written by
     /// `tools/export_onnx.py` hold no weights and refer to them by position.
-    pub fn new(file: &[u8], window: usize, threads: usize) -> Result<Self> {
+    pub fn new(file: &[u8], window: usize, threads: usize, library: Option<&Path>) -> Result<Self> {
         let network = network(window)
             .ok_or_else(|| Error::Engine(format!("no network for a window of {window} frames")))?;
         let mut graph = Vec::new();
         GzDecoder::new(network).read_to_end(&mut graph)?;
         let weights: Arc<[u8]> = weights::as_f32(file)?.into();
-        let environment = shared_environment()?;
+        let environment = shared_environment(library)?;
         let session = Session::builder(&environment)
             .map_err(engine_error)?
             .with_intra_threads(threads)
@@ -75,10 +75,17 @@ impl Engine for OnnxEngine {
     }
 }
 
-fn shared_environment() -> Result<Environment> {
+/// `ORT_DYLIB_PATH` names another library than `library`.
+fn shared_environment(library: Option<&Path>) -> Result<Environment> {
     let mut shared = ENVIRONMENT.lock().map_err(engine_error)?;
     if shared.is_none() {
-        *shared = Some(environment::init().build().map_err(engine_error)?);
+        let chosen = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
+        let library = chosen.as_deref().or(library);
+        let library = library.ok_or_else(|| Error::NoOnnxRuntime(String::new()))?;
+        // `ort` panics later on if this fails, so its error matters here.
+        let builder =
+            environment::init_from(library).map_err(|e| Error::NoOnnxRuntime(format!(": {e}")))?;
+        *shared = Some(builder.build().map_err(engine_error)?);
     }
     shared
         .clone()

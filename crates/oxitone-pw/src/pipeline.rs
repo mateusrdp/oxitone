@@ -763,6 +763,9 @@ impl Pipeline {
             self.retire_chain(graph);
         } else if self.removed_filter.is_none() {
             self.virtual_node = None;
+            if !self.enabled {
+                self.controller.release();
+            }
         }
     }
 

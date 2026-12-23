@@ -83,6 +83,7 @@ fn main() -> Result<()> {
     let engines = Engines {
         weights: args.weights.clone(),
         cache,
+        onnx_runtime: None,
     };
     match &args.command {
         Task::Compare { references } => compare(&args, references),
@@ -120,6 +121,7 @@ fn engine(args: &Args, window: usize) -> Result<Box<dyn Engine>> {
             &read(&args.weights)?,
             window,
             args.threads,
+            None,
         )?)),
         (engine, precision) => Err(Error::Engine(format!(
             "{engine:?} with {precision:?} is not in this build (window {window})"
