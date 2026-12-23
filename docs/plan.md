@@ -27,7 +27,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M19 | done (measured live on one Nvidia card with null sinks; listening, and AMD and Intel cards, are open) |
 | M20 | planned: groundwork for AMD and Intel GPUs, to be continued by someone who has one (decision D144) |
 | M21 | planned, next: four stems as an option besides six |
-| M22 | planned, after M21: notice a change of the graph's rate at once under PipeWire 1.6 |
+| M22 | done: a change of the graph's rate is noticed at once (measured live with null sinks under PipeWire 1.6.12) |
 
 Order of the open work: M21, M22, then the part of M20 that needs no AMD or Intel card. The listening tests follow once all of it is done; see the end of this page.
 
@@ -573,6 +573,13 @@ Acceptance criteria
 - The same with stem removal on: the reported delay is right after each change, and the engine is not loaded again.
 - `strace` shows no system call from the plugin host on the audio thread while the rate stays the same.
 - A test covers it where one is feasible. The decision is in `docs/decisions.md`. All existing tests pass; fmt, clippy `-D warnings` and CI are green.
+
+Met by (details in `docs/performance.md`, "Changes of the graph's rate"; decision D162)
+- **Cause, more exactly:** the filter's state does change under 1.6, but the reconciliation this starts runs before the first cycle at the new rate. Every chain was prepared for the rate before.
+- **Time:** both chains are ready 7 to 9 ms after the command, 1 to 2 ms after the filter runs again.
+- **Stem removal:** reported and measured delay are equal after each of five changes, and the engine is loaded once.
+- **Audio thread:** one `write` per pipeline and change, none while the rate stays the same.
+- **Tests:** `rate::tests` in `oxitone-pw`: only a change raises the signal, and a change on another thread wakes a main loop that nothing else wakes. No test runs a real filter, because CI has no PipeWire server.
 
 ## Listening tests, once the work above is done
 On the user's desktop, with a real sound card. Nobody has listened to stem removal in the app yet.
