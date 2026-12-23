@@ -10,7 +10,7 @@ It is on the Output tab only, first in the chain, and off until you switch it on
 
 1. Select **Stem removal** on the Output tab, choose the [model](#models), and click **Download**.
 2. Choose the **engine**.
-3. Switch the plugin on. The first start with a window length tunes the engine to your card: up to 9 minutes on CUDA, up to 2 minutes on Vulkan. Later starts take seconds. The music plays unchanged meanwhile.
+3. Switch the plugin on. The first start with a window length tunes the engine to your card: up to 9 minutes on CUDA, up to 2 minutes on Vulkan. Later starts take seconds. The music plays unchanged meanwhile. In the first minute after a first start on Vulkan, the original can come back for a second or two while the driver finishes its own work.
 4. Raise the sliders of the instruments you want to remove.
 
 ## Models
