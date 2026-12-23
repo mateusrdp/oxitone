@@ -7,6 +7,7 @@ mod engine;
 mod filter;
 mod graph;
 mod pipeline;
+mod rate;
 mod volume;
 
 pub use engine::{Device, EngineConfig, EngineHandle, Event, PipelineConfig, spawn};
@@ -17,6 +18,8 @@ pub enum Error {
     PipeWire(#[from] pipewire::Error),
     #[error("cannot create {0}")]
     Create(&'static str),
+    #[error("cannot create the rate signal: {0}")]
+    RateSignal(std::io::Error),
     #[error("cannot connect filter (error {0})")]
     Connect(i32),
     #[error("node name contains a NUL byte")]

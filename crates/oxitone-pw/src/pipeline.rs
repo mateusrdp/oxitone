@@ -556,7 +556,6 @@ impl Pipeline {
         }
         self.create_virtual_node(&layout);
         self.create_chain(&layout);
-        self.update_chain_rate();
 
         let (Some(node_id), Some(filter_id)) = (
             self.virtual_node
@@ -884,14 +883,22 @@ impl Pipeline {
             node_name: self.spec.filter_name,
             description: self.spec.filter_description,
         };
-        match DspFilter::new(&self.core, &config, layout.clone(), chain, move |state| {
-            log::debug!("filter state: {state:?}");
-            events(Event::Streaming {
-                kind,
-                streaming: state == FilterState::Streaming,
-            });
-            scheduler.request();
-        }) {
+        let rate_changed = self.scheduler.rate_changed.clone();
+        match DspFilter::new(
+            &self.core,
+            &config,
+            layout.clone(),
+            chain,
+            rate_changed,
+            move |state| {
+                log::debug!("filter state: {state:?}");
+                events(Event::Streaming {
+                    kind,
+                    streaming: state == FilterState::Streaming,
+                });
+                scheduler.request();
+            },
+        ) {
             Ok((filter, chain_sender)) => {
                 self.chain = Some(ChainSlot {
                     filter,
@@ -907,8 +914,9 @@ impl Pipeline {
 
     /// Rebuilds the chain off the audio thread when the graph rate differs
     /// from the rate it was prepared for. Until it arrives, the process
-    /// callback passes audio through unchanged.
-    fn update_chain_rate(&mut self) {
+    /// callback passes audio through unchanged. Called when the rate signal
+    /// was raised.
+    pub fn update_chain_rate(&mut self) {
         let Some(slot) = self.chain.as_mut() else {
             return;
         };

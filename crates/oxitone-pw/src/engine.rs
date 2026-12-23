@@ -13,6 +13,7 @@ use pipewire::metadata::{Metadata, MetadataListener};
 use pipewire::node::{Node, NodeListener};
 use pipewire::registry::{GlobalObject, RegistryRc};
 use pipewire::spa::param::ParamType;
+use pipewire::spa::support::system::IoFlags;
 use pipewire::spa::utils::dict::DictRef;
 use pipewire::spa::utils::result::AsyncSeq;
 use pipewire::types::ObjectType;
@@ -26,6 +27,7 @@ use oxitone_core::{
 use crate::Error;
 use crate::graph::{Graph, LinkInfo, NodeInfo, PortDirection, PortInfo};
 use crate::pipeline::{Defaults, Pipeline, Spec};
+use crate::rate::RateSignal;
 use crate::{card, volume};
 
 /// Requests from the application to the PipeWire thread.
@@ -175,6 +177,9 @@ pub fn spawn(
 pub struct Scheduler {
     core: CoreRc,
     pending: Cell<Option<AsyncSeq>>,
+    /// Raised by the filters on the audio thread; needs no answer from the
+    /// server and starts no reconciliation.
+    pub rate_changed: RateSignal,
 }
 
 impl Scheduler {
@@ -292,6 +297,7 @@ fn run(
     let scheduler = Rc::new(Scheduler {
         core: core.clone(),
         pending: Cell::new(None),
+        rate_changed: RateSignal::new().map_err(Error::RateSignal)?,
     });
     let new_pipeline = |kind, config: PipelineConfig| {
         Pipeline::new(
@@ -322,6 +328,21 @@ fn run(
         metadata_known: Cell::new(false),
         shutdown: Cell::new(None),
     });
+
+    let _rate_changes = {
+        let engine = engine.clone();
+        mainloop
+            .loop_()
+            .add_io(scheduler.rate_changed.clone(), IoFlags::IN, move |signal| {
+                signal.clear();
+                if engine.shutdown.get().is_none() {
+                    engine
+                        .pipelines
+                        .borrow_mut()
+                        .for_each(Pipeline::update_chain_rate);
+                }
+            })
+    };
 
     let _core_listener = {
         let (engine, quit_loop) = (engine.clone(), mainloop.clone());

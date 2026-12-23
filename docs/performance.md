@@ -651,6 +651,23 @@ The networks without weights for the four windows are 0.7 MB of it.
 - CUDA's first start with an empty cache inside the app, with four stems.
 - How often a fresh tuning on CUDA goes wrong (measured since, see "Bad tunings on CUDA").
 
+## Changes of the graph's rate (M22)
+
+PipeWire 1.6.12 and WirePlumber 0.5.21, a session of its own with null sinks and a null source, both pipelines running with music playing and an app recording. The rate was forced with `pw-metadata -n settings 0 clock.force-rate`, in the order 44.1, 96, 48, 96, 44.1 and 48 kHz. The command itself takes 5 to 7 ms.
+
+| Time from the command until | before | M22 |
+|---|---:|---:|
+| the filters run again | 7–11 ms | 6–9 ms |
+| both chains are prepared for the new rate | only at the next event, so one change late | 7–11 ms |
+
+- With stem removal on (CUDA, six stems, defaults), the reported and the measured delay were equal after each of five changes: 26186 frames at 44.1 kHz, 28960 at 48 and 55872 at 96. The engine was loaded once. At one change one hop came late, while a compiler ran on the same machine.
+- `strace` of the audio thread: in 6 s at a steady rate no `write` other than PipeWire's own wake-ups, and then one of 8 bytes per pipeline at each of two changes.
+
+### Not measured
+
+- A real sound card, and PipeWire older than 1.6.12.
+- The two pipelines at different rates. `clock.force-rate` sets both.
+
 ## Bad tunings on CUDA
 
 RTX 3080 Ti, driver 620.70.10, desktop and an idle language-model server running. A fresh tuning means that the choices were deleted and the compiled kernels kept.
