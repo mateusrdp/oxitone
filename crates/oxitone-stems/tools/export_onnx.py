@@ -1,8 +1,8 @@
-"""Exports the network of htdemucs_6s, without the transforms and without its
+"""Exports the network of htdemucs_6s or htdemucs, without the transforms and without its
 weights, for one window length per file.
 
 Inputs `spectrum` [1, 4, 2048, frames] and `wave` [1, 2, samples]; outputs
-`stem_spectra` [1, 24, 2048, frames] and `stem_waves` [1, 12, samples].
+`stem_spectra` [1, 4 * stems, 2048, frames] and `stem_waves` [1, 2 * stems, samples].
 
 The weights cannot be shipped, so every tensor of the graph that comes from them
 is marked as external data in a file called `weights`. That file is the data
