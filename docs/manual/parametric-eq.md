@@ -27,14 +27,14 @@ Ranges: frequency 10 Hz to 22 kHz, gain ±24 dB, Q 0.1 to 40. Higher Q means a n
 
 - **Add band** adds a 1 kHz bell at 0 dB.
 - Double-click an empty spot on the curve to add a bell at that frequency and gain.
-- **Delete** at the end of a row removes that band. On the curve, right-click a band and choose **Delete**, or select it and press Delete or Backspace.
+- **✕** at the end of a row removes that band. On the curve, right-click a band and choose **Delete**, or select it and press Delete or Backspace.
 
 ## The band table
 
 Each row shows one band. The coloured dot matches the band's handle on the curve (grey while the band is off).
 
 - **Type**: choose the filter type.
-- **Frequency (Hz)**, **Gain (dB)** and **Q**: type a value and press Enter. An invalid entry goes back to the current value.
+- **Frequency (Hz)**, **Gain (dB)** and **Q**: type a value, then press Enter or leave the field. An invalid entry goes back to the current value.
 - **Gain and Q knobs**, next to their fields: drag up or scroll up to raise the value, drag down or scroll down to lower it. Pinch in on the Q knob (touchpad) to raise Q, out to lower it.
 - **On**: turn a band off without deleting it.
 - **Solo**: hear only the soloed bands. While any band that is on is soloed, the others are silent. Solo is a listening aid: it is saved with the profile but not exported.
@@ -58,7 +58,7 @@ A drag, a scroll or a pinch is one [undo](undo-redo.md) step.
 
 ## Keyboard
 
-The keys act on the selected band, wherever in the view you last clicked, except while you are typing in a text field.
+The keys act on the selected band, wherever in the view you last clicked, except while you are typing in a text field. On a knob, the arrow keys turn that knob.
 
 | Key | Effect |
 |---|---|

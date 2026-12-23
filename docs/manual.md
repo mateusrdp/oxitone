@@ -1,6 +1,6 @@
 # OxiTone manual
 
-OxiTone is an equalizer for PipeWire. It processes what your applications play (the output pipeline) and, if you turn it on, what your microphone records (the input pipeline). Each pipeline runs a graphic EQ and a parametric EQ, plus the plugins listed below, configured through profiles.
+OxiTone processes what your applications play (the output pipeline) and, if you turn it on, what your microphone records (the input pipeline). Each pipeline runs a chain of plugins, such as equalizers, a compressor and noise reduction, and keeps their settings in profiles.
 
 Settings → **Manual** opens this page for the version you have installed.
 
@@ -33,7 +33,10 @@ Settings → **Manual** opens this page for the version you have installed.
 | [Equalizer APO and AutoEQ presets](manual/equalizer-apo.md) | Importing and exporting `ParametricEQ.txt` files |
 | [Response curves](manual/response-curves.md) | Reading the frequency-response view |
 | [Channel groups](manual/channel-groups.md) | Different settings for front, centre, LFE, surround and rear speakers, or for each channel |
+| [Keyboard](manual/keyboard.md) | Reaching and changing everything without a mouse |
 | [Undo and redo](manual/undo-redo.md) | Stepping back and forward through every profile change |
 | [Tray icon](manual/tray.md) | Showing and hiding the window, switching pipelines and profiles, quitting |
 | [Settings](manual/settings.md) | Appearance, starting minimised, starting at login, quitting, version |
 | [Files and troubleshooting](manual/troubleshooting.md) | Where OxiTone keeps its files, logs, and common problems |
+
+Whose work is in OxiTone, and under which licences: [Credits](Credits.md).

@@ -769,3 +769,53 @@ At 7.8 s the network needs a buffer of 221 MiB, and lavapipe allows 128. It fail
 - Any AMD, Intel or other Nvidia card. Lavapipe says nothing about the compilers of Mesa's card drivers or about their speed.
 - A computer with two graphics cards. The order of choice was tested with made-up lists only.
 - The report on other distributions than Debian. The build from a fresh clone, as `docs/gpu-support.md` describes it, was followed on Debian sid with an empty Cargo folder, on a machine that had the listed packages already.
+
+## After the code review (M23)
+
+`develop` before M23 (bc9fa44) against all of M23's changes together. RTX 3080 Ti, i7-14700KF, driver 620.70.10, own PipeWire session with null sinks. The desktop and a language-model server that kept two to three cores busy were running, so the machine was not quiet.
+
+- **Output:** 104 recorded outputs and latencies of all plugins, layouts and rates are bit-identical.
+- **Broken samples:** after one NaN, one infinite sample or one of 1e38, every plugin is back to its normal output within the test. Before, both equalizers stayed silent, or at +340 dB.
+- **The check of the input** (D169) takes 0.11 µs for 1024 frames on 2 channels and 0.41 µs on 8.
+
+### Signal processing
+
+The timing tests of the crates (`*_timing`), old and new in turn, best of two rounds. Of 65 values above 1 µs, the median is 0.99 of the old one. The limiter alone looked slower, and was timed again, best of 25 rounds each:
+
+| 1024 frames, budget 21 333 µs | Before | After |
+|---|---:|---:|
+| Limiter idle, 2 channels | 2.90 µs | 3.06 µs |
+| Limiter idle, 8 channels | 10.45 µs | 10.99 µs |
+| Limiting, 2 channels | 18.2 µs | 17.9 µs |
+| Limiting, 8 channels | 27.1 µs | 27.5 µs |
+| True peak, 8 channels | 54.8 µs | 52.5 µs |
+
+Idle, it is 5 % slower in every round. Its own code did not change, so the likely cause is another layout of the compiled program. It is 0.003 % of the budget and was left.
+
+### Passes of stem removal
+
+Six stems, 5 s window, medians of two runs each, in turn: CUDA 134.8 and 134.9 ms before, 148.7 and 135.3 after; Vulkan 280 and 284 ms before, 283 and 282 after. A run of 148 ms on CUDA was seen with older builds too ("Bad tunings on CUDA").
+
+### *Calibrate* with a tenth to spare (D171)
+
+In the app, 48 kHz stereo, six stems, defaults.
+
+| | Hop before | Hop calibrated | Delay before | Delay after |
+|---|---:|---:|---:|---:|
+| CUDA | 250 ms | 200 ms | 603 ms | 513 ms |
+| Vulkan, first run | 500 ms | 440 ms | 1034 ms | 921 ms |
+| Vulkan, second run | 500 ms | 373 ms | 1034 ms | 807 ms |
+
+In the 10 s after calibrating (CUDA, and Vulkan's second run) the hop was never called too slow. The delay told to PipeWire was the one shown.
+
+### A server that refuses links
+
+A PipeWire server without its link factory, 5 s: before, 1 025 998 lines of log and 374 ticks of processor time; now none of either, and OxiTone tries again when the graph changes (D170).
+
+### Not measured
+
+- Real sound cards, 5.1, Wayland, AMD, Intel and other Nvidia cards, and a real screen reader.
+- An output port without a buffer, which could not be provoked live and has no test.
+- A real download of a model. Its cancelling, its number and its part file are tested with local data.
+- An hour of playing after the changes. M18 to M21 did that, and the engine and its passes are the same.
+- Moving the window between screens of different scale (B8).

@@ -13,5 +13,6 @@ cd "$root"
 [[ $# -eq 0 ]] || packaging/set-version.sh "$1"
 
 packaging/fetch-onnxruntime.sh
+packaging/notices.py write target/notices/NOTICES.rust
 cargo deb -p oxitone-app --output dist/
 ls dist/*.deb

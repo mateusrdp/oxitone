@@ -5,7 +5,7 @@ Stem separation with `htdemucs_6s` (six stems) or `htdemucs` (four) on windows o
 ## Which GPUs work
 Tested on one card only, an Nvidia RTX 3080 Ti with driver 620.70.10, with CUDA and Vulkan. Nobody has tried any other (D144). The Vulkan engine has nothing made for Nvidia in it, and the self-test refuses an engine that calculates wrongly. [`docs/gpu-support.md`](../../docs/gpu-support.md) says how to report on another card with `stems-bench report`, how to read the report, and what is left to do.
 
-`cards()` lists the cards with a Vulkan driver without loading an engine, and `choose_card` picks a separate one before a built-in one (D167). `stems-bench cards` shows both.
+`cards()` lists the cards with a Vulkan driver without loading an engine, and `choose_card` picks a separate one before a built-in one (D167). `stems-bench cards` shows both. `StemHost::check_card` says whether the card is one of the `TESTED` in `src/cards.rs`, and the app warns if not (D174).
 
 ## The streaming engine
 ```rust
@@ -21,7 +21,7 @@ processor.process(&mut [&mut left, &mut right]); // on the audio thread
 
 - `Model` names the network and knows its stems. The four of `htdemucs` are the first four of `STEMS`, in the same order (D157). An engine is loaded anew when its kind, model or window changes (`EngineSpec`).
 - `StemHost` and `StemsPlugin` are what the app uses: one worker and engine for all chains, for any number of channels (D147, D152). `StemRemover` with one stereo pair is what the bench uses.
-- `StemRemover` is the control side. `set_settings` checks the settings and returns the `Timing` that follows from them, delay included. `calibrate` finds the shortest hop from the running stream and reports it; applying it is up to the caller.
+- `StemRemover` is the control side. `set_settings` checks the settings and returns the `Timing` that follows from them, delay included. `calibrate` finds the shortest hop from the running stream, adds a tenth (D171) and reports it; applying it is up to the caller.
 - `StemProcessor` belongs to the audio thread.
 - The worker reports through `on_event`, on its own thread: `Loading`, `Settling` (Vulkan only, D140), `Running`, `TooSlow`, `KeepsUp`, `Late`, `Calibrated`, `Released`, `Failed`.
 - Burn panics on lost devices and full memory. The worker catches that, so the program has to be built with `panic = "unwind"` (D150).

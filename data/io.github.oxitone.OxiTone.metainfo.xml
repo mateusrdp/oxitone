@@ -5,19 +5,23 @@
   <project_license>GPL-3.0-or-later</project_license>
 
   <name>OxiTone</name>
-  <summary>Equalizer for PipeWire</summary>
+  <summary>Audio effects for playback and your microphone</summary>
   <developer id="io.github.mateusrdp">
     <name>mateusrdp</name>
   </developer>
 
   <description>
     <p>
-      OxiTone equalizes everything your computer plays and, if you turn it on, what your
-      microphone records. It sits in PipeWire as a virtual output and input device and adds
-      no latency.
+      OxiTone processes everything your computer plays and, if you turn it on, what your
+      microphone records. It sits in PipeWire as a virtual output and input device.
     </p>
     <ul>
       <li>A 32-band graphic equalizer and a parametric equalizer with any number of bands</li>
+      <li>Compressor, limiter, auto gain and bass enhancer</li>
+      <li>Noise reduction and a noise gate for the microphone</li>
+      <li>Stem removal: takes vocals, drums, bass and other instruments out of music, for
+        playing along. It needs a model that is downloaded separately, and a capable graphics
+        card or processor</li>
       <li>Any channel layout, from mono to 7.1 and beyond, with settings per speaker group</li>
       <li>Response curves you can edit with the mouse and keyboard</li>
       <li>Profiles for output and input, and Equalizer APO / AutoEQ import and export</li>
@@ -45,6 +49,10 @@
     <keyword>EQ</keyword>
     <keyword>PipeWire</keyword>
     <keyword>AutoEQ</keyword>
+    <keyword>compressor</keyword>
+    <keyword>noise reduction</keyword>
+    <keyword>microphone</keyword>
+    <keyword>stem separation</keyword>
   </keywords>
 
   <screenshots>
