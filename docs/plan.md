@@ -570,7 +570,7 @@ Met by (details in `docs/performance.md`, "Four stems"; decisions D157 to D161)
 - **Failures and profiles:** a missing, damaged and truncated file of each model, live; `tests/plugin.rs`.
 - **Audio thread:** `tests/no_alloc.rs` changes models as it runs; `strace` shows one `write` per hop.
 - **Defaults:** the same for both models. No engine needs a longer hop for four stems.
-- **Found on the way, not fixed:** a fresh tuning on CUDA can choose kernels that calculate wrongly. The self-test refuses the engine, but the choice stays on disk until the cache is deleted. It concerns both models and is older than M21.
+- **Found on the way, not fixed:** a fresh tuning on CUDA can choose kernels that calculate wrongly. The self-test refuses the engine, but the choice stays on disk until the cache is deleted. It concerns both models and is older than M21. Fixed since: D163 to D165, and "Bad tunings on CUDA" in `docs/performance.md`.
 
 ## M22: notice a change of the graph's rate at once (S)
 Under PipeWire 1.6.12, forcing another rate while audio plays (`pw-metadata -n settings 0 clock.force-rate 96000`) reaches OxiTone's control side late. The chain for the new rate is prepared only when some other event arrives, seconds later, and the audio passes unprocessed until then. This was found during M19 and is older than it. With PipeWire 1.0.5, M6 found no such fault.

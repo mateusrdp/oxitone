@@ -1032,3 +1032,21 @@ Window, shifts, hop, lookahead and crossfade are settings (D132). The rest of th
 - **The threads of ONNX Runtime, one per physical core.** They do not change the result, and fewer make each pass longer; a longer hop or a shorter window is what lightens the load.
 - **30 unheard hops on Vulkan** (D140) and **the worker's nice level of 10.** Start-up and scheduling, not quality.
 - **Surround channels separated in pairs** (D152, user).
+
+## D163: Burn's `ordered_double` matmuls are left out as well
+- **Decision:** the patch to `burn-cubecl` (D127, D133) also removes the four `OrderedDouble` strategies (`mma` and `cmma`, 4 and 8 rows) from the kernels autotune chooses from.
+- **Alternatives:** leaving out only `mma` with 8 rows, the one first suspected (three of the four were caught giving wrong stems); only tuning again (D165), which at 3 s fails about two times in three; keeping the family for the sizes where it was right (nothing says which those are on another card).
+- **Reason:** on CUDA it is wrong for products of 1024 or 2048 by 64 with 64 by 1024, and there it is as fast as the right ones, so chance decides. 21 of 34 fresh tunings were refused with it and none of 24 without it. No engine became slower (`docs/performance.md`, "Bad tunings on CUDA").
+- **Consequence:** existing choices of matmul are made again. Vulkan never tried these kernels on the RTX 3080 Ti. The fault is not reported to Burn.
+
+## D164: every engine, model and window has a tuning of its own
+- **Decision:** `burn-cubecl` gets `set_tune_scope`, which puts the tuning in a folder such as `cuda-htdemucs_6s-220500` below the device's. It is set before an engine is loaded.
+- **Alternatives:** one tuning for all, as before; a new cache folder per window (Burn reads its configuration once per process); a fallback to another kernel in `cubecl-runtime` (one more crate to keep).
+- **Reason:** Burn rounds the sizes in its keys, so a choice made for one window is used for another. A tuning made at 3 s always chose a convolution that cannot run at 5 s, and the engine panicked.
+- **Consequence:** the self-test (D138) covers exactly the choices that will be used. Every tuning made before is made once more, per model and window, from the kernels already compiled. The old files stay in the cache unused, about 2 MB.
+
+## D165: a bad tuning is made anew, at most twice
+- **Decision:** if an engine fails its self-test or panics while it starts, its tuning is deleted and made again, up to two times. The number is kept in `retunes` in the cache folder until a start succeeds. The compiled kernels are kept. Lack of memory, a missing card and a missing or damaged model do not count.
+- **Alternatives:** no second try (an unknown fault on another card would need the cache deleted by hand); counting only within one start (a card that calculates wrongly would tune at every start).
+- **Reason:** D163 and D164 remove the two known faults. This is for those nobody has met yet.
+- **Consequence:** a card that really calculates wrongly is refused after three attempts, and at once at later starts. A panic with another cause, such as a lost device, can use up the attempts too; deleting the cache folder, or one successful start, gives them back.
