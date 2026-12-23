@@ -324,14 +324,7 @@ impl PluginUi for Rc<StemRemovalView> {
         let set_engine = {
             let editor = editor.clone();
             move |engine| {
-                editor.edit_every_group::<StemSettings>(|s| {
-                    if s.engine != engine {
-                        // The hop depends on the engine's speed.
-                        s.hop_s = StemSettings::defaults(engine, s.model).hop_s;
-                        s.engine = engine;
-                        *s = s.clamped();
-                    }
-                });
+                editor.edit_every_group::<StemSettings>(|s| *s = s.with_engine(engine));
             }
         };
         ui.on_set_engine({

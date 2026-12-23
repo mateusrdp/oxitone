@@ -178,10 +178,11 @@ fn format(rate: u32, max_block: usize) -> StreamFormat {
 /// whole blocks. Then comes the change, 50 ms at up to 96 kHz.
 const FILLED: usize = 2 * 1024 + 4800;
 
-/// Short windows keep the transforms cheap.
+/// Short windows keep the transforms cheap, and the tests count passes at this hop.
 fn quick() -> Settings {
     Settings {
         window: WINDOWS[0],
+        hop_s: 0.25,
         ..Settings::new(EngineKind::Cuda, Model::SixStems)
     }
 }
