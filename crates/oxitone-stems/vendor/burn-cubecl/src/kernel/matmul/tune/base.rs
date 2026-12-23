@@ -10,7 +10,6 @@ use cubek::matmul::{
     launch::{MatmulAutotuneKey, MatmulGlobalScale, Strategy, should_tune_double_buffering},
     routines::{
         BlueprintStrategy, TileSizeSelection, double_buffering::DoubleBufferingArgs,
-        ordered_double_buffering::OrderedSelectionArgs,
         simple::SimpleArgs, simple_unit::SimpleUnitSelectionArgs,
     },
 };
@@ -217,46 +216,6 @@ pub fn matmul_autotune<R: CubeRuntime>(
                     multi_rows: true,
                 })),
                 false,
-                None,
-                &mma,
-            ),
-            (
-                Strategy::OrderedDoubleCmma(BlueprintStrategy::Inferred(OrderedSelectionArgs {
-                    partition_k: Some(2),
-                    row_count: Some(4),
-                    rows_per_plane: Some(2),
-                })),
-                true,
-                None,
-                &cmma,
-            ),
-            (
-                Strategy::OrderedDoubleMma(BlueprintStrategy::Inferred(OrderedSelectionArgs {
-                    partition_k: Some(2),
-                    row_count: Some(4),
-                    rows_per_plane: Some(2),
-                })),
-                true,
-                None,
-                &mma,
-            ),
-            (
-                Strategy::OrderedDoubleCmma(BlueprintStrategy::Inferred(OrderedSelectionArgs {
-                    partition_k: Some(2),
-                    row_count: Some(8),
-                    rows_per_plane: Some(2),
-                })),
-                true,
-                None,
-                &cmma,
-            ),
-            (
-                Strategy::OrderedDoubleMma(BlueprintStrategy::Inferred(OrderedSelectionArgs {
-                    partition_k: Some(2),
-                    row_count: Some(8),
-                    rows_per_plane: Some(2),
-                })),
-                true,
                 None,
                 &mma,
             ),
