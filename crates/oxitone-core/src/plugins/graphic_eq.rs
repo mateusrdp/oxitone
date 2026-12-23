@@ -11,6 +11,10 @@ impl BiquadPlugin for GraphicEq {
     // Holds the interaction matrix for the chain's sample rate.
     type Designer = GraphicDesigner;
 
+    fn clamped(settings: GraphicSettings) -> GraphicSettings {
+        settings.clamped()
+    }
+
     const INFO: PluginInfo = PluginInfo {
         id: "graphic_eq",
         name: "Graphic EQ",

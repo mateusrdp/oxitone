@@ -33,6 +33,9 @@ pub fn exact_centre(index: usize) -> f64 {
     1000.0 * 10f64.powf((index as f64 - 18.0) / 10.0)
 }
 
+/// Largest slider range and preamp, in dB.
+pub const MAX_RANGE_DB: f64 = 24.0;
+
 /// User-facing graphic EQ parameters.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -54,6 +57,16 @@ impl Default for GraphicSettings {
 }
 
 impl GraphicSettings {
+    /// The settings held to their ranges. The sliders themselves are limited
+    /// by [`GraphicSettings::clamped_targets`].
+    pub fn clamped(&self) -> Self {
+        GraphicSettings {
+            preamp_db: self.preamp_db.clamp(-MAX_RANGE_DB, MAX_RANGE_DB),
+            range_db: self.range_db.clamp(-MAX_RANGE_DB, MAX_RANGE_DB),
+            ..self.clone()
+        }
+    }
+
     /// Slider targets clamped to the configured range.
     pub fn clamped_targets(&self) -> [f64; BAND_COUNT] {
         let r = self.range_db.abs();

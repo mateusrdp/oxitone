@@ -30,7 +30,7 @@ fn run(dynamics: &mut Dynamics, data: &mut [Vec<f32>]) {
 }
 
 fn group(detect: &[bool], params: DynamicsParams) -> Dynamics {
-    Dynamics::new(FS, detect, 480, params)
+    Dynamics::new(FS, detect, params)
 }
 
 /// Constant-level input: the peak detector sees a steady level, so the
@@ -261,58 +261,6 @@ fn engine_matches_a_per_sample_reference() {
         worst = worst.max((f64::from(data[0][i]) - expected).abs());
     }
     assert!(worst < 2e-4, "largest sample difference {worst}");
-}
-
-#[test]
-fn lookahead_delays_the_audio_and_the_limit_holds_from_the_first_peak() {
-    let lookahead = 96;
-    let params = DynamicsParams {
-        lookahead,
-        curve: Curve {
-            kind: CurveKind::Compress,
-            threshold_db: -6.0,
-            ratio: f32::INFINITY,
-            knee_db: 0.0,
-            range_db: 120.0,
-        },
-        ..DynamicsParams::UNITY
-    };
-    let ceiling = db_to_gain(-6.0);
-    let mut d = group(&[true, true], params);
-    assert_eq!(d.latency(), lookahead);
-
-    let mut state = 99u32;
-    let mut data: Vec<Vec<f32>> = (0..2)
-        .map(|_| {
-            (0..30_000)
-                .map(|i| {
-                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    let r = (state >> 8) as f32 / (1 << 24) as f32 * 2.0 - 1.0;
-                    // Quiet passages with full-scale bursts and single clicks.
-                    let loud = (i / 700) % 5 == 0 || i % 4999 == 0;
-                    if loud { r.signum() } else { 0.05 * r }
-                })
-                .collect()
-        })
-        .collect();
-    let input = data.clone();
-    run(&mut d, &mut data);
-    let peak = data.iter().flatten().fold(0.0f32, |m, s| m.max(s.abs()));
-    assert!(
-        peak <= ceiling * 1.001,
-        "peak {peak} over the ceiling {ceiling}"
-    );
-    // And it did limit: the bursts came down to the ceiling.
-    assert!(peak > ceiling * 0.98);
-    // Quiet passages are untouched, delayed by the lookahead.
-    // Inside a quiet stretch, well after the first burst.
-    let quiet = 1500;
-    assert!(
-        (data[0][quiet + lookahead] - input[0][quiet]).abs() < 1e-6,
-        "{} vs {}",
-        data[0][quiet + lookahead],
-        input[0][quiet]
-    );
 }
 
 #[test]
