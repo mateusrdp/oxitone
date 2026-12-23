@@ -723,3 +723,49 @@ The best passes agree within 6 %, and none is slower now. Single runs of either 
 - The app itself and PipeWire: the starts above are the bench's, which uses the same loader and worker.
 - CUDA's first start with an empty cache, which should take as long as before.
 - Four stems at 2, 5 and 7.8 s with many fresh tunings, and pass times at windows other than 5 s.
+
+## Report for other graphics cards (M20)
+
+`stems-bench report` on the RTX 3080 Ti, driver 620.70.10, Vulkan, six stems, on an otherwise idle desktop. The whole report took 6 minutes. Its caches were empty at first, the driver's own included.
+
+| Window | First start | Later start | Self-test |
+|---|---:|---:|---:|
+| 5 s | 71 s | 0.79 s | 4.3e-8 |
+| 2 s | 27 s | 0.50 s | 4.9e-8 |
+| 3 s | 4.7 s | 0.57 s | 4.4e-8 |
+| 7.8 s | 17 s | 0.94 s | 4.6e-8 |
+
+| | First stream | Second stream | Recorded before |
+|---|---:|---:|---:|
+| Pass, median | 230 ms | 227 ms after calibrating | 231 ms (M18) |
+| Late hops | 3 | 0 | 2 to 4 at a first start, then 0 (M21) |
+| Slowest passes since the start | 53rd to 57th, up to 549 ms | 17th to 21st, up to 595 ms | around the 50th at the second start, 17th to 20th from the third on (D140) |
+| Delay, reported and measured | 48608 frames, 1013 ms | 35552 frames after calibrating | 1013 ms (M18) |
+| Shortest hop | | 0.347 s | |
+
+The same report with `--engine cuda`: first starts of 341, 101, 29 and 45 s at 5, 2, 3 and 7.8 s, later ones of 1.6 to 2.1 s, errors up to 1.2e-4, a median pass of 134 ms (134 before, "Bad tunings on CUDA"), no late hop, and a delay of 27936 frames, reported and measured. Calibration gave a hop of 0.227 s; 13 s later the stream reported that hop as too slow and offered 0.267 s, still without a late hop. A calibration has no margin above the slowest passes it saw, while that warning adds 10 %.
+
+- **A start includes loading the weights and the self-test**, so later starts are longer than the first passes in M18's table.
+- **A self-test made to fail** (one layer's weights 1.3 times as large): the report goes on to its end, with the error of each stem and the kernels of all three attempts at every window, and says that the streams were not run.
+- **A tuning that panics** (on CUDA, the choices of 3 s in place of those of 5 s, D164): the kernels are listed, and the engine is tuned again and sound after 5.3 s.
+- **No card:** every part says so, and the report is complete within a second.
+- **In the app**, Vulkan took the card's new tuning folder (28 s to tune with the kernels compiled before), and the delay was 49632 frames, reported and measured, with output and input identical. A name in `CUBECL_WGPU_DEFAULT_DEVICE` that fits no card is shown as the reason of the failure.
+
+### Mesa's software driver
+
+`stems-bench --software self-test`, Mesa 26.3.2 (LLVM 22.1.8), i7-14700KF. The times are rough, because up to three ran at once.
+
+| Window | Six stems | Four stems | A pass |
+|---|---:|---:|---:|
+| 2 s | 9.7e-7 | 1.9e-6 | 2.4 s |
+| 3 s | 1.8e-6 | 2.1e-6 | 6 s |
+| 5 s | 2.7e-6 | 5.3e-6 | 6 s |
+| 7.8 s | fails | fails | |
+
+At 7.8 s the network needs a buffer of 221 MiB, and lavapipe allows 128. It fails with the message for a full card. The RTX 3080 Ti allows 2047. Tuning took 3 to 6 minutes.
+
+### Not measured
+
+- Any AMD, Intel or other Nvidia card. Lavapipe says nothing about the compilers of Mesa's card drivers or about their speed.
+- A computer with two graphics cards. The order of choice was tested with made-up lists only.
+- The report on other distributions than Debian. The build from a fresh clone, as `docs/gpu-support.md` describes it, was followed on Debian sid with an empty Cargo folder, on a machine that had the listed packages already.

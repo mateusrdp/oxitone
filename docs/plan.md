@@ -25,12 +25,12 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M17 | done: stem removal is feasible, go (decisions D126 to D132) |
 | M18 | done: the streaming engine works (decisions D133 to D143) |
 | M19 | done (measured live on one Nvidia card with null sinks; listening, and AMD and Intel cards, are open) |
-| M20 | planned: groundwork for AMD and Intel GPUs, to be continued by someone who has one (decision D144) |
+| M20 | done, as far as it needs no AMD or Intel card (decisions D166 to D168); the rest is for someone who has one, see `docs/gpu-support.md` |
 | M21 | done (measured live on one Nvidia card with null sinks; listening is open) |
 | M22 | done: a change of the graph's rate is noticed at once (measured live with null sinks under PipeWire 1.6.12) |
-| M23 | planned, after M20: full code review, a warning on untested hardware, credits, and the README and documentation brought up to date |
+| M23 | planned: full code review, a warning on untested hardware, credits, and the README and documentation brought up to date |
 
-Order of the open work: the part of M20 that needs no AMD or Intel card, then M23, then the listening tests; see the end of this page.
+Order of the open work: M23, then the listening tests; see the end of this page.
 
 ## M1: workspace and DSP core (M)
 Cargo workspace, toolchain pin, CI, and `oxitone-dsp`.
@@ -536,6 +536,15 @@ Acceptance criteria
 - Someone who has not worked on the crate can follow the guide from a fresh clone to a finished report.
 - No statement anywhere says that AMD or Intel GPUs work. All existing tests pass; fmt, clippy `-D warnings` and CI are green.
 
+Met by (details in `docs/performance.md`, "Report for other graphics cards"; decisions D166 to D168)
+- **Agreement:** self-test, pass times, delay, late hops and even the place of the slow passes are what was recorded before.
+- **Failures:** the report was completed with a self-test made to fail and without a card.
+- **Privacy:** a test, and a search through the finished reports. It does name the card, driver, processor, distribution and kernel.
+- **Mesa:** the self-test passes on lavapipe at 2, 3 and 5 s with both models. At 7.8 s lavapipe does not allow a buffer that long. The switch stays.
+- **Guide:** the build was followed from a fresh clone, and the report run from it. Nobody new to the crate has tried the guide yet.
+- **Choice of card:** tested with made-up lists only, for lack of a computer with two cards.
+- **Changed on the way:** a Vulkan tuning belongs to one card now, so Vulkan tunes itself once more (D167). CI also checks the build that contributors make.
+
 ## M21: four stems as an option (M)
 The stem removal plugin offers the official `htdemucs` with four stems (vocals, drums, bass, other) besides `htdemucs_6s`. Guitar and piano are then part of other. The user decided to add it as an option without comparing the two first.
 
@@ -596,6 +605,7 @@ Met by (details in `docs/performance.md`, "Changes of the graph's rate"; decisio
 The user asked for one review of the whole program once the open work is in, with the README and the documentation brought up to date at the end. It comes after M20, so that it covers the groundwork for AMD and Intel cards, and before the listening tests, so that they hear the final code.
 
 **1. Review**
+- **Known already:** a hop that *Calibrate* has just set can be reported as too slow seconds later (M20, `docs/performance.md`). Changing it changes the delay, so the user decides.
 - **Scope:** every crate, the UI, the packaging scripts and CI. Of the vendored crates, only our own patches.
 - **What to look for:** bugs; performance (audio thread, memory, start-up, redraws); code that can be simpler and more elegant, beginning with the largest files (`ui/mod.rs`, `pipeline.rs`); and the GUI (clarity, consistency, keyboard and screen reader use, narrow windows, both colour schemes).
 - **Result first:** `docs/review.md` lists each finding with its place, what it causes, the proposed change and its size. The user chooses among the GUI changes, with a picture of each, and among anything that changes sound, delay, profiles or defaults. Bugs and simplifications that change none of these are fixed without asking.

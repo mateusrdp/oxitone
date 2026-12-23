@@ -12,7 +12,7 @@ You do not have to know the code to make a report. It takes a build from source 
 | Other Nvidia cards and drivers | Nobody has tried |
 | AMD cards | Nobody has tried |
 | Intel cards, built in or separate | Nobody has tried |
-| Mesa's software driver, lavapipe | The network calculates correctly, far too slowly to use. It shows that the kernels run under Mesa. It says nothing about the compilers of Mesa's drivers for AMD (RADV) or Intel (ANV), and nothing about speed |
+| Mesa's software driver, lavapipe | The network calculates correctly at windows up to 5 s, far too slowly to use. At 7.8 s it needs a longer buffer than lavapipe allows. It shows that the kernels run under Mesa. It says nothing about the compilers of Mesa's drivers for AMD (RADV) or Intel (ANV), and nothing about speed |
 
 The Vulkan engine contains nothing made for one maker, so it may work on any card with a Vulkan driver. These are assumptions until someone measures (D144):
 
@@ -86,7 +86,7 @@ Open an issue with the template [Graphics card report](https://github.com/mateus
 
 ## Reading the report
 
-**Cards.** All cards, with the one that was used.
+**Cards.** All cards, with the one that was used. `buffers up to` should be at least 221 MiB: with less, the 7.8 s window fails with "out of memory", however much memory the card has.
 
 **Self-test**, for each window twice: once with empty caches, once with filled ones.
 
