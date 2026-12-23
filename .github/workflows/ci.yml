@@ -30,6 +30,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       # The app has every engine. The stems crate must also build without any,
-      # and with its tools.
+      # with its tools, and as docs/gpu-support.md tells contributors to.
       - run: cargo clippy -p oxitone-stems --all-targets -- -D warnings
       - run: cargo clippy -p oxitone-stems --all-targets --features gpu,onnx -- -D warnings
+      - run: cargo clippy -p oxitone-stems --all-targets --features vulkan,autotune -- -D warnings

@@ -1,0 +1,35 @@
+name: Graphics card report
+description: How stem removal runs on your graphics card, whether it works or not
+title: "Graphics card: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        OxiTone's stem removal has been tested on one card only, an Nvidia RTX 3080 Ti. Reports from any other card help, above all from AMD and Intel ones. [How to make a report](https://github.com/mateusrdp/oxitone/blob/develop/docs/gpu-support.md#making-a-report) takes you through it.
+
+        The report leaves out user name, computer name, folders and serial numbers. Please read it before you post it: this page is public.
+  - type: input
+    id: card
+    attributes:
+      label: Card
+      placeholder: Radeon RX 7800 XT
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: Drag `stems-report.txt` here, or paste its text. If it was cut off, send what there is.
+    validations:
+      required: true
+  - type: textarea
+    id: app
+    attributes:
+      label: In OxiTone
+      description: If you tried stem removal in the app, how did it go, and how did it sound?
+  - type: checkboxes
+    id: more
+    attributes:
+      label: Follow-up
+      options:
+        - label: I can run further tests on this card if asked.
