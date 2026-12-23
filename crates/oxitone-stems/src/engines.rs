@@ -20,6 +20,9 @@ pub struct Engines {
     pub cache: PathBuf,
     /// `libonnxruntime.so`. `ORT_DYLIB_PATH` comes first.
     pub onnx_runtime: Option<PathBuf>,
+    /// Vulkan runs on Mesa's driver for the processor instead of a card. Only
+    /// for checking the kernels: a pass takes longer than its audio.
+    pub software: bool,
 }
 
 impl Engines {
@@ -30,10 +33,20 @@ impl Engines {
     /// Loads an engine, tunes it for the window and tests it. If its tuning
     /// proves bad, it is made anew, a limited number of times.
     pub fn load(&self, spec: EngineSpec) -> Result<Box<dyn Engine>> {
-        match Tuning::new(&self.cache, spec) {
+        match self.tuning(spec)? {
             Some(tuning) => tuning.run(|| self.load_tested(spec)),
             None => self.load_tested(spec),
         }
+    }
+
+    /// The tuning that [`Engines::load`] uses. `None` for an engine without one.
+    pub fn tuning(&self, spec: EngineSpec) -> Result<Option<Tuning>> {
+        let card = match spec.kind {
+            #[cfg(feature = "vulkan")]
+            EngineKind::Vulkan => Some(gpu::vulkan_card(self.software)?.0),
+            _ => None,
+        };
+        Ok(Tuning::new(&self.cache, spec, card.as_ref()))
     }
 
     fn load_tested(&self, spec: EngineSpec) -> Result<Box<dyn Engine>> {
@@ -44,7 +57,7 @@ impl Engines {
             error => error,
         })?;
         let mut separator = Separator::new(engine);
-        selftest::check(&mut separator, spec.model, spec.window)?;
+        selftest::accept(&selftest::measure(&mut separator, spec.model, spec.window)?)?;
         Ok(separator.into_engine())
     }
 
@@ -60,7 +73,7 @@ impl Engines {
             #[cfg(feature = "vulkan")]
             EngineKind::Vulkan => {
                 gpu::keep_caches(&self.cache);
-                let device = gpu::open_vulkan()?;
+                let device = gpu::open_vulkan(self.software)?;
                 let weights = self.weights(spec.model)?;
                 gpu::burn::<burn::backend::Vulkan<f32, i32>>(&weights, spec.model, device)
             }
@@ -153,12 +166,20 @@ fn physical_cores() -> usize {
 mod gpu {
     use std::path::Path;
     use std::sync::Once;
+    #[cfg(feature = "vulkan")]
+    use std::sync::{Mutex, PoisonError};
 
+    #[cfg(feature = "vulkan")]
+    use burn::backend::wgpu::WgpuDevice;
     use burn::prelude::Backend;
     use cubecl::config::GlobalConfig;
     use cubecl::config::cache::CacheConfig;
 
-    use crate::{BurnEngine, Engine, Error, Model, Result};
+    #[cfg(feature = "cuda")]
+    use crate::Error;
+    #[cfg(feature = "vulkan")]
+    use crate::cards::{Card, CardKind, card_wish, cards, choose_card};
+    use crate::{BurnEngine, Engine, Model, Result};
 
     /// Burn takes its configuration once per process, before its first use.
     pub fn keep_caches(folder: &Path) {
@@ -206,24 +227,41 @@ mod gpu {
         }
     }
 
+    /// The card, and what CubeCL calls it. Stays the same for the life of the
+    /// process, because CubeCL can set up a device only once.
     #[cfg(feature = "vulkan")]
-    pub fn open_vulkan() -> Result<burn::backend::wgpu::WgpuDevice> {
-        use std::sync::Mutex;
-
-        use burn::backend::wgpu::{WgpuDevice, graphics, init_setup};
-
-        // Can be set up only once, and stays for the life of the process.
-        static HAS_GPU: Mutex<Option<bool>> = Mutex::new(None);
-        let device = WgpuDevice::DefaultDevice;
-        let mut has_gpu = HAS_GPU.lock().map_err(|e| Error::Engine(e.to_string()))?;
-        let found = *has_gpu.get_or_insert_with(|| {
-            let setup = init_setup::<graphics::Vulkan>(&device, Default::default());
-            // Mesa offers the CPU as a device, which is far too slow.
-            !format!("{:?}", setup.adapter.get_info().device_type).contains("Cpu")
-        });
-        match found {
-            true => Ok(device),
-            false => Err(Error::NoCard("a graphics card with a Vulkan driver")),
+    pub fn vulkan_card(software: bool) -> Result<(Card, WgpuDevice)> {
+        static CARD: Mutex<Option<(Card, WgpuDevice)>> = Mutex::new(None);
+        let mut chosen = CARD.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(chosen) = &*chosen {
+            return Ok(chosen.clone());
         }
+        let cards = cards();
+        let index = choose_card(&cards, card_wish().as_deref(), software)?;
+        let card = cards[index].clone();
+        let same_kind = |other: &&Card| other.kind == card.kind;
+        let number = cards[..index].iter().filter(same_kind).count();
+        let device = match card.kind {
+            CardKind::Separate | CardKind::Unknown => WgpuDevice::DiscreteGpu(number),
+            CardKind::BuiltIn => WgpuDevice::IntegratedGpu(number),
+            CardKind::Virtual => WgpuDevice::VirtualGpu(number),
+            CardKind::Software => WgpuDevice::Cpu,
+        };
+        log::info!("stem removal: Vulkan on {card}");
+        Ok(chosen.insert((card, device)).clone())
+    }
+
+    #[cfg(feature = "vulkan")]
+    pub fn open_vulkan(software: bool) -> Result<WgpuDevice> {
+        use burn::backend::wgpu::{graphics, init_setup};
+
+        static SET_UP: Mutex<bool> = Mutex::new(false);
+        let (_, device) = vulkan_card(software)?;
+        let mut set_up = SET_UP.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*set_up {
+            init_setup::<graphics::Vulkan>(&device, Default::default());
+            *set_up = true;
+        }
+        Ok(device)
     }
 }

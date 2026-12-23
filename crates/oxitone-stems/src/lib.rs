@@ -5,6 +5,7 @@
 
 mod burn_engine;
 mod calibrate;
+mod cards;
 mod engines;
 mod hops;
 mod model;
@@ -24,6 +25,7 @@ mod worker;
 
 pub use burn_engine::BurnEngine;
 pub use calibrate::PassTimes;
+pub use cards::{CARD_VARIABLE, Card, CardKind, card_names, card_wish, cards, choose_card};
 pub use engines::{Engines, cuda_toolkit, prepare_environment};
 pub use hops::Hops;
 pub use model::Model;
@@ -36,7 +38,7 @@ pub use settings::{
     EngineKind, EngineSpec, PASS_SHARE, SHIFT_RANGE, Settings, SettingsError, StreamFormat, Timing,
     WINDOWS,
 };
-pub use tuning::Tuning;
+pub use tuning::{Choice, Tuning};
 pub use worker::{Event, Loader, StemRemover, is_engine_thread};
 
 pub const SAMPLE_RATE: u32 = 44_100;

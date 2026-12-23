@@ -5608,6 +5608,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "wgpu 26.0.1",
 ]
 
 [[package]]

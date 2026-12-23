@@ -7,7 +7,7 @@ use crate::{Engine, Error, Model, Result, Separator, StemAudio, TRAINED_WINDOW};
 
 /// Largest accepted error of a stem. CUDA stays below 1.5e-4 and Vulkan below
 /// 1e-7; the faulty kernel gives 1.8e-3 at 7.8 s and 3e-3 at 2 s.
-const LIMIT: f32 = 5e-4;
+pub const LIMIT: f32 = 5e-4;
 const BLOCK: usize = 1024;
 
 /// Chords, a bass line, noise bursts and a gliding voice, so that every stem
@@ -53,36 +53,45 @@ pub fn signature(stems: &[StemAudio]) -> Vec<f32> {
         .collect()
 }
 
-/// The largest error of one of the channels, as a root mean square.
-pub fn error(found: &[f32], expected: &[f32], channels: usize) -> f32 {
+/// The error of each stem, as the root mean square of its worse channel.
+/// Infinite where a result is not a number.
+pub fn errors(found: &[f32], expected: &[f32], stems: usize) -> Vec<f32> {
     if found.len() != expected.len() || found.is_empty() {
-        return f32::INFINITY;
+        return vec![f32::INFINITY; stems];
     }
-    let channel = found.len() / channels;
+    let channel = found.len() / (2 * stems);
     let errors = found.chunks(channel).zip(expected.chunks(channel));
     let errors = errors.map(|(found, expected)| {
         let squares = found.iter().zip(expected).map(|(a, b)| (a - b).powi(2));
-        (squares.sum::<f32>() / channel as f32).sqrt()
+        let error = (squares.sum::<f32>() / channel as f32).sqrt();
+        if error.is_nan() { f32::INFINITY } else { error }
     });
-    errors.fold(0.0, |worst, e| {
-        if e.is_nan() {
-            f32::INFINITY
-        } else {
-            worst.max(e)
-        }
-    })
+    let errors: Vec<_> = errors.collect();
+    errors.chunks(2).map(largest).collect()
 }
 
-/// Fails if the engine is wrong. Its first pass also tunes it for the window.
-pub fn check<E: Engine>(separator: &mut Separator<E>, model: Model, window: usize) -> Result<f32> {
+pub fn largest(errors: &[f32]) -> f32 {
+    errors.iter().copied().fold(0.0, f32::max)
+}
+
+/// The error of each stem. The first pass of an engine also tunes it for the window.
+pub fn measure<E: Engine>(
+    separator: &mut Separator<E>,
+    model: Model,
+    window: usize,
+) -> Result<Vec<f32>> {
     let expected = stored(model, window)
         .ok_or_else(|| Error::Engine(format!("no stored result for {window} frames")))?;
     let [left, right] = signal(window);
     let found = signature(&separator.separate(&left, &right)?);
-    let error = error(&found, &expected, 2 * model.stems().len());
-    match error <= LIMIT {
-        true => Ok(error),
-        false => Err(Error::SelfTest(error)),
+    Ok(errors(&found, &expected, model.stems().len()))
+}
+
+/// The largest error, if it is small enough.
+pub fn accept(errors: &[f32]) -> Result<f32> {
+    match largest(errors) {
+        error if error <= LIMIT => Ok(error),
+        error => Err(Error::SelfTest(error)),
     }
 }
 
@@ -135,17 +144,17 @@ mod tests {
 
     #[test]
     fn an_error_in_every_third_sample_is_found_at_its_size() {
-        const CHANNELS: usize = 2 * STEMS.len();
+        let error = |found: &[f32], good: &[f32]| largest(&errors(found, good, STEMS.len()));
         let good = signature(&stems(0.0));
-        assert_eq!(error(&good, &good, CHANNELS), 0.0);
-        let found = error(&signature(&stems(0.01)), &good, CHANNELS);
+        assert_eq!(error(&good, &good), 0.0);
+        let found = error(&signature(&stems(0.01)), &good);
         let actual = 0.01 / 3f32.sqrt();
         assert!(
             (found / actual - 1.0).abs() < 0.4,
             "{found} instead of {actual}"
         );
         let silent = signature(&stems(f32::NAN));
-        assert_eq!(error(&silent, &good, CHANNELS), f32::INFINITY);
+        assert_eq!(error(&silent, &good), f32::INFINITY);
     }
 
     #[test]

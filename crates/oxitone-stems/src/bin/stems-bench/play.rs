@@ -7,13 +7,15 @@ use std::time::{Duration, Instant};
 use clap::Args;
 use oxitone_stems::{
     Engines, Error, Event, PassTimes, Result, STEMS, Settings, StemRemover, StreamFormat, WINDOWS,
+    selftest,
 };
 
 #[derive(Args)]
 pub struct Play {
-    /// 16-bit stereo WAV, repeated until the time is up.
+    /// 16-bit stereo WAV, repeated until the time is up. Without one, the
+    /// self-test's signal.
     #[arg(long)]
-    audio: PathBuf,
+    audio: Option<PathBuf>,
     #[arg(long, default_value_t = 60.0)]
     seconds: f64,
     #[arg(long, default_value_t = 48_000)]
@@ -33,7 +35,7 @@ pub struct Play {
     crossfade: Option<f64>,
     #[arg(long)]
     shifts: Option<usize>,
-    /// Finds the shortest hop first, and goes on with it.
+    /// Finds the shortest hop first, and goes on with it for 15 s or more.
     #[arg(long)]
     calibrate: bool,
     /// Writes every pass's end and length in seconds to this file.
@@ -50,7 +52,14 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
     settings.lookahead_s = args.lookahead.unwrap_or(settings.lookahead_s);
     settings.crossfade_s = args.crossfade.unwrap_or(settings.crossfade_s);
     settings.shifts = args.shifts.unwrap_or(settings.shifts);
-    let audio = read_wav(&args.audio)?;
+    let audio = match &args.audio {
+        Some(path) => read_wav(path)?,
+        // Long enough that it does not repeat while the delay is measured.
+        None => {
+            let [left, right] = selftest::signal(60 * args.rate as usize);
+            left.into_iter().zip(right).map(|(l, r)| [l, r]).collect()
+        }
+    };
     let format = StreamFormat {
         rate: args.rate,
         max_block: args.block,
@@ -103,7 +112,9 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
     if args.calibrate {
         remover.calibrate();
     }
-    let blocks = (args.seconds / block_time) as usize;
+    let mut blocks = (args.seconds / block_time) as usize;
+    let after_calibration = (15.0 / block_time) as usize;
+    let mut calibrating = args.calibrate;
     // The delay is measured with the last seconds of input and output, where
     // nothing is removed and the output has to be the input.
     let kept = 5 * args.rate as usize;
@@ -116,7 +127,8 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
     let mut changes = 0;
     let mut running_since = Some(Instant::now());
     let start = Instant::now();
-    for block in 0..blocks {
+    let mut block = 0;
+    while block < blocks {
         let due = start + Duration::from_secs_f64(block as f64 * block_time);
         match due.checked_duration_since(Instant::now()) {
             Some(wait) => std::thread::sleep(wait),
@@ -151,13 +163,20 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
                 }
                 Event::Failed(error) => return Err(error),
                 Event::Calibrated { hop_s } => {
-                    println!("{:.1} s: calibrated", start.elapsed().as_secs_f64());
+                    let elapsed = start.elapsed().as_secs_f64();
+                    println!("{elapsed:.1} s: calibrated, shortest hop {hop_s:.3} s");
+                    calibrating = false;
                     settings.hop_s = hop_s;
                     remover.set_settings(settings)?;
                 }
-                event @ Event::Running(_) => {
+                Event::Running(timing) => {
                     running_since = Some(Instant::now());
-                    println!("{:.1} s: {event:?}", start.elapsed().as_secs_f64());
+                    println!(
+                        "{:.1} s: running, hop {:.3} s, delay {} frames",
+                        start.elapsed().as_secs_f64(),
+                        timing.hop_s(),
+                        timing.delay()
+                    );
                 }
                 event => println!("{:.1} s: {event:?}", start.elapsed().as_secs_f64()),
             }
@@ -183,10 +202,18 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
                 remover.late_hops()
             );
         }
+        block += 1;
+        if calibrating {
+            blocks = blocks.max(block + after_calibration);
+        }
     }
 
     if let Some(path) = &args.times {
         std::fs::write(path, log)?;
+    }
+    print_slowest(settling.iter().chain(&all));
+    if all.is_empty() {
+        return Err(Error::Engine("no pass was done in this time".into()));
     }
     all.sort();
     let ms = |time: Duration| time.as_secs_f64() * 1e3;
@@ -194,7 +221,7 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
     println!(
         "{:.0} s, {} passes: median {:.0} ms, p99 {:.0} ms, slowest {:.0} ms; shortest hop from \
          the latest {} passes {:.3} s",
-        args.seconds,
+        blocks as f64 * block_time,
         all.len(),
         at(0.5),
         at(0.99),
@@ -220,6 +247,19 @@ pub fn play(args: &Play, engines: Engines, mut settings: Settings) -> Result<()>
     }
     remover.stop();
     Ok(())
+}
+
+/// The driver may compile kernels again while they run, which slows some passes
+/// down once after a start (D140).
+fn print_slowest<'a>(passes: impl Iterator<Item = &'a Duration>) {
+    let mut first: Vec<_> = passes.take(100).enumerate().collect();
+    let count = first.len();
+    first.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
+    let slowest = first.iter().take(10);
+    let slowest =
+        slowest.map(|(i, time)| format!("{} ({:.0} ms)", i + 1, time.as_secs_f64() * 1e3));
+    let slowest = slowest.collect::<Vec<_>>().join(", ");
+    println!("slowest of the first {count} passes since the start: {slowest}");
 }
 
 fn changed(settings: Settings, count: u32) -> Settings {

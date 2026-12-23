@@ -120,6 +120,7 @@ fn main() -> ExitCode {
         weights: models.clone(),
         cache,
         onnx_runtime: bundled("libonnxruntime.so"),
+        software: false,
     };
     let stems = StemHost::new(engines, ui::post_stems);
     registry.register(StemsPlugin::new(stems.clone()));

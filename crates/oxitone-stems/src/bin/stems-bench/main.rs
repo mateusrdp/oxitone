@@ -2,21 +2,26 @@
 //! the app.
 
 mod play;
+mod report;
 
+use std::collections::HashMap;
+use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use oxitone_stems::{
-    BurnEngine, Engine, EngineKind, EngineSpec, Engines, Error, Model, Result, SAMPLE_RATE,
-    Separator, Settings, StemAudio, Tuning, WINDOWS, prepare_environment, selftest,
+    BurnEngine, CARD_VARIABLE, Choice, Engine, EngineKind, EngineSpec, Engines, Error, Model,
+    Result, SAMPLE_RATE, Separator, Settings, StemAudio, WINDOWS, card_names, card_wish, cards,
+    choose_card, prepare_environment, selftest,
 };
 use safetensors::SafeTensors;
 
 #[derive(Parser)]
 struct Args {
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, default_value = "vulkan")]
     engine: Kind,
     /// GPU engines only.
     #[arg(long, value_enum, default_value = "f32")]
@@ -25,7 +30,7 @@ struct Args {
     #[arg(long, default_value_t = std::thread::available_parallelism().map_or(1, |n| n.get()))]
     threads: usize,
     /// The author's safetensors file.
-    #[arg(long)]
+    #[arg(long, default_value = "htdemucs_6s.safetensors")]
     weights: PathBuf,
     /// The one that the weights belong to.
     #[arg(long, value_enum, default_value = "htdemucs_6s")]
@@ -33,12 +38,21 @@ struct Args {
     /// Where `self-test` and `play` keep tuning results and compiled kernels.
     #[arg(long, default_value = "target/m18/cache")]
     cache: PathBuf,
+    /// Runs Vulkan on the processor, with Mesa's lavapipe. Checks the kernels
+    /// under Mesa, but neither the compiler of its card drivers nor any speed.
+    #[arg(long)]
+    software: bool,
     #[command(subcommand)]
     command: Task,
 }
 
 #[derive(Subcommand)]
 enum Task {
+    /// Runs everything that is worth knowing about a graphics card, and writes
+    /// it to a text file. Sends nothing.
+    Report(report::Report),
+    /// Lists the cards that have a Vulkan driver, and the one that is used.
+    Cards,
     /// Largest difference per stem from the files written by `reference.py`.
     Compare { references: Vec<PathBuf> },
     /// Time per pass for one window. Run once per window: memory figures are
@@ -50,7 +64,8 @@ enum Task {
         #[arg(long, default_value_t = 100)]
         passes: usize,
     },
-    /// Loads an engine as the app would and prints its error.
+    /// Loads an engine as the app would and prints its error. If it is refused,
+    /// also the error of each stem and the kernels that its tuning chose.
     SelfTest {
         #[arg(long, default_value_t = 220_500)]
         window: usize,
@@ -112,23 +127,34 @@ impl log::Log for Warnings {
     fn flush(&self) {}
 }
 
-fn main() -> Result<()> {
+fn main() {
     if log::set_logger(&Warnings).is_ok() {
         log::set_max_level(log::LevelFilter::Warn);
     }
-    let args = Args::parse();
-    let cache = std::path::absolute(&args.cache)?;
+    let result = run(&Args::parse());
+    if let Err(error) = &result {
+        eprintln!("Error: {error}");
+    }
+    let _ = std::io::stdout().flush();
+    // Nvidia's driver may be compiling kernels again (D140), and its exit
+    // handlers sometimes crash beneath that.
+    // SAFETY: ends the process. Nothing is left to be written.
+    unsafe { libc::_exit(i32::from(result.is_err())) }
+}
+
+fn run(args: &Args) -> Result<()> {
+    if let Task::Report(task) = &args.command {
+        return report::report(task, args);
+    }
+    let engines = engines(args)?;
     // SAFETY: no thread was started yet.
-    unsafe { prepare_environment(&cache) };
-    let engines = Engines {
-        weights: [(args.model.into(), args.weights.clone())].into(),
-        cache,
-        onnx_runtime: None,
-    };
+    unsafe { prepare_environment(&engines.cache) };
     match &args.command {
-        Task::Compare { references } => compare(&args, references),
-        Task::Speed { window, passes } => speed(&args, *window, *passes),
-        Task::SelfTest { window } => self_test(&args, &engines, *window),
+        Task::Report(_) => Ok(()),
+        Task::Cards => list_cards(args),
+        Task::Compare { references } => compare(args, references),
+        Task::Speed { window, passes } => speed(args, *window, *passes),
+        Task::SelfTest { window } => self_test(args, &engines, *window),
         Task::TestSignal { out } => test_signal(out),
         Task::Signatures { references, out } => signatures(references, out),
         Task::Play(task) => play::play(
@@ -137,6 +163,33 @@ fn main() -> Result<()> {
             Settings::new(args.engine.shipped()?, args.model.into()),
         ),
     }
+}
+
+fn engines(args: &Args) -> Result<Engines> {
+    Ok(Engines {
+        weights: [(args.model.into(), args.weights.clone())].into(),
+        cache: std::path::absolute(&args.cache)?,
+        onnx_runtime: None,
+        software: args.software,
+    })
+}
+
+fn list_cards(args: &Args) -> Result<()> {
+    let cards = cards();
+    let wish = card_wish();
+    let used = choose_card(&cards, wish.as_deref(), args.software);
+    for (i, (card, name)) in cards.iter().zip(card_names(&cards)).enumerate() {
+        let mark = if used.as_ref().is_ok_and(|used| *used == i) {
+            "used"
+        } else {
+            "    "
+        };
+        println!("{mark} {name}: {card}");
+    }
+    if let Some(wish) = wish {
+        println!("{CARD_VARIABLE} is {wish}");
+    }
+    used.map(|_| ())
 }
 
 fn load(args: &Args, window: usize) -> Result<Separator<Box<dyn Engine>>> {
@@ -152,7 +205,7 @@ fn engine(args: &Args, window: usize) -> Result<Box<dyn Engine>> {
             model,
             window,
         };
-        if let Some(tuning) = Tuning::new(&args.cache, spec) {
+        if let Some(tuning) = engines(args)?.tuning(spec)? {
             tuning.select();
         }
     }
@@ -200,6 +253,16 @@ fn read(path: &Path) -> Result<Vec<u8>> {
 }
 
 impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Ndarray => "ndarray",
+            Kind::Cpu => "cpu",
+            Kind::Vulkan => "vulkan",
+            Kind::Cuda => "cuda",
+            Kind::Onnx => "onnx",
+        }
+    }
+
     fn shipped(self) -> Result<EngineKind> {
         match self {
             Kind::Cuda => Ok(EngineKind::Cuda),
@@ -216,18 +279,61 @@ fn self_test(args: &Args, engines: &Engines, window: usize) -> Result<()> {
         model: args.model.into(),
         window,
     };
+    let tuning = engines.tuning(spec)?;
+    // What `Engines::load` does, but with a look at what goes wrong.
+    let attempt = || {
+        let mut separator = Separator::new(engines.load_untested(spec)?);
+        let errors = selftest::measure(&mut separator, spec.model, window)?;
+        let accepted = selftest::accept(&errors);
+        if accepted.is_err() {
+            println!("error of each stem, at most {:.0e}:", selftest::LIMIT);
+            for (stem, error) in spec.model.stems().iter().zip(&errors) {
+                println!("  {stem:<7} {error:.1e}");
+            }
+        }
+        Ok((separator, accepted?))
+    };
+    let mut shown = HashMap::new();
     let start = Instant::now();
-    let engine = engines.load(spec)?;
+    let (mut separator, error) = match &tuning {
+        None => attempt()?,
+        Some(tuning) => tuning.run(|| {
+            let result = catch_unwind(AssertUnwindSafe(attempt));
+            if !matches!(result, Ok(Ok(_))) {
+                print_choices(&tuning.choices(), &mut shown);
+            }
+            result.unwrap_or_else(|panic| resume_unwind(panic))
+        })?,
+    };
     let loading = start.elapsed();
+    let [left, right] = selftest::signal(window);
     let start = Instant::now();
-    let error = selftest::check(&mut Separator::new(engine), spec.model, window)?;
+    separator.separate(&left, &right)?;
     println!(
-        "{:?} {window}: error {error:.1e}, load with tuning and test {:.2} s, next pass {:.2} s",
-        args.engine,
+        "{:.1} s window: error {error:.1e}, start {:.2} s, next pass {:.3} s",
+        seconds(window),
         loading.as_secs_f64(),
         start.elapsed().as_secs_f64()
     );
     Ok(())
+}
+
+/// Only those that differ from an earlier attempt. Two attempts with other
+/// results point to the faulty kernel.
+fn print_choices(choices: &[Choice], shown: &mut HashMap<String, String>) {
+    match shown.is_empty() {
+        true => println!("kernels that the tuning chose:"),
+        false => println!("kernels that this tuning chose differently:"),
+    }
+    for choice in choices {
+        let before = shown.insert(choice.operation.clone(), choice.kernel.clone());
+        if before.as_ref() != Some(&choice.kernel) {
+            println!(
+                "  {}: {} in {:.3} ms, {} others did not run",
+                choice.operation, choice.kernel, choice.ms, choice.failed
+            );
+        }
+    }
 }
 
 /// A WAV with 32-bit floats per window.
