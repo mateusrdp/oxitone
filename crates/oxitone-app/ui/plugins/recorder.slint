@@ -1,0 +1,151 @@
+import { Button, Palette } from "std-widgets.slint";
+import { Choice } from "../choice.slint";
+import { Info } from "../info.slint";
+
+export global RecorderUi {
+    in property <bool> recording;
+    in property <bool> failed;
+    // Whether a recording can start.
+    in property <bool> ready;
+    in property <string> status;
+    in property <string> file;
+    in property <[string]> formats;
+    // Bound two-way: a choice would otherwise replace a one-way binding, and
+    // later pushes from Rust would not show.
+    in-out property <int> format;
+    // The sample formats or bit rates of the chosen format.
+    in property <[string]> qualities;
+    in-out property <int> quality;
+    in property <string> format-note;
+    in property <string> folder;
+    callback start();
+    callback stop();
+    callback set-format(int);
+    callback set-quality(int);
+    callback choose-folder();
+}
+
+export component View inherits VerticalLayout {
+    spacing: 12px;
+    alignment: start;
+
+    Rectangle {
+        background: Palette.alternate-background;
+        border-radius: 6px;
+
+        HorizontalLayout {
+            padding: 8px;
+            spacing: 8px;
+
+            VerticalLayout {
+                alignment: center;
+
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: RecorderUi.recording || RecorderUi.failed ? #f85149 : #7d8590;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+
+                Text {
+                    text: RecorderUi.status;
+                    wrap: word-wrap;
+                    color: Palette.foreground;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+
+                if RecorderUi.file != "": Text {
+                    text: RecorderUi.file;
+                    wrap: word-wrap;
+                    color: Palette.foreground;
+                    opacity: 0.75;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                Button {
+                    text: RecorderUi.recording ? "Stop" : "Record";
+                    primary: !RecorderUi.recording;
+                    enabled: RecorderUi.recording || RecorderUi.ready;
+                    clicked => {
+                        if RecorderUi.recording {
+                            RecorderUi.stop();
+                        } else {
+                            RecorderUi.start();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 24px;
+        alignment: start;
+
+        Choice {
+            label: "Format";
+            label-width: 50px;
+            info: RecorderUi.format-note;
+            model: RecorderUi.formats;
+            index <=> RecorderUi.format;
+            chosen(i) => {
+                RecorderUi.set-format(i);
+            }
+        }
+
+        Choice {
+            label: "Quality";
+            label-width: 50px;
+            model: RecorderUi.qualities;
+            index <=> RecorderUi.quality;
+            chosen(i) => {
+                RecorderUi.set-quality(i);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        Text {
+            width: 50px;
+            text: "Folder";
+            vertical-alignment: center;
+            color: Palette.foreground;
+        }
+
+        Info {
+            about: "recordings";
+            text: "A recording holds the sound at the recorder's place in the plugin list, for all channels. Move it up to leave out the plugins below it.\n\nOxiTone Output's volume is part of the sound, so a low volume makes a quiet recording.\n\nFormat, quality and folder count from the next recording on.";
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: RecorderUi.folder;
+            overflow: elide;
+            vertical-alignment: center;
+            color: Palette.foreground;
+            accessible-role: text;
+            accessible-label: "Folder: " + self.text;
+        }
+
+        Button {
+            text: "Choose…";
+            clicked => {
+                RecorderUi.choose-folder();
+            }
+        }
+    }
+}

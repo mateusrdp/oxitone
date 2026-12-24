@@ -16,6 +16,7 @@ path = "src/main.rs"
 oxitone-pw.workspace = true
 oxitone-core.workspace = true
 oxitone-dsp.workspace = true
+oxitone-recorder.workspace = true
 # Both GPU engines and ONNX Runtime, picked at run time (D139).
 oxitone-stems = { workspace = true, features = ["gpu", "onnx"] }
 # unstable-winit-030: raising an already visible window needs winit's focus_window.
@@ -65,8 +66,8 @@ extended-description = """\
 OxiTone processes everything the computer plays and, if turned on, what the \
 microphone records. It has a graphic and a parametric equalizer, a \
 compressor, a limiter, auto gain, a bass enhancer, noise reduction and a \
-noise gate for the microphone, and stem removal, which takes instruments or \
-vocals out of music. It works with any channel layout and keeps settings in \
+noise gate for the microphone, stem removal, which takes instruments or \
+vocals out of music, and a recorder. It works with any channel layout and keeps settings in \
 profiles."""
 assets = [
     ["target/release/oxitone", "usr/bin/", "755"],
