@@ -1,4 +1,4 @@
-//! Audio shared between the audio thread and the worker, addressed by its
+//! Audio shared between the audio thread and a worker, addressed by its
 //! absolute position in the stream.
 //!
 //! Unlike a queue it never fills up: the writer overwrites the oldest audio, so
@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
-pub(crate) struct Ring {
+pub struct Ring {
     samples: Box<[AtomicU32]>,
     channels: usize,
     mask: u64,
@@ -27,6 +27,7 @@ impl Ring {
         }
     }
 
+    /// Frames it holds, which is a power of two.
     pub fn capacity(&self) -> u64 {
         self.mask + 1
     }
@@ -75,13 +76,15 @@ impl Ring {
         self.end.load(Ordering::Relaxed) + margin as u64 <= position + self.capacity()
     }
 
+    /// The samples at `position`, one per channel.
     pub fn frame(&self, position: u64) -> &[AtomicU32] {
         let first = (position & self.mask) as usize * self.channels;
         &self.samples[first..first + self.channels]
     }
 }
 
-pub(crate) fn load(sample: &AtomicU32) -> f32 {
+/// A sample of a [`Ring::frame`].
+pub fn load(sample: &AtomicU32) -> f32 {
     f32::from_bits(sample.load(Ordering::Relaxed))
 }
 

@@ -13,9 +13,11 @@ pub mod plugins;
 pub mod presets;
 pub mod processor;
 pub mod profile;
+pub mod ring;
 pub mod saver;
 pub mod slices;
 pub mod store;
+pub mod wake;
 
 pub use controller::ChainController;
 pub use groups::{ChannelGroups, Grouping, Role};

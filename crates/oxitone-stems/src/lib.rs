@@ -14,12 +14,10 @@ mod onnx_engine;
 mod plugin;
 mod processor;
 mod resample;
-mod ring;
 pub mod selftest;
 mod separator;
 mod settings;
 mod tuning;
-mod wake;
 pub mod weights;
 mod worker;
 

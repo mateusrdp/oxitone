@@ -14,6 +14,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 log.workspace = true
+# `eventfd`, with which the audio thread wakes a worker.
+libc = "0.2"
 
 [features]
 # Plugins that exist only to test the host (see `plugins::register_test_plugins`).
