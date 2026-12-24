@@ -230,6 +230,7 @@ A driver of our own is the problem:
 - It is a kernel driver in C++, from Microsoft's [SysVAD](https://learn.microsoft.com/en-us/samples/microsoft/windows-driver-samples/sysvad-virtual-audio-device-driver-sample) or its [simple sample](https://learn.microsoft.com/en-us/samples/microsoft/windows-driver-samples/simple-audio-sample-device-driver).
 - Microsoft must sign it. That takes a hardware developer account and an [extended validation certificate](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-attestation), and Microsoft's cheaper signing service [is not accepted](https://learn.microsoft.com/en-us/answers/questions/5866910/hardware-program-verification-using-azures-trusted). One developer there puts the certificate at about $300 a year.
 - [FxSound](https://github.com/fxsound2/fxsound-app) works this way. Its program is AGPL, but building it needs the driver from its installer.
+
 So the first version would use a driver from elsewhere.
 
 #### Which driver
