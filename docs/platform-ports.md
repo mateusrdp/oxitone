@@ -30,8 +30,8 @@ PipeWire, PulseAudio and ALSA are all Linux, so `cfg(target_os)` cannot tell the
 shared, no platform code        backend, one per build       desktop, one per system
 ────────────────────────        ──────────────────────       ───────────────────────
 oxitone-dsp                     oxitone-pw                   oxitone-desktop-linux
-oxitone-core                    oxitone-pulse                oxitone-desktop-macos
-oxitone-engine (interface)      oxitone-alsa                 oxitone-desktop-windows
+oxitone-core                    oxitone-pa                   oxitone-desktop-macos
+oxitone-engine (interface)      oxitone-asound               oxitone-desktop-windows
 oxitone-recorder                oxitone-coreaudio
 oxitone-stems                   oxitone-wasapi
 oxitone-app (becomes a library: UI and models)
