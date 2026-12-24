@@ -10,9 +10,11 @@ mod graph;
 mod owned;
 mod pipeline;
 mod rate;
+mod tap;
 mod volume;
 
 pub use engine::{Device, EngineConfig, EngineHandle, Event, PipelineConfig, spawn};
+pub use tap::InputListener;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

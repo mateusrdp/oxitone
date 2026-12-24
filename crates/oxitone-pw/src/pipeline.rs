@@ -23,7 +23,6 @@
 //!   `docs/performance.md`.
 //! - Left: the listening list at the end of `docs/plan.md`.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use oxitone_core::{
@@ -31,7 +30,6 @@ use oxitone_core::{
     Profile, StateSender,
 };
 use pipewire::core::CoreRc;
-use pipewire::link::Link;
 use pipewire::metadata::Metadata;
 use pipewire::node::Node;
 use pipewire::properties::properties;
@@ -45,13 +43,13 @@ use crate::device::{
 use crate::engine::{Device, Event, Scheduler};
 use crate::filter::{DspFilter, FilterConfig, FilterState};
 use crate::graph::{Graph, NodeInfo, PortDirection, match_ports};
-use crate::owned::{Owned, Retries};
+use crate::owned::{Links, Owned, Retries};
 use crate::volume::{MIN_GAIN, props_pod};
 
 /// Rate assumed until the process callback has reported the real one.
-const INITIAL_RATE: u32 = 48_000;
+pub const INITIAL_RATE: u32 = 48_000;
 /// Largest quantum PipeWire allows by default; only informs `prepare`.
-const MAX_FRAMES: usize = 8192;
+pub const MAX_FRAMES: usize = 8192;
 
 /// What differs between the output and the input pipeline.
 #[derive(Debug)]
@@ -155,7 +153,7 @@ pub struct Pipeline {
     /// Node id of a filter that was destroyed but whose removal the
     /// registry has not confirmed yet.
     removed_filter: Option<u32>,
-    links: HashMap<(u32, u32), Owned<Link>>,
+    links: Links,
     retries: Rc<Retries>,
     /// Rate last reported to the application.
     reported_rate: Option<u32>,
@@ -171,8 +169,10 @@ impl Pipeline {
         selection: DeviceSelection,
         enabled: bool,
     ) -> Self {
+        let retries = Rc::<Retries>::default();
         Pipeline {
             spec,
+            links: Links::new(core.clone(), scheduler.clone(), retries.clone()),
             core,
             scheduler,
             events,
@@ -189,8 +189,7 @@ impl Pipeline {
             virtual_node: None,
             chain: None,
             removed_filter: None,
-            links: HashMap::new(),
-            retries: Rc::default(),
+            retries,
             reported_rate: None,
         }
     }
@@ -238,10 +237,26 @@ impl Pipeline {
         self.enabled = enabled;
     }
 
+    /// The node that has what the input pipeline gives to applications: its
+    /// virtual source or, while the pipeline is off, the device itself.
+    pub fn source<'g>(&self, graph: &'g Graph) -> Option<&'g NodeInfo> {
+        // Until the graph has lost it, links to it may exist.
+        let virtual_node = graph.node_by_name(self.spec.node_name);
+        if self.enabled || virtual_node.is_some() {
+            return virtual_node;
+        }
+        graph.node_by_name(self.target.as_deref()?)
+    }
+
+    /// Id of the chain's node, while there is one.
+    pub fn chain_id(&self) -> Option<u32> {
+        self.chain.as_ref()?.filter.node_id()
+    }
+
     pub fn reconcile(&mut self, graph: &Graph, defaults: &Defaults, metadata: Option<&Metadata>) {
         let kind = self.spec.kind;
         let defaults = defaults.get(kind);
-        self.links.retain(|_, l| !l.dead.get());
+        self.links.forget_dead();
         if self
             .virtual_node
             .as_ref()
@@ -301,7 +316,7 @@ impl Pipeline {
             && desired
                 .iter()
                 .all(|&(output, input)| graph.link_between(output, input).is_some());
-        self.apply_links(desired);
+        self.links.apply(desired);
 
         let device_gain = graph.volume(target.id);
         // A sink's volume scales its monitor ports, which feed the chain. A
@@ -609,6 +624,7 @@ impl Pipeline {
         let config = FilterConfig {
             node_name: self.spec.filter_name,
             description: self.spec.filter_description,
+            is_tap: false,
         };
         let rate_changed = self.scheduler.rate_changed.clone();
         match DspFilter::new(
@@ -710,37 +726,6 @@ impl Pipeline {
         let mut links = match_ports(&upstream, &filter_in);
         links.extend(match_ports(&filter_out, &downstream));
         links
-    }
-
-    fn apply_links(&mut self, desired: Vec<(u32, u32)>) {
-        let stale: Vec<(u32, u32)> = self
-            .links
-            .keys()
-            .filter(|pair| !desired.contains(pair))
-            .copied()
-            .collect();
-        for pair in stale {
-            self.links.remove(&pair);
-        }
-        for (output, input) in desired {
-            if self.links.contains_key(&(output, input)) {
-                continue;
-            }
-            let props = properties! {
-                "link.output.port" => output.to_string(),
-                "link.input.port" => input.to_string(),
-                "object.linger" => "false",
-            };
-            match self.core.create_object::<Link>("link-factory", &props) {
-                Ok(link) => {
-                    self.links.insert(
-                        (output, input),
-                        Owned::new(link, &self.scheduler, &self.retries),
-                    );
-                }
-                Err(e) => log::error!("cannot link {output} → {input}: {e}"),
-            }
-        }
     }
 
     fn drop_links(&mut self) {

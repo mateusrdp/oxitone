@@ -29,6 +29,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M21 | done (measured live on one Nvidia card with null sinks; listened to on a real sound card) |
 | M22 | done: a change of the graph's rate is noticed at once (measured live with null sinks under PipeWire 1.6.12) |
 | M23 | done: full code review (`docs/review.md`), a warning on untested graphics cards, credits, and the README and documentation brought up to date (decisions D169 to D177) |
+| M24 | done: a recorder for the output (measured live with null sinks; the folder dialog, a real sound card and real surround are open; decisions D180 to D185) |
 
 No milestone is open. What was heard in the listening tests, and what stays untested, is at the end of this page.
 
@@ -648,6 +649,26 @@ Met by (details in `docs/review.md` and in `docs/performance.md`, "After the cod
 - **Warning:** with the RTX 3080 Ti off the list it appeared before anything was loaded, on Vulkan and on CUDA, and its button changed to the CPU engine. With the card on the list it did not appear. Without a Vulkan driver it says that none can be used.
 - **Credits:** `packaging/notices.py check` in CI; the packages carry the notices of all 463 linked libraries.
 - **Open:** a real download, two screens of different scale, a real screen reader and Wayland were not tried.
+
+## M24: recorder (M), output pipeline
+A plugin that saves what is played to a file, as WAV, FLAC, MP3 or Ogg Vorbis, with an option to include the input (user).
+
+Acceptance criteria
+- Every format is read by an independent decoder with the right rate, channels, order and length, and at the level that was played.
+- The audio passes unchanged, and the audio thread allocates and waits for nothing, whether a recording starts, runs or stops.
+- A new plugin order goes on in the same file without a gap or a click; a new rate or layout goes on in a second file.
+- Quitting completes the file.
+- With the input included, output and input keep in step for as long as the recording runs, the mix does not clip, and the microphone runs only then.
+- It adds no system library and no build tool.
+- fmt, clippy `-D warnings`, the tests and the check of the credits are green.
+
+Met by (`crates/oxitone-recorder/tests`, and live with PipeWire 1.0.5 and null sinks)
+- **Formats:** ffmpeg reads all four at 16 to 192 kHz with 1, 2 and 8 channels. Live, WAV, FLAC and MP3 were within 0.001 dB of the tone that was played, Ogg Vorbis within 0.1 dB. Floating point WAV is bit-exact.
+- **Changes while recording:** dragging the plugin and a change to 96 kHz, live. A pause of the output, a stop during one, and SIGTERM too.
+- **Input:** with a virtual microphone, live: both tones at their levels, the input pipeline switched on in the middle of a recording, and its volume changed. The node is gone after the recording.
+- **Speed:** see `docs/performance.md`.
+
+**Not tested:** two real devices with clocks of their own, the folder dialog, a real sound card, a disk that is full or stalls (only simulated, by an unusable folder and by playing faster than real time), and WAV beyond 4 GiB as a whole file (only its header).
 
 ## Listening tests
 Done by the user on 23 and 24 December 2026, with a Scarlett 2i2 in stereo, the merged M23 and CUDA unless noted. One listener, a few songs.

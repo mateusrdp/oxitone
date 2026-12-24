@@ -1,4 +1,5 @@
-//! Safe wrapper over `pw_filter` with N DSP input and N DSP output ports.
+//! Safe wrapper over `pw_filter` with N DSP input and N DSP output ports, or
+//! with inputs only.
 //!
 //! pipewire-rs has no safe filter API, so this module contains all the
 //! unsafe FFI for it. The filter runs a [`Chain`] in its real-time process
@@ -45,6 +46,10 @@ impl FilterState {
 pub struct FilterConfig<'a> {
     pub node_name: &'a str,
     pub description: &'a str,
+    /// Only listens: it has no outputs, keeps what it is linked to running, and
+    /// has one more input, the last, whose audio is ignored. A link to that one
+    /// puts the filter into the same cycle as another node, and after it.
+    pub is_tap: bool,
 }
 
 /// A connected `pw_filter` node. Must be created and dropped on the
@@ -84,7 +89,7 @@ impl DspFilter {
             "node.dont-reconnect" => "true",
             // The filter alone must not keep the device running: the graph
             // suspends when no application plays to the virtual sink.
-            "node.passive" => "true",
+            "node.passive" => if config.is_tap { "false" } else { "true" },
         };
         let name = CString::new(config.node_name).map_err(|_| Error::InvalidName)?;
         // SAFETY: `core` is a live core on this thread; ownership of `props`
@@ -103,6 +108,7 @@ impl DspFilter {
             slices: SliceTable::with_capacity(layout.channels()),
             unheard: vec![vec![0.0; max_frames]; layout.channels()],
             rate: rate.clone(),
+            is_tap: config.is_tap,
         });
         let status = Box::new(StatusData {
             on_state: Box::new(on_state),
@@ -139,38 +145,27 @@ impl DspFilter {
         }
 
         for (index, position) in filter.layout.positions().iter().enumerate() {
-            for (direction, prefix) in [
-                (spa_sys::SPA_DIRECTION_INPUT, "input"),
-                (spa_sys::SPA_DIRECTION_OUTPUT, "output"),
-            ] {
-                let port_props = properties! {
-                    "format.dsp" => "32 bit float mono audio",
-                    "port.name" => format!("{prefix}_{index}_{position}"),
-                    "audio.channel" => position.as_str(),
-                };
-                // SAFETY: `raw` is live; ownership of `port_props` passes to
-                // the filter; no extra port data or params are requested.
-                let port = unsafe {
-                    pw_sys::pw_filter_add_port(
-                        raw.as_ptr(),
-                        direction,
-                        pw_sys::pw_filter_port_flags_PW_FILTER_PORT_FLAG_MAP_BUFFERS,
-                        0,
-                        port_props.into_raw(),
-                        ptr::null_mut(),
-                        0,
-                    )
-                };
-                if port.is_null() {
-                    return Err(Error::Create("filter port"));
-                }
-                // SAFETY: not connected yet, so the data loop cannot run.
-                let rt = unsafe { &mut *rt_ptr };
-                match direction {
-                    spa_sys::SPA_DIRECTION_INPUT => rt.inputs.push(port),
-                    _ => rt.outputs.push(port),
-                }
-            }
+            let name = |prefix| format!("{prefix}_{index}_{position}");
+            let input = filter.add_port(
+                spa_sys::SPA_DIRECTION_INPUT,
+                &name("input"),
+                position.as_str(),
+            )?;
+            let output = match config.is_tap {
+                true => ptr::null_mut(),
+                false => filter.add_port(
+                    spa_sys::SPA_DIRECTION_OUTPUT,
+                    &name("output"),
+                    position.as_str(),
+                )?,
+            };
+            // SAFETY: not connected yet, so the data loop cannot run.
+            let rt = unsafe { &mut *rt_ptr };
+            rt.inputs.push(input);
+            rt.outputs.push(output);
+        }
+        if config.is_tap {
+            filter.add_port(spa_sys::SPA_DIRECTION_INPUT, "clock", "MONO")?;
         }
 
         let latency = process_latency_pod(0)?;
@@ -192,6 +187,36 @@ impl DspFilter {
             return Err(Error::Connect(res));
         }
         Ok((filter, chain_sender))
+    }
+
+    fn add_port(
+        &self,
+        direction: spa_sys::spa_direction,
+        name: &str,
+        channel: &str,
+    ) -> Result<*mut c_void, Error> {
+        let props = properties! {
+            "format.dsp" => "32 bit float mono audio",
+            "port.name" => name,
+            "audio.channel" => channel,
+        };
+        // SAFETY: `raw` is live; ownership of `props` passes to the filter; no
+        // extra port data or params are requested.
+        let port = unsafe {
+            pw_sys::pw_filter_add_port(
+                self.raw.as_ptr(),
+                direction,
+                pw_sys::pw_filter_port_flags_PW_FILTER_PORT_FLAG_MAP_BUFFERS,
+                0,
+                props.into_raw(),
+                ptr::null_mut(),
+                0,
+            )
+        };
+        match port.is_null() {
+            true => Err(Error::Create("filter port")),
+            false => Ok(port),
+        }
     }
 
     pub fn layout(&self) -> &ChannelLayout {
@@ -282,6 +307,7 @@ struct StatusData {
 /// accessed only from the data loop while the filter is connected.
 struct RtData {
     inputs: Vec<*mut c_void>,
+    /// Null for a tap.
     outputs: Vec<*mut c_void>,
     chain: Box<Chain>,
     updates: StateReceiver<Chain>,
@@ -289,6 +315,7 @@ struct RtData {
     /// Stands in for the output of a port that has no buffer.
     unheard: Vec<Vec<f32>>,
     rate: Arc<GraphRate>,
+    is_tap: bool,
 }
 
 impl RtData {
@@ -317,16 +344,15 @@ impl RtData {
         let mut buffers = self.slices.take();
         let mut complete = true;
         let ports = self.inputs.iter().zip(&self.outputs);
-        let mut heard = false;
+        let mut heard = self.is_tap;
         for ((&input, &output), unheard) in ports.zip(&mut self.unheard) {
             // SAFETY: port pointers come from `pw_filter_add_port` and stay
             // valid while connected; DSP buffers hold `frames` f32 samples.
-            let (src, dst) = unsafe {
-                (
-                    pw_sys::pw_filter_get_dsp_buffer(input, frames).cast::<f32>(),
-                    pw_sys::pw_filter_get_dsp_buffer(output, frames).cast::<f32>(),
-                )
+            let buffer = |port: *mut c_void| match port.is_null() {
+                true => ptr::null_mut(),
+                false => unsafe { pw_sys::pw_filter_get_dsp_buffer(port, frames).cast::<f32>() },
             };
+            let (src, dst) = (buffer(input), buffer(output));
             // A port that nothing is linked to has no buffer. The chain still
             // needs its channel, or the others would go unprocessed.
             let out = if !dst.is_null() {
@@ -349,7 +375,9 @@ impl RtData {
         }
         // Until the control side has rebuilt the chain for a new sample rate,
         // pass audio through unchanged rather than filter at the wrong rate.
-        if heard && complete && self.chain.sample_rate() as u32 == rate {
+        // A tap only copies, which no rate can spoil.
+        let fits = self.is_tap || self.chain.sample_rate() as u32 == rate;
+        if heard && complete && fits {
             self.chain.process(&mut buffers);
         }
         self.slices.put_back(buffers);

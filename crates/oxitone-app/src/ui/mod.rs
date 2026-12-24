@@ -27,12 +27,14 @@ use oxitone_core::{
     Profile, Registry, Saver,
 };
 use oxitone_pw::{EngineHandle, Event};
+use oxitone_recorder::Recorder;
 use oxitone_stems::{Notice, StemHost};
 use slint::{ComponentHandle, SharedString};
 
 use crate::autostart::Autostart;
 use curves::CurveSet;
 use history::History;
+use plugins::recorder::RecorderView;
 use plugins::stem_removal::StemRemovalView;
 use plugins::{Editor, PluginUi};
 use push::string_model;
@@ -76,6 +78,7 @@ pub struct Context {
     pub stems: Arc<StemHost>,
     /// Where each separation model is or will be.
     pub models: HashMap<oxitone_stems::Model, PathBuf>,
+    pub recorder: Arc<Recorder>,
 }
 
 thread_local! {
@@ -121,6 +124,11 @@ pub fn post_download(model: oxitone_stems::Model, progress: crate::model::Progre
     let _ = slint::invoke_from_event_loop(move || {
         with_app(|app| app.with_window(|window| app.stems.on_download(window, model, progress)));
     });
+}
+
+/// Shows what the recorder does. Callable from any thread.
+pub fn post_recorder() {
+    let _ = slint::invoke_from_event_loop(|| with_app(|app| app.on_recorder()));
 }
 
 /// Reports whether a tray host is on the bus. Callable from any thread.
@@ -181,6 +189,8 @@ pub struct App {
     views: Vec<Option<Box<dyn PluginUi>>>,
     /// Also in `views`; it is told what the engine does.
     stems: Rc<StemRemovalView>,
+    /// Also in `views`; it is told how a recording goes.
+    recorder: Rc<RecorderView>,
     curves: RefCell<CurveSet>,
     meters: [Arc<Meters>; 2],
     tray: Tray,
@@ -192,7 +202,8 @@ impl App {
         let mut views: Vec<Option<Box<dyn PluginUi>>> =
             context.registry.iter().map(|_| None).collect();
         let stems = Rc::new(StemRemovalView::new(context.stems, context.models));
-        for view in plugins::all(stems.clone()) {
+        let recorder = Rc::new(RecorderView::new(context.recorder));
+        for view in plugins::all(stems.clone(), recorder.clone()) {
             match context
                 .registry
                 .iter()
@@ -220,6 +231,7 @@ impl App {
             model: RefCell::new(model),
             views,
             stems,
+            recorder,
             tray,
             autostart: context.autostart,
         });

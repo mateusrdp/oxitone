@@ -16,12 +16,12 @@ use std::time::{Duration, Instant};
 use crate::calibrate::PassTimes;
 use crate::processor::{Shared, Tap};
 use crate::resample::Blocks;
-use crate::ring::{Ring, load};
-use crate::wake::Wake;
 use crate::{
     Engine, EngineKind, EngineSpec, Error, Hops, Link, Result, Separator, Settings, StemProcessor,
     StreamFormat, Timing,
 };
+use oxitone_core::ring::{Ring, load};
+use oxitone_core::wake::Wake;
 
 /// More than the longest delay, window and hop together.
 const INPUT_S: usize = 21;
