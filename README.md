@@ -22,7 +22,7 @@ OxiTone puts a virtual output device, and if you want a virtual microphone, betw
 | [Noise reduction](docs/manual/noise-reduction.md) with RNNoise | | ✓ | some ms |
 | [Noise gate](docs/manual/noise-gate.md) | | ✓ | none |
 | [Stem removal](docs/manual/stem-removal.md): takes vocals, drums, bass, guitar or piano out of music, for playing along | ✓ | | 0.5 to 2 s |
-| [Recorder](docs/manual/recorder.md): saves what is played as WAV, FLAC, MP3 or Ogg Vorbis | ✓ | | none |
+| [Recorder](docs/manual/recorder.md): saves what is played, with the microphone if you like, as WAV, FLAC, MP3 or Ogg Vorbis | ✓ | | none |
 
 - **Any channel layout**, from mono to 7.1 and beyond, with settings for all channels, for each speaker group or for each channel.
 - **Profiles** for each pipeline, with built-in ones for music, films, games and voice. Everything is saved as you go, and can be undone.

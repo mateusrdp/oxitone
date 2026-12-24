@@ -10,13 +10,24 @@ Select **Recorder** in the plugin list and press **Record**. The line above show
 
 The files are named after the date and time, for example `OxiTone 2026-12-24 15-30-12.flac`. An existing file is never replaced.
 
-While no application plays anything, PipeWire pauses the output, and the recording pauses with it. Silence that an application plays, such as the end of a song, is recorded.
+While no application plays anything and the input is not included, PipeWire pauses the output, and the recording pauses with it. Silence that an application plays, such as the end of a song, is recorded.
 
 ## What is recorded
 
 - **The sound at the recorder's place in the list.** At the end, that is what you hear, with every plugin applied. [Move it up](plugins.md#changing-the-order) to leave out the plugins below it; at the top it records the original.
 - **With OxiTone Output's volume.** The [volume](volume.md) applies before the plugins, so a low volume makes a quiet recording. For a full level, turn OxiTone Output up and your amplifier down. The device's own volume plays no part.
 - **All channels.** MP3 has two at most: surround is mixed down, without the subwoofer channel.
+
+## Including the input
+
+Tick **Include the input** to mix in what applications get from OxiTone Input: your microphone, with the plugins of the Input tab. While the input is off, it is the microphone as it is.
+
+- The microphone runs while the recording does, and stops with it. You do not hear it.
+- **OxiTone Input's volume** sets how loud it is in the recording.
+- The recording does not pause when no application plays anything.
+- A mono microphone goes to both sides. In a surround recording, the input goes to the front left and right.
+- Music and voice together can be louder than a file can hold, so loud moments of the mix are held at −1 dB. A recording without the input is not touched.
+- With speakers, the microphone picks up the music a second time. Headphones prevent that.
 
 ## Format and quality
 
@@ -38,7 +49,7 @@ Changes count from the next recording on. The settings are part of the [profile]
 
 ## When a recording ends or splits
 
-- A file has one sample rate and one channel layout. If either changes, for example with another device, the recording goes on in a second file.
+- A file has one sample rate and one channel layout. If either changes, for example with another device, the recording goes on in a second file. Another microphone during a recording does not split it.
 - Switching the recorder or the output off ends the recording. So does a profile in which the recorder is off.
 - If the disk is full or fails, the message says so, and what was written so far stays.
 - If the disk stalls for more than about four seconds, the missing part is silent, and the view says how much it is.

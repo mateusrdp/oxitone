@@ -1160,3 +1160,14 @@ Window, shifts, hop, lookahead and crossfade are settings (D132). The rest of th
 - **Alternatives:** recording while the plugin is on.
 - **Reason:** a profile or a start of OxiTone would have begun to record unasked, and undo would have started and stopped recordings.
 - **Consequence:** with the plugin on but idle, a block costs one atomic exchange.
+
+## D184: a recording with the input listens through a node that is linked to both pipelines
+- **Decision** (the option: user): while a recording includes the input, a node without outputs, `oxitone_recorder`, is linked to OxiTone Input's capture ports, or to the microphone while the input pipeline is off, and to the first output of the output's chain. It writes stereo into a second ring at the output's position in the recording, and the worker adds the two.
+- **Alternatives:** a processor at the end of the input's chain (that chain only runs while an application records, and on the microphone's own clock, so the two would drift apart); a resampler of our own against the drift; two files (the user would have to line them up).
+- **Reason:** the link to the chain puts both devices into one graph, where PipeWire resamples whichever does not drive it. The link to the source wakes the microphone as any application does.
+- **Consequence:** during such a recording the output runs even if nothing plays. The input is mixed in as stereo, so another microphone does not split the file. The first moments, until the links exist, have no input.
+
+## D185: a mix of output and input goes through the limiter
+- **Decision:** the worker runs the project's limiter over the mix, with a ceiling of −1 dB and 2 ms of lookahead, which it takes back out. A recording of the output alone stays as it was.
+- **Alternatives:** the plain sum (live, music at 0 dB lost 1.3 dB of the voice to clipping); both at half level (quiet, and less of the bits used).
+- **Reason:** music is often mastered up to full scale, so any voice on top clips.
