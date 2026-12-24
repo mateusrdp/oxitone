@@ -35,23 +35,10 @@ impl Mapping {
     /// that it cannot clip. Of a layout without speaker names, such as that of
     /// an audio interface, it is the first two.
     pub fn stereo(layout: &ChannelLayout) -> Self {
-        let positions = layout.positions();
-        if positions.len() <= 2 {
-            return Self::unchanged(layout);
+        match layout.channels() {
+            ..=2 => Self::unchanged(layout),
+            _ => Self::Downmix(stereo_gains(layout)),
         }
-        let is_named = [ChannelPosition::FrontLeft, ChannelPosition::FrontRight]
-            .iter()
-            .all(|front| positions.contains(front));
-        if !is_named {
-            return Self::Reorder(vec![0, 1]);
-        }
-        let mut gains: Vec<[f32; 2]> = positions.iter().map(downmix_gains).collect();
-        let sum = |side: usize| gains.iter().map(|gain| gain[side]).sum::<f32>();
-        let scale = 1.0 / sum(0).max(sum(1));
-        for gain in gains.as_flattened_mut() {
-            *gain *= scale;
-        }
-        Self::Downmix(gains)
     }
 
     pub fn channels(&self) -> usize {
@@ -80,6 +67,54 @@ impl Mapping {
     fn unchanged(layout: &ChannelLayout) -> Self {
         Self::Reorder((0..layout.channels()).collect())
     }
+}
+
+/// Left and right gain of each channel in a stereo mix. A single channel goes
+/// to both sides.
+pub(crate) fn stereo_gains(layout: &ChannelLayout) -> Vec<[f32; 2]> {
+    let positions = layout.positions();
+    if positions.len() == 1 {
+        return vec![[1.0; 2]];
+    }
+    if front_pair(layout).is_none() || positions.len() == 2 {
+        return first_two(positions.len());
+    }
+    let mut gains: Vec<[f32; 2]> = positions.iter().map(downmix_gains).collect();
+    let sum = |side: usize| gains.iter().map(|gain| gain[side]).sum::<f32>();
+    let scale = 1.0 / sum(0).max(sum(1));
+    for gain in gains.as_flattened_mut() {
+        *gain *= scale;
+    }
+    gains
+}
+
+/// What each channel gets of a stereo signal that is added at the front: the
+/// opposite of [`stereo_gains`].
+pub(crate) fn front_shares(layout: &ChannelLayout) -> Vec<[f32; 2]> {
+    let channels = layout.channels();
+    if channels == 1 {
+        return vec![[0.5; 2]];
+    }
+    let Some(front) = front_pair(layout) else {
+        return first_two(channels);
+    };
+    let share = |channel| [0, 1].map(|side| f32::from(u8::from(front[side] == channel)));
+    (0..channels).map(share).collect()
+}
+
+/// The channels of the left and right front speaker.
+fn front_pair(layout: &ChannelLayout) -> Option<[usize; 2]> {
+    let find = |wanted| layout.positions().iter().position(|p| *p == wanted);
+    let left = find(ChannelPosition::FrontLeft)?;
+    Some([left, find(ChannelPosition::FrontRight)?])
+}
+
+fn first_two(channels: usize) -> Vec<[f32; 2]> {
+    let mut gains = vec![[0.0; 2]; channels];
+    for (side, gain) in gains.iter_mut().take(2).enumerate() {
+        gain[side] = 1.0;
+    }
+    gains
 }
 
 /// Channel indices sorted by rank, if every channel has one of its own.
@@ -187,12 +222,19 @@ mod tests {
     fn a_downmix_cannot_clip_and_leaves_stereo_alone() {
         let stereo = |layout| Mapping::stereo(&ChannelLayout::parse(layout));
         assert_eq!(names("FL,FR", &stereo("FL,FR")), "FL,FR");
-        assert_eq!(
-            names("AUX0,AUX1,AUX2", &stereo("AUX0,AUX1,AUX2")),
-            "AUX0,AUX1"
-        );
         let mut out = Vec::new();
         stereo("FL,FR,FC,LFE,RL,RR").push_frame(&mut out, |_| 1.0);
         assert!(out.iter().all(|s| (s - 1.0).abs() < 1e-6), "{out:?}");
+    }
+
+    #[test]
+    fn stereo_goes_into_and_out_of_the_front() {
+        let gains = |layout| stereo_gains(&ChannelLayout::parse(layout));
+        let shares = |layout| front_shares(&ChannelLayout::parse(layout));
+        assert_eq!(gains("MONO"), [[1.0, 1.0]]);
+        assert_eq!(gains("AUX0,AUX1,AUX2"), [[1.0, 0.0], [0.0, 1.0], [0.0; 2]]);
+        assert_eq!(shares("MONO"), [[0.5, 0.5]]);
+        assert_eq!(shares("FC,FR,FL"), [[0.0; 2], [0.0, 1.0], [1.0, 0.0]]);
+        assert_eq!(shares("AUX0,AUX1"), [[1.0, 0.0], [0.0, 1.0]]);
     }
 }

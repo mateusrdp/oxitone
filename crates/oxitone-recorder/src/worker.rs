@@ -18,6 +18,7 @@ use std::thread::JoinHandle;
 use oxitone_core::ChannelLayout;
 
 use crate::encoder::{self, Encoder, Error};
+use crate::limit::MixLimiter;
 use crate::settings::{Format, RecorderSettings};
 use crate::take::Take;
 
@@ -68,9 +69,12 @@ fn record(
     encoder::check(format, layout)?;
     fs::create_dir_all(folder)?;
     let (path, file) = create_file(folder, format)?;
+    let encoder = encoder::open(BufWriter::new(file), settings, take.rate, layout)?;
+    let channels = encoder.mapping().channels();
     let mut writer = Writer {
         take,
-        encoder: encoder::open(BufWriter::new(file), settings, take.rate, layout)?,
+        limiter: (take.includes_input()).then(|| MixLimiter::new(take.rate, channels)),
+        encoder,
         position: 0,
         lost: 0,
         samples: Vec::with_capacity(CHUNK * layout.channels()),
@@ -102,13 +106,15 @@ fn record(
         return Ok(Event::Empty);
     }
     let progress = progress(&writer);
-    writer.encoder.finish()?;
+    writer.finish()?;
     Ok(Event::Saved(progress))
 }
 
 struct Writer<'a> {
     take: &'a Take,
     encoder: Box<dyn Encoder>,
+    /// For a mix. The output alone is written as it is.
+    limiter: Option<MixLimiter>,
     position: u64,
     lost: u64,
     samples: Vec<f32>,
@@ -126,10 +132,21 @@ impl Writer<'_> {
             if !is_intact {
                 self.lost += frames;
             }
+            if let Some(limiter) = &mut self.limiter {
+                limiter.process(&mut self.samples);
+            }
             self.encoder.write(&self.samples)?;
             self.position += frames;
         }
         Ok(())
+    }
+
+    fn finish(mut self) -> Result<(), Error> {
+        if let Some(limiter) = &mut self.limiter {
+            limiter.finish(&mut self.samples);
+            self.encoder.write(&self.samples)?;
+        }
+        self.encoder.finish()
     }
 }
 

@@ -315,6 +315,44 @@ fn moving_the_recorder_fades_to_what_is_there() {
 }
 
 #[test]
+fn the_input_is_mixed_in_at_the_time_it_was_heard() {
+    let settings = RecorderSettings {
+        depth: Depth::Float32,
+        include_input: true,
+        ..settings(Format::Wav)
+    };
+    let mut rig = Rig::new("FL,FR,FC", settings);
+    assert!(!rig.recorder.wants_input());
+    rig.recorder.start();
+    assert!(rig.recorder.wants_input());
+    // The microphone starts later than the output.
+    rig.play(10);
+    let mut microphone = rig.recorder.input_processor(&ChannelLayout::parse("MONO"));
+    let mut speak = |level: f32| {
+        let mut voice = [level; BLOCK];
+        microphone.process(&mut [&mut voice]);
+    };
+    for _ in 0..20 {
+        rig.play(1);
+        speak(0.25);
+    }
+    // Without a block of the output there is nothing to add to.
+    speak(9.0);
+    rig.play(5);
+    let samples = read_wav(&rig.stop().file);
+    assert_eq!(samples.len(), 3 * 35 * BLOCK);
+    for (n, frame) in samples.as_chunks::<3>().0.iter().enumerate() {
+        let voice = match n / BLOCK {
+            10..30 => 0.25,
+            _ => 0.0,
+        };
+        let expected = [signal(0, n) + voice, signal(1, n) + voice, signal(2, n)];
+        assert_eq!(*frame, expected, "frame {n}");
+    }
+    assert!(!rig.recorder.wants_input());
+}
+
+#[test]
 fn a_new_rate_goes_on_in_another_file() {
     let mut rig = Rig::new("FL,FR", settings(Format::Flac));
     rig.recorder.start();
@@ -406,6 +444,7 @@ fn settings_survive_a_profile_and_a_foreign_depth_is_replaced() {
         format: Format::Flac,
         depth: Depth::Float32,
         bitrate: Bitrate::Kbps320,
+        include_input: true,
         folder: Some("/music".into()),
     };
     let json = serde_json::to_string(&settings).unwrap();

@@ -56,6 +56,14 @@ impl Ring {
         self.end.store(end + frames as u64, Ordering::Release);
     }
 
+    /// Appends silence, of any length. Only for the thread that writes.
+    pub fn write_silence(&self, frames: u64) {
+        // More than the ring holds would only be overwritten again.
+        self.end
+            .fetch_add(frames.saturating_sub(self.capacity()), Ordering::Release);
+        self.write(frames.min(self.capacity()) as usize, |_, _| 0.0);
+    }
+
     /// Changes the `frames` frames written last. Only for the thread that writes.
     pub fn change_last(&self, frames: usize, sample: impl Fn(usize, usize, f32) -> f32) {
         let first = self.end.load(Ordering::Relaxed) - frames as u64;
@@ -104,6 +112,17 @@ mod tests {
         for position in 112..120 {
             assert_eq!(load(&ring.frame(position)[0]), position as f32);
             assert_eq!(load(&ring.frame(position)[1]), position as f32 + 0.5);
+        }
+        ring.write_silence(1000);
+        assert_eq!(ring.end(), 1120);
+        assert!((1112..1120).all(|position| load(&ring.frame(position)[1]) == 0.0));
+    }
+
+    #[test]
+    fn a_reader_finds_out_that_audio_was_overwritten() {
+        let ring = Ring::new(2, 8, 100);
+        for _ in 0..5 {
+            ring.write(4, |_, _| 0.0);
         }
         assert!(ring.is_intact(112, 0));
         assert!(!ring.is_intact(111, 0));

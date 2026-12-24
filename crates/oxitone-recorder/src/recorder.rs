@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 
-use oxitone_core::{ChannelLayout, StateSender, handover};
+use oxitone_core::{ChannelLayout, Processor, StateSender, handover};
 
 use crate::settings::RecorderSettings;
-use crate::take::{RecorderProcessor, Slot, Take};
+use crate::take::{InputProcessor, RecorderProcessor, Slot, Take};
 use crate::worker::{self, Event, Progress};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -38,6 +38,8 @@ struct Inner {
     /// `None` while the plugin is bypassed.
     settings: Option<RecorderSettings>,
     stream: Option<Stream>,
+    /// To the processor of the input, once there is one.
+    input: Option<StateSender<Slot>>,
     take: Slot,
     status: Status,
     workers: Vec<JoinHandle<()>>,
@@ -76,6 +78,25 @@ impl Recorder {
 
     pub fn is_recording(&self) -> bool {
         self.inner().take.is_some()
+    }
+
+    /// Whether the recording needs the input pipeline's audio, which the
+    /// processor of [`Recorder::input_processor`] takes.
+    pub fn wants_input(&self) -> bool {
+        let inner = self.inner();
+        inner
+            .take
+            .as_ref()
+            .is_some_and(|take| take.includes_input())
+    }
+
+    /// The processor that records what the input pipeline gives, with channels
+    /// as in `layout`. It has to run after the output's chain in every cycle.
+    pub fn input_processor(&self, layout: &ChannelLayout) -> Box<dyn Processor> {
+        let (slot, updates) = handover();
+        let mut inner = self.inner();
+        inner.input = Some(slot);
+        Box::new(InputProcessor::new(inner.take.clone(), updates, layout))
     }
 
     /// Where recordings with these settings go.
@@ -120,28 +141,32 @@ impl Recorder {
         let (Some(stream), Some(settings)) = (&mut inner.stream, &inner.settings) else {
             return;
         };
-        let started = Take::new(stream.rate, stream.layout.channels()).and_then(|take| {
-            let take = Arc::new(take);
-            let worker = worker::spawn(
-                take.clone(),
-                stream.layout.clone(),
-                settings.clone(),
-                self.folder(settings),
-                {
-                    let (me, take) = (self.me.clone(), Arc::downgrade(&take));
-                    move |event| {
-                        if let Some(recorder) = me.upgrade() {
-                            recorder.on_event(&take, event);
+        let started =
+            Take::new(stream.rate, &stream.layout, settings.include_input).and_then(|take| {
+                let take = Arc::new(take);
+                let worker = worker::spawn(
+                    take.clone(),
+                    stream.layout.clone(),
+                    settings.clone(),
+                    self.folder(settings),
+                    {
+                        let (me, take) = (self.me.clone(), Arc::downgrade(&take));
+                        move |event| {
+                            if let Some(recorder) = me.upgrade() {
+                                recorder.on_event(&take, event);
+                            }
                         }
-                    }
-                },
-            )?;
-            Ok((take, worker))
-        });
+                    },
+                )?;
+                Ok((take, worker))
+            });
         inner.workers.retain(|worker| !worker.is_finished());
         match started {
             Ok((take, worker)) => {
                 stream.slot.send(Box::new(Some(take.clone())));
+                if let Some(input) = &mut inner.input {
+                    input.send(Box::new(Some(take.clone())));
+                }
                 inner.take = Some(take);
                 inner.workers.push(worker);
                 inner.status = Status::Recording(None);
@@ -156,6 +181,9 @@ impl Recorder {
         };
         if let Some(stream) = &mut inner.stream {
             stream.slot.send(Box::new(None));
+        }
+        if let Some(input) = &mut inner.input {
+            input.send(Box::new(None));
         }
         take.stop();
         inner.status = Status::Saving;

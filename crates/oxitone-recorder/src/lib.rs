@@ -8,6 +8,7 @@
 
 mod channels;
 mod encoder;
+mod limit;
 mod plugin;
 mod quantize;
 mod recorder;

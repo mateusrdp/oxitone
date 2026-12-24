@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use oxitone_core::{ChainController, ChannelLayout, Meters, PipelineKind, Profile, Registry};
-use oxitone_recorder::{Recorder, RecorderPlugin, Status};
+use oxitone_recorder::{Recorder, RecorderPlugin, RecorderSettings, Status};
 
 struct CountingAllocator;
 
@@ -46,6 +46,11 @@ fn starting_recording_and_stopping_do_not_allocate_on_the_audio_thread() {
     let mut registry = Registry::builtin();
     registry.register(RecorderPlugin::new(recorder.clone()));
     registry.place(PipelineKind::Output, RecorderPlugin::INFO.id);
+    let settings = RecorderSettings {
+        include_input: true,
+        ..RecorderSettings::default()
+    };
+    registry.set_default_settings(PipelineKind::Output, RecorderPlugin::INFO.id, settings);
     let registry = Arc::new(registry);
     let mut controller = ChainController::new(
         registry.clone(),
@@ -55,12 +60,14 @@ fn starting_recording_and_stopping_do_not_allocate_on_the_audio_thread() {
     );
     let layout = ChannelLayout::parse("FL,FR");
     let mut chain = controller.build(48_000.0, 1024, &layout);
+    let mut input = recorder.input_processor(&layout);
     let mut data = vec![vec![0.25f32; 1024]; 2];
     let mut slices: Vec<&mut [f32]> = data.iter_mut().map(Vec::as_mut_slice).collect();
     let mut play = |blocks: usize| {
         COUNTING.with(|c| c.set(true));
         for _ in 0..blocks {
             chain.process(&mut slices);
+            input.process(&mut slices);
         }
         COUNTING.with(|c| c.set(false));
     };

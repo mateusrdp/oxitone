@@ -92,6 +92,8 @@ pub struct RecorderSettings {
     pub format: Format,
     pub depth: Depth,
     pub bitrate: Bitrate,
+    /// Whether what the input pipeline gives to applications is mixed in.
+    pub include_input: bool,
     /// `None` is the recorder's default folder.
     pub folder: Option<String>,
 }
