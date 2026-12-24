@@ -18,7 +18,7 @@ use std::sync::Arc;
 use autostart::Autostart;
 use bus::Instance;
 use oxitone_core::{
-    AppState, Debounce, Meters, PipelineKind, Profile, ProfileStore, Registry, Saver,
+    AppState, ChannelLayout, Debounce, Meters, PipelineKind, Profile, ProfileStore, Registry, Saver,
 };
 use oxitone_pw::{EngineConfig, PipelineConfig};
 use oxitone_recorder::{Recorder, RecorderPlugin};
@@ -193,7 +193,11 @@ fn main() -> ExitCode {
         output: pipeline_config(PipelineKind::Output, &output),
         input: pipeline_config(PipelineKind::Input, &input),
     };
-    let engine = oxitone_pw::spawn(registry.clone(), config, ui::post_event);
+    let listener = {
+        let recorder = recorder.clone();
+        Arc::new(move |layout: &ChannelLayout| recorder.input_processor(layout))
+    };
+    let engine = oxitone_pw::spawn(registry.clone(), config, listener, ui::post_event);
 
     std::thread::Builder::new()
         .name("oxitone-signals".into())

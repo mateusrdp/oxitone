@@ -7,7 +7,7 @@
 //! - Unknown: the dialog itself, with the portals of KDE and GNOME.
 //! - Left: choose a folder on a desktop and record into it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -24,6 +24,8 @@ pub struct RecorderView {
     recorder: Arc<Recorder>,
     /// The settings on show, for what their choices mean.
     settings: RefCell<RecorderSettings>,
+    /// Whether the engine was last told to give the input.
+    has_input: Cell<bool>,
 }
 
 impl RecorderView {
@@ -31,7 +33,14 @@ impl RecorderView {
         RecorderView {
             recorder,
             settings: RefCell::default(),
+            has_input: Cell::default(),
         }
+    }
+
+    /// Whether the recorder now wants the input's audio, if that is news.
+    pub fn changed_input(&self) -> Option<bool> {
+        let wants_input = self.recorder.wants_input();
+        (self.has_input.replace(wants_input) != wants_input).then_some(wants_input)
     }
 
     /// Shows what the recorder is doing.
@@ -156,6 +165,12 @@ impl PluginUi for Rc<RecorderView> {
                 });
             }
         });
+        ui.on_set_include_input({
+            let editor = editor.clone();
+            move |include| {
+                editor.edit_every_group::<RecorderSettings>(|s| s.include_input = include);
+            }
+        });
         ui.on_choose_folder({
             let view = self.clone();
             move || {
@@ -193,6 +208,7 @@ impl PluginUi for Rc<RecorderView> {
             [] => position(&Bitrate::ALL, &s.bitrate),
             depths => position(depths, &s.effective_depth()),
         });
+        ui.set_include_input(s.include_input);
         ui.set_folder(self.recorder.folder(s).display().to_string().into());
         self.show_state(window);
     }

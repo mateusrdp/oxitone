@@ -128,9 +128,7 @@ pub fn post_download(model: oxitone_stems::Model, progress: crate::model::Progre
 
 /// Shows what the recorder does. Callable from any thread.
 pub fn post_recorder() {
-    let _ = slint::invoke_from_event_loop(|| {
-        with_app(|app| app.with_window(|window| app.recorder.show_state(window)));
-    });
+    let _ = slint::invoke_from_event_loop(|| with_app(|app| app.on_recorder()));
 }
 
 /// Reports whether a tray host is on the bus. Callable from any thread.

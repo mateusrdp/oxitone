@@ -1,4 +1,4 @@
-import { Button, Palette } from "std-widgets.slint";
+import { Button, CheckBox, Palette } from "std-widgets.slint";
 import { Choice } from "../choice.slint";
 import { Info } from "../info.slint";
 
@@ -17,11 +17,13 @@ export global RecorderUi {
     in property <[string]> qualities;
     in-out property <int> quality;
     in property <string> format-note;
+    in-out property <bool> include-input;
     in property <string> folder;
     callback start();
     callback stop();
     callback set-format(int);
     callback set-quality(int);
+    callback set-include-input(bool);
     callback choose-folder();
 }
 
@@ -113,6 +115,24 @@ export component View inherits VerticalLayout {
             chosen(i) => {
                 RecorderUi.set-quality(i);
             }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+
+        CheckBox {
+            text: "Include the input";
+            checked <=> RecorderUi.include-input;
+            toggled => {
+                RecorderUi.set-include-input(self.checked);
+            }
+        }
+
+        Info {
+            about: "including the input";
+            text: "Mixes in what applications get from OxiTone Input: your microphone with the plugins of the Input tab, or without them while the input is off.\n\nOxiTone Input's volume sets how loud it is in the recording. You do not hear it. The microphone is on while the recording runs, and only then.\n\nWith speakers, the microphone picks up the music a second time. Headphones prevent that.";
         }
     }
 

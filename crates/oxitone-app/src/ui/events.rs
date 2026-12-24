@@ -1,4 +1,4 @@
-//! What the PipeWire thread and stem removal report, taken into the state and
+//! What the PipeWire thread, stem removal and the recorder report, taken into the state and
 //! shown. The calls arrive on the UI thread.
 
 use oxitone_core::{ChannelLayout, DeviceSelection, PipelineKind, PluginSettings};
@@ -99,6 +99,14 @@ impl App {
             self.edit_plugin_in_every_group(PipelineKind::Output, index, edit);
         }
         self.with_window(|window| self.stems.on_notice(window, &notice));
+    }
+
+    /// Shows what the recorder does, and gives it the input if it wants that.
+    pub(super) fn on_recorder(&self) {
+        if let Some(listen) = self.recorder.changed_input() {
+            self.with_engine(|engine| engine.listen_to_input(listen));
+        }
+        self.with_window(|window| self.recorder.show_state(window));
     }
 }
 

@@ -29,6 +29,7 @@ use crate::device::Defaults;
 use crate::graph::{Graph, LinkInfo, NodeInfo, PortDirection, PortInfo};
 use crate::pipeline::{Pipeline, Spec};
 use crate::rate::RateSignal;
+use crate::tap::{InputListener, Tap};
 use crate::{card, volume};
 
 /// Requests from the application to the PipeWire thread.
@@ -40,6 +41,8 @@ pub enum Command {
     SetDevice(PipelineKind, DeviceSelection),
     /// Turn a pipeline on or off.
     SetEnabled(PipelineKind, bool),
+    /// Whether the input listener gets the input's audio.
+    ListenToInput(bool),
     /// Remove every OxiTone object, restore the default device and stop.
     Shutdown,
 }
@@ -135,6 +138,12 @@ impl EngineHandle {
         self.send(Command::SetEnabled(kind, enabled))
     }
 
+    /// Starts or stops giving what the input pipeline has for applications to
+    /// the listener passed to [`spawn`]. While it does, the microphone runs.
+    pub fn listen_to_input(&self, listen: bool) -> Result<(), Error> {
+        self.send(Command::ListenToInput(listen))
+    }
+
     fn send(&self, command: Command) -> Result<(), Error> {
         self.commands.send(command).map_err(|_| Error::Stopped)
     }
@@ -148,10 +157,12 @@ impl EngineHandle {
 }
 
 /// Starts the PipeWire thread, running the registry's plugins on both
-/// pipelines as configured by `config`.
+/// pipelines as configured by `config`. `listener` is used while
+/// [`EngineHandle::listen_to_input`] is on.
 pub fn spawn(
     registry: Arc<Registry>,
     config: EngineConfig,
+    listener: InputListener,
     events: impl Fn(Event) + Send + 'static,
 ) -> EngineHandle {
     let (commands, receiver) = channel::channel();
@@ -159,7 +170,7 @@ pub fn spawn(
         .name("oxitone-pw".into())
         .spawn(move || {
             let events: Rc<dyn Fn(Event)> = Rc::new(events);
-            let result = run(receiver, registry, config, events.clone());
+            let result = run(receiver, registry, config, listener, events.clone());
             // A failed start (no daemon, or no client.conf when only the
             // library is installed, as from an AppImage) must reach the UI too.
             if let Err(e) = &result {
@@ -249,6 +260,7 @@ struct Engine {
     /// device.
     card_syncs: RefCell<Vec<AsyncSeq>>,
     pipelines: RefCell<Pipelines>,
+    tap: RefCell<Tap>,
     scheduler: Rc<Scheduler>,
     /// Set once the initial registry contents and default-device metadata
     /// are known, so the first reconciliation targets the right device.
@@ -287,6 +299,7 @@ fn run(
     receiver: channel::Receiver<Command>,
     plugins: Arc<Registry>,
     config: EngineConfig,
+    listener: InputListener,
     events: Rc<dyn Fn(Event)>,
 ) -> Result<(), Error> {
     pipewire::init();
@@ -323,6 +336,7 @@ fn run(
             output: new_pipeline(PipelineKind::Output, config.output),
             input: new_pipeline(PipelineKind::Input, config.input),
         }),
+        tap: RefCell::new(Tap::new(core.clone(), scheduler.clone(), listener)),
         scheduler: scheduler.clone(),
         ready: Cell::new(false),
         metadata_sync: Cell::new(None),
@@ -359,6 +373,7 @@ fn run(
                             .pipelines
                             .borrow_mut()
                             .for_each(Pipeline::teardown_chain);
+                        engine.tap.borrow_mut().teardown_filter();
                         engine.sync_shutdown(Shutdown::ChainRemoved, &mainloop);
                         return;
                     }
@@ -473,6 +488,10 @@ fn run(
                     .set_enabled(enabled);
                 engine.scheduler.request();
             }
+            Command::ListenToInput(listen) => {
+                engine.tap.borrow_mut().set_wanted(listen);
+                engine.scheduler.request();
+            }
             Command::Shutdown => {
                 log::info!("shutting down");
                 {
@@ -482,6 +501,7 @@ fn run(
                         .pipelines
                         .borrow_mut()
                         .for_each(|p| p.teardown_links(&defaults, metadata));
+                    engine.tap.borrow_mut().teardown_links();
                 }
                 engine.sync_shutdown(Shutdown::Unlinked, &quit_loop);
             }
@@ -523,9 +543,10 @@ impl Engine {
             self.metadata.borrow(),
         );
         let metadata = metadata.as_ref().map(|m| &m.proxy);
-        self.pipelines
-            .borrow_mut()
-            .for_each(|p| p.reconcile(&graph, &defaults, metadata));
+        let mut pipelines = self.pipelines.borrow_mut();
+        pipelines.for_each(|p| p.reconcile(&graph, &defaults, metadata));
+        let (source, chain) = (pipelines.input.source(&graph), pipelines.output.chain_id());
+        self.tap.borrow_mut().reconcile(&graph, source, chain);
     }
 
     fn on_global(self: &Rc<Self>, registry: &RegistryRc, global: &GlobalObject<&DictRef>) {
