@@ -12,8 +12,8 @@ Each statement about a platform is one of three kinds. **Checked** means it was 
 | PulseAudio | yes, all features | medium | two clocks; modules that outlive a crash |
 | macOS, output | yes, without a driver | medium | process taps, macOS 14.2 or later |
 | macOS, microphone | yes, with a plug-in for the audio server | large | needs an administrator to install it, and signing |
-| Windows, with a virtual device that the user installs | yes | large | no driver of our own, but a third-party one is needed |
-| Windows, with our own driver | yes, technically | very large | a kernel driver that Microsoft must sign |
+| Windows, with a virtual device from elsewhere | yes | large | suitable signed drivers exist ([below](#which-driver)); one cable per pipeline |
+| Windows, with our own driver | yes | very large, less if an open driver is adapted | a kernel driver that Microsoft must sign |
 | ALSA only | partly | medium to large | no way to move running applications; needs root once |
 
 - **Most of the program is portable already.** `oxitone-dsp` type-checks for Windows and macOS without a change. `oxitone-core` needs one file changed. About 87 % of the Rust code is outside `oxitone-pw`.
@@ -216,7 +216,7 @@ Without a paid Apple developer account the system warns against the app or block
 
 ## Windows
 
-**Verdict: feasible, but the only port where the obstacle is not code.**
+**Verdict: feasible, and signed drivers that make it possible exist. It is still the only port that depends on somebody else's driver.**
 
 There is no counterpart to macOS's taps. Windows can [capture other programs' audio](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/), without a way to silence the original, so everything would be heard twice. That leaves two ways.
 
@@ -226,13 +226,45 @@ The same structure as on PulseAudio: applications play to a virtual device, OxiT
 
 **Stack:** `wasapi` 0.28 or `windows` 0.101 for WASAPI in shared, event-driven mode, a resampler between the clocks, and a virtual audio driver.
 
-The driver is the problem:
+A driver of our own is the problem:
 - It is a kernel driver in C++, from Microsoft's [SysVAD](https://learn.microsoft.com/en-us/samples/microsoft/windows-driver-samples/sysvad-virtual-audio-device-driver-sample) or its [simple sample](https://learn.microsoft.com/en-us/samples/microsoft/windows-driver-samples/simple-audio-sample-device-driver).
 - Microsoft must sign it. That takes a hardware developer account and an [extended validation certificate](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-attestation), and Microsoft's cheaper signing service [is not accepted](https://learn.microsoft.com/en-us/answers/questions/5866910/hardware-program-verification-using-azures-trusted). One developer there puts the certificate at about $300 a year.
 - [FxSound](https://github.com/fxsound2/fxsound-app) works this way. Its program is AGPL, but building it needs the driver from its installer.
-- An open [Virtual Audio Driver](https://github.com/VirtualDrivers) under the MIT licence has a speaker and a microphone. Whether its signature is enough for Windows 11 with Secure Boot has to be checked first.
+So the first version would use a driver from elsewhere.
 
-So the first version would let the user install a virtual device and choose it. That needs no driver of our own, but it is an extra step, and the channels and rates are those of that driver.
+#### Which driver
+
+Since an update in April 2026, Windows 11 [no longer trusts kernel drivers with the old kind of signature](https://techcommunity.microsoft.com/blog/winhec-online-blog/driver-quality-initiative-end-of-year-update/4584202), apart from a list of well-known ones. A driver has to carry Microsoft's signature, or users would have to weaken their system. That rules out most open drivers.
+
+| Driver | Microsoft's signature | Channels | Licence | Suits |
+|---|---|---|---|---|
+| [VB-CABLE](https://vb-audio.com/Cable/) (Pack46, Nov 2026) | yes, by two reports ([1](https://github.com/moq-dev/moq/pull/10169), [2](https://github.com/gabrielbosse1/cardboardplusplus/pull/27)) | [up to 7.1](https://vb-audio.com/Cable/VBCABLE_ReferenceManual.pdf), 192 kHz | donationware; may not be passed on without a distributor's licence | **output** |
+| [UnitraMic](https://github.com/unitra-ai/Unitra.Mic.Driver) (v0.1.0) | yes, by [one report](https://github.com/ghzcool/MicBridge/releases/tag/v1.2.0) and its authors | not stated | MIT; may be shipped with OxiTone | **microphone**, perhaps stereo output |
+| [Virtual Audio Cable](https://vac.muzychenko.net/en/download.htm) 4.71 | its own certificate; Microsoft's not confirmed | [8, more with limits](https://vac.muzychenko.net/en/manual/features.htm) | 15 to 50 USD; the free Lite version is for private use, with one stereo cable at 48 kHz | those who own it |
+| [Virtual Audio Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver) (25.7.14) | none found: signed with SignPath's certificate, and its README asks for test mode | not stated | MIT | no |
+| [Echoline](https://github.com/1elevenop/Echoline) | not yet; planned | not read | GPL-3.0 | worth watching |
+
+**VB-CABLE for output.** It is the only candidate that is signed, free to use, maintained and known to carry 7.1. It also has a version for ARM64. What applications play to *CABLE Input* comes out at *CABLE Output*, where OxiTone captures it.
+- Its [terms](https://shop.vb-audio.com/en/content/3-Terms-of-use) do not let OxiTone include it. The user downloads it from VB-Audio. OxiTone can look for it, explain and link to it. Another program [downloads it from there after asking](https://github.com/AroseEditor/Vesper-Audio) and checks the hash and signature; whether the terms allow that is a question for VB-Audio.
+- Installing needs an administrator and a restart. Its latency can be set in its control panel, and how low it goes has to be measured.
+- One cable carries one direction. A second one for the microphone (A+B) needs a donation.
+
+**UnitraMic for the microphone.** It is the same kind of cable, speaker to microphone, and can be installed by OxiTone's own installer, as other programs do. So VB-CABLE and UnitraMic together would cover both pipelines at no cost.
+- It is young: nine commits, x64 only, no release published on its page.
+- Channels, rates and latency are not documented. They must be read from its source and tried.
+- Its name appears in Windows, and changing it would need a new signature.
+- [Windows made its speaker the default device](https://github.com/ghzcool/MicBridge/releases/tag/v1.3.0) after installation. OxiTone has to undo that.
+- Its signature is an *attestation*, the simpler of Microsoft's two. Windows trusts it today, but such drivers [cannot be offered through Windows Update](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-reqs).
+
+**The clocks.** Virtual Audio Cable 4.70 lets a program [adjust the cable's clock while it runs](https://www.softpedia.com/progChangelog/Virtual-Audio-Cable-Changelog-2217.html), which would avoid resampling. Nothing like it was found for the other two, so OxiTone needs its own resampler.
+
+**A driver of our own later.** UnitraMic is itself adapted from two open drivers and signed by way of SignPath and Microsoft's Partner Center, so there is a model to follow, and its MIT licence allows building on it. [OSSign](https://ossign.org/) offers certificates and attestation to selected open-source projects for free. According to [somebody who looked into it](https://github.com/dnullptr/BetterAudioBT/issues/1), it asks for six months of activity and takes no applications at the moment. The certificate may therefore not cost anything, but the upkeep of a kernel driver stays.
+
+**The interface.** OxiTone should treat the driver as an ordinary pair of devices that the user or the installer chooses, not as something it is built for. Then any of these works, and one that disappears can be replaced.
+
+**To try before starting,** on Windows 11 with Secure Boot and memory integrity on: both drivers install and load; 5.1 and 7.1 through VB-CABLE; formats of UnitraMic; the delay of each; volume, which VB-CABLE applies at its input; and both side by side.
+
+#### The default device
 
 Windows has no public interface for changing the default device. Programs use an undocumented one, or ask the user.
 
@@ -247,7 +279,7 @@ Windows loads effects for a device into its own audio process. [Equalizer APO](h
 
 This splits OxiTone, which is one process today, into two. It suits an equalizer better than OxiTone with stem removal and a recorder.
 
-**Recommendation:** A, first with a virtual device from elsewhere. B only if latency turns out to matter more than everything else.
+**Recommendation:** A, with VB-CABLE for output and UnitraMic for the microphone. B only if latency turns out to matter more than everything else.
 
 **Size:** the program's side is about as large as `oxitone-pw`, with the resampler and the desktop crate on top. A driver of our own, with its signing and upkeep, is a project in itself and probably larger than all other ports together.
 
@@ -271,13 +303,14 @@ This splits OxiTone, which is one process today, into two. It suits an equalizer
 1. **Groundwork, on PipeWire only.** Move the interface out of `oxitone-pw`, make the app a library, move the desktop parts into their own crate, replace `Wake`, fix the traps above. Behaviour stays the same and all tests keep passing. It is useful even without a port, because it lets the UI run against a pretend backend in tests.
 2. **macOS, output.** The greatest gain for the effort. Begin with a small program that does nothing but tap, change the volume and play, to settle layouts, levels and permissions.
 3. **PulseAudio.** Cheap to build and test here. It produces the clock correction that Windows needs.
-4. **Windows with a virtual device from elsewhere.** Check first which signed driver can be recommended.
-5. **macOS microphone**, and a driver for Windows, only if there is demand and somebody pays for the signing.
+4. **Windows with drivers from elsewhere:** output through VB-CABLE first, then the microphone through UnitraMic. Begin with the trials listed under [Which driver](#which-driver).
+5. **macOS microphone**, and a driver of our own for Windows, only if there is demand and the signing is settled.
 6. **ALSA only:** leave out, unless somebody asks for it with a concrete setup in mind.
 
 **Questions to answer before starting**
 - Which computers are there to test on? Nothing for macOS or Windows can be called working without one.
-- Is an Apple developer account acceptable? A certificate for Windows drivers?
+- Is an Apple developer account acceptable?
+- May OxiTone depend on VB-CABLE, which is not open source and which users have to install themselves?
 - Is a macOS version without the Input tab acceptable at first?
 
 ## What was checked
@@ -299,4 +332,4 @@ On Linux x86-64, without a Mac, a Windows computer or a sound card.
 
 **PulseAudio** 16.1, with null sinks as devices: the points marked above, measured with a 1 kHz tone. Latency, drift, real devices and `rtkit` were not.
 
-**ALSA, macOS and Windows** at run time: nothing. Those sections rest on the linked sources and on general knowledge.
+**ALSA, macOS and Windows** at run time: nothing. Those sections rest on the linked sources and on general knowledge. The Windows drivers were neither downloaded nor installed: their signatures are as others reported them, and the source of UnitraMic was not read.
