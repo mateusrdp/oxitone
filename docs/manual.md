@@ -27,6 +27,7 @@ Settings → **Manual** opens this page for the version you have installed.
 | [Compressor](manual/compressor.md) | Evening out loud and quiet passages |
 | [Limiter](manual/limiter.md) | Holding the output under a ceiling, so boosts cannot clip |
 | [Noise reduction](manual/noise-reduction.md) | Removing background noise from the microphone |
+| [Recorder](manual/recorder.md) | Saving what is played, with the microphone if you like, as WAV, FLAC, MP3 or Ogg Vorbis |
 | [Stem removal](manual/stem-removal.md) | Taking vocals, drums, bass, guitar, piano or the rest out of the music, for playing along, with a six-stem or a four-stem model |
 | [Noise gate](manual/noise-gate.md) | Turning the microphone down between words, with the threshold set over a live level |
 | [Parametric EQ](manual/parametric-eq.md) | Unlimited bands of eight filter types, edited in the table, with knobs or directly on the curve |

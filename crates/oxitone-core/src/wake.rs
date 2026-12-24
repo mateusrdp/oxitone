@@ -1,4 +1,4 @@
-//! How the audio thread wakes the worker without locking or allocating.
+//! How the audio thread wakes a worker without locking or allocating.
 
 use std::fs::File;
 use std::io::{Error, Read, Write};
@@ -6,7 +6,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 
 /// Wakes the worker from any thread, the audio thread included. An `eventfd`
 /// counts the wakes, so one that comes while the worker is busy is not lost.
-pub(crate) struct Wake(File);
+pub struct Wake(File);
 
 impl Wake {
     pub fn new() -> std::io::Result<Self> {
@@ -25,6 +25,7 @@ impl Wake {
         let _ = (&self.0).write(&1u64.to_ne_bytes());
     }
 
+    /// Blocks until somebody has called [`Wake::wake`] since the last wait.
     pub fn wait(&self) {
         let mut poll = libc::pollfd {
             fd: self.0.as_raw_fd(),

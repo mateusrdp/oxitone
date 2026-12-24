@@ -11,6 +11,7 @@ import { View as Limiter } from "limiter.slint";
 import { View as AutoGain } from "auto_gain.slint";
 import { View as Compressor } from "compressor.slint";
 import { View as NoiseReduction } from "noise_reduction.slint";
+import { View as Recorder } from "recorder.slint";
 import { View as StemRemoval } from "stem_removal.slint";
 import { View as LatencyProbe } from "latency_probe.slint";
 import { Palette } from "std-widgets.slint";
@@ -27,6 +28,7 @@ export component PluginView inherits Rectangle {
     if plugin-id == "auto_gain": AutoGain { }
     if plugin-id == "compressor": Compressor { }
     if plugin-id == "noise_reduction": NoiseReduction { }
+    if plugin-id == "recorder": Recorder { }
     if plugin-id == "stem_removal": StemRemoval { }
     if plugin-id == "latency_probe": LatencyProbe { }
     if plugin-id != "" && !has-view: Text {

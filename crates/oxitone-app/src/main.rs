@@ -11,16 +11,17 @@ mod signals;
 mod ui;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use autostart::Autostart;
 use bus::Instance;
 use oxitone_core::{
-    AppState, Debounce, Meters, PipelineKind, Profile, ProfileStore, Registry, Saver,
+    AppState, ChannelLayout, Debounce, Meters, PipelineKind, Profile, ProfileStore, Registry, Saver,
 };
 use oxitone_pw::{EngineConfig, PipelineConfig};
+use oxitone_recorder::{Recorder, RecorderPlugin};
 use oxitone_stems::{Engines, StemHost, StemsPlugin};
 use signals::Signals;
 
@@ -126,6 +127,10 @@ fn main() -> ExitCode {
     registry.register(StemsPlugin::new(stems.clone()));
     // The models were trained on unprocessed music.
     registry.place_first(PipelineKind::Output, StemsPlugin::INFO.id);
+    let recorder = Recorder::new(recordings_folder(folders.home_dir()), ui::post_recorder);
+    registry.register(RecorderPlugin::new(recorder.clone()));
+    // Last, so that a recording holds what is heard.
+    registry.place_last(PipelineKind::Output, RecorderPlugin::INFO.id);
     #[cfg(feature = "test-plugins")]
     oxitone_core::plugins::register_test_plugins(&mut registry);
     let registry = Arc::new(registry);
@@ -188,7 +193,11 @@ fn main() -> ExitCode {
         output: pipeline_config(PipelineKind::Output, &output),
         input: pipeline_config(PipelineKind::Input, &input),
     };
-    let engine = oxitone_pw::spawn(registry.clone(), config, ui::post_event);
+    let listener = {
+        let recorder = recorder.clone();
+        Arc::new(move |layout: &ChannelLayout| recorder.input_processor(layout))
+    };
+    let engine = oxitone_pw::spawn(registry.clone(), config, listener, ui::post_event);
 
     std::thread::Builder::new()
         .name("oxitone-signals".into())
@@ -224,9 +233,11 @@ fn main() -> ExitCode {
         autostart: Autostart::new(&config_dir, launcher.as_deref()),
         stems: stems.clone(),
         models,
+        recorder: recorder.clone(),
     };
     let (engine, ui_result) = ui::run(window, tray, context);
     let engine_result = engine.shutdown();
+    recorder.finish();
     // Released last, so a launch during shutdown does not start a second
     // engine next to this one.
     drop(session);
@@ -268,6 +279,13 @@ fn bundled(library: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let path = exe.parent()?.parent()?.join("lib/oxitone").join(library);
     path.exists().then_some(path)
+}
+
+/// Where recordings go unless the user chooses another folder.
+fn recordings_folder(home: &Path) -> PathBuf {
+    let user = directories::UserDirs::new();
+    let music = user.as_ref().and_then(|dirs| dirs.audio_dir());
+    music.unwrap_or(home).join("OxiTone")
 }
 
 /// Hands over to the instance that is already running: shows its window,

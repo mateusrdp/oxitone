@@ -8,7 +8,7 @@ use oxitone_core::{BiquadPlugin, PluginSettings, apo};
 use oxitone_dsp::{FilterKind, ParametricBand, ParametricSettings};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use super::{Editor, PluginUi, chosen, position};
+use super::{Editor, PluginUi, chosen, position, spawn_dialog};
 use crate::ui::curves::{MAX_FREQ, MIN_FREQ, x_for, y_for};
 use crate::ui::history::Control;
 use crate::ui::{BandRow, Hit, MainWindow, ParametricEqUi};
@@ -319,15 +319,6 @@ impl PluginUi for ParametricEqView {
 
     fn edited(&self, window: &MainWindow, settings: &dyn PluginSettings) {
         self.show(window, settings);
-    }
-}
-
-/// Runs a file dialog future on the UI event loop. rfd waits for the portal
-/// or zenity on its own thread, so the UI stays responsive and the result is
-/// applied on the UI thread.
-fn spawn_dialog(dialog: impl std::future::Future<Output = ()> + 'static) {
-    if let Err(e) = slint::spawn_local(dialog) {
-        log::error!("cannot open a file dialog: {e}");
     }
 }
 

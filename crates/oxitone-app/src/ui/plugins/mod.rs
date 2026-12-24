@@ -13,6 +13,7 @@ mod limiter;
 mod noise_gate;
 mod noise_reduction;
 mod parametric_eq;
+pub mod recorder;
 pub mod stem_removal;
 
 use std::rc::{Rc, Weak};
@@ -46,7 +47,10 @@ pub trait PluginUi {
 }
 
 /// Every plugin view, in any order.
-pub fn all(stems: Rc<stem_removal::StemRemovalView>) -> Vec<Box<dyn PluginUi>> {
+pub fn all(
+    stems: Rc<stem_removal::StemRemovalView>,
+    recorder: Rc<recorder::RecorderView>,
+) -> Vec<Box<dyn PluginUi>> {
     vec![
         Box::new(auto_gain::AutoGainView),
         Box::new(bass_enhancer::BassEnhancerView),
@@ -56,6 +60,7 @@ pub fn all(stems: Rc<stem_removal::StemRemovalView>) -> Vec<Box<dyn PluginUi>> {
         Box::new(noise_gate::NoiseGateView),
         Box::new(noise_reduction::NoiseReductionView),
         Box::new(parametric_eq::ParametricEqView::default()),
+        Box::new(recorder),
         Box::new(stems),
         #[cfg(feature = "test-plugins")]
         Box::new(latency_probe::LatencyProbeView),
@@ -105,6 +110,15 @@ fn chosen<T: Copy>(all: &[T], index: i32) -> Option<T> {
 /// Where a choice shows `value`.
 fn position<T: PartialEq>(all: &[T], value: &T) -> i32 {
     all.iter().position(|v| v == value).unwrap_or_default() as i32
+}
+
+/// Runs a file dialog future on the UI event loop. rfd waits for the portal
+/// or zenity on its own thread, so the UI stays responsive and the result is
+/// applied on the UI thread.
+fn spawn_dialog(dialog: impl std::future::Future<Output = ()> + 'static) {
+    if let Err(e) = slint::spawn_local(dialog) {
+        log::error!("cannot open a file dialog: {e}");
+    }
 }
 
 /// Edits one plugin's settings in the shown pipeline and channel group.
@@ -169,7 +183,7 @@ impl Editor {
     /// Changes a setting that every channel group shares, as one undo step.
     pub fn edit_every_group<S: PluginSettings>(&self, f: impl Fn(&mut S)) {
         if let Some(app) = self.app.upgrade() {
-            let kind = app.tab();
+            let kind = self.target.as_ref().map_or(app.tab(), |target| target.kind);
             app.edit_plugin_in_every_group(kind, self.plugin, &mut |settings| {
                 if let Some(s) = settings.as_any_mut().downcast_mut::<S>() {
                     f(s);

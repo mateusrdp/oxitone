@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/oxitone-rnnoise-sys", "crates/oxitone-dsp", "crates/oxitone-core", "crates/oxitone-pw", "crates/oxitone-stems", "crates/oxitone-app"]
+members = ["crates/oxitone-rnnoise-sys", "crates/oxitone-dsp", "crates/oxitone-core", "crates/oxitone-pw", "crates/oxitone-stems", "crates/oxitone-recorder", "crates/oxitone-app"]
 exclude = ["crates/oxitone-stems/vendor"]
 
 [workspace.package]
@@ -16,6 +16,7 @@ oxitone-dsp = { path = "crates/oxitone-dsp" }
 oxitone-core = { path = "crates/oxitone-core" }
 oxitone-pw = { path = "crates/oxitone-pw" }
 oxitone-stems = { path = "crates/oxitone-stems" }
+oxitone-recorder = { path = "crates/oxitone-recorder" }
 multiversion = "0.9"
 rtrb = "0.4"
 pipewire = "0.10"

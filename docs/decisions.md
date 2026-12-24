@@ -1138,3 +1138,36 @@ Window, shifts, hop, lookahead and crossfade are settings (D132). The rest of th
 - **Alternatives:** waiting for 100 passes, 40 s on CUDA, during which a really slow engine would not be reported; leaving it.
 - **Reason:** in the listening tests the message came twice soon after a start, when a single slow pass was enough for it.
 - **Consequence:** one late hop can be heard as the original for a moment without a message; the log still has it.
+
+## D180: the recorder writes to a ring, and a worker per file encodes
+- **Decision:** the audio thread copies each block into a ring of at least 4 s and writes to an `eventfd` four times per second of audio. A thread that lives as long as the file reads, encodes and writes. `Ring` and `Wake` moved from `oxitone-stems` to `oxitone-core`, because both crates use them. Audio that was overwritten before it was read becomes silence of the same length, and is reported.
+- **Alternatives:** a queue (`rtrb`), which cannot change the last block for the fade of a new order; a second PipeWire stream that records the monitor (another node in the graph, and it could not sit between plugins); encoding on the audio thread (never).
+- **Reason:** the disk can stall without the audio noticing, and nothing polls.
+
+## D181: encoders are compiled in
+- **Decision:** `flac-codec` (Rust), `mp3lame-encoder` (LAME) and `vorbis_rs` (libvorbis with aoTuV). WAV is written by hand, because `hound` ends at 4 GiB, which is three hours of floating point stereo, and RF64 takes a few lines.
+- **Alternatives:** `libsndfile`, one library for all four, but it writes MP3 only from version 1.1 on, and the AppImage is built on AlmaLinux 9, which has an older one; libFLAC (needs CMake to build); GStreamer or FFmpeg (large, and codecs differ between systems).
+- **Reason:** every package has every format, with no new system library or build tool.
+- **Consequence:** LAME is under the LGPL, which the GPL of OxiTone covers. MP3 at rates it does not have goes through `rubato`: LAME's own conversion let a 30 kHz tone at 192 kHz through as one of 18 kHz at −17 dB.
+
+## D182: the recorder is last, also in profiles with an order of their own
+- **Decision:** `Registry::place_last` marks one plugin per pipeline that `Profile::chain_order` puts at the end if the profile does not name it. All others still follow their predecessor (D75).
+- **Alternatives:** after its predecessor, the limiter, as before.
+- **Reason:** in a profile with the limiter moved up, the recorder would have missed the plugins below it without a word.
+
+## D183: recording is not a setting
+- **Decision:** the profile holds format, quality and folder. *Record* and *Stop* act on the `Recorder` and are stored nowhere. The plugin is on by default and does nothing until then.
+- **Alternatives:** recording while the plugin is on.
+- **Reason:** a profile or a start of OxiTone would have begun to record unasked, and undo would have started and stopped recordings.
+- **Consequence:** with the plugin on but idle, a block costs one atomic exchange.
+
+## D184: a recording with the input listens through a node that is linked to both pipelines
+- **Decision** (the option: user): while a recording includes the input, a node without outputs, `oxitone_recorder`, is linked to OxiTone Input's capture ports, or to the microphone while the input pipeline is off, and to the first output of the output's chain. It writes stereo into a second ring at the output's position in the recording, and the worker adds the two.
+- **Alternatives:** a processor at the end of the input's chain (that chain only runs while an application records, and on the microphone's own clock, so the two would drift apart); a resampler of our own against the drift; two files (the user would have to line them up).
+- **Reason:** the link to the chain puts both devices into one graph, where PipeWire resamples whichever does not drive it. The link to the source wakes the microphone as any application does.
+- **Consequence:** during such a recording the output runs even if nothing plays. The input is mixed in as stereo, so another microphone does not split the file. The first moments, until the links exist, have no input.
+
+## D185: a mix of output and input goes through the limiter
+- **Decision:** the worker runs the project's limiter over the mix, with a ceiling of −1 dB and 2 ms of lookahead, which it takes back out. A recording of the output alone stays as it was.
+- **Alternatives:** the plain sum (live, music at 0 dB lost 1.3 dB of the voice to clipping); both at half level (quiet, and less of the bits used).
+- **Reason:** music is often mastered up to full scale, so any voice on top clips.

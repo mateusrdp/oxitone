@@ -1,0 +1,31 @@
+[package]
+name = "oxitone-recorder"
+description = "Records what passes through an OxiTone pipeline to a file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+# flac-codec needs 1.88.
+rust-version = "1.88"
+
+[dependencies]
+oxitone-core.workspace = true
+oxitone-dsp.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# Local time, for the names of the files.
+libc = "0.2"
+flac-codec = "1.3"
+# LAME and libvorbis are compiled in, so no package needs either library.
+mp3lame-encoder = "0.3"
+vorbis_rs = "0.5"
+rubato = { version = "5.1", default-features = false, features = ["fft_resampler"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

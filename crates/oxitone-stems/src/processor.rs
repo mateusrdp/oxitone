@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use oxitone_core::processor::{REORDER_FADE_SECONDS, REORDER_WARMUP_SECONDS};
 use oxitone_core::{StateReceiver, StateSender, handover};
 
-use crate::ring::{Ring, load};
 use crate::settings::Timing;
-use crate::wake::Wake;
 use crate::{STEMS, StreamFormat};
+use oxitone_core::ring::{Ring, load};
+use oxitone_core::wake::Wake;
 
 /// How long a change of a removal amount takes.
 const AMOUNT_RAMP_S: f32 = 0.02;

@@ -368,6 +368,9 @@ pub struct Registry {
     plugins: Vec<Box<dyn Plugin>>,
     /// Catalogue indices per pipeline, in default chain order.
     defaults: [Vec<usize>; 2],
+    /// Per pipeline, the plugin that comes after all others unless a profile
+    /// says otherwise.
+    last: [Option<usize>; 2],
     /// Settings a pipeline starts a plugin from, where they differ from the
     /// plugin's own defaults.
     pipeline_settings: [BTreeMap<&'static str, Box<dyn PluginSettings>>; 2],
@@ -418,6 +421,17 @@ impl Registry {
     pub fn place_first(&mut self, kind: PipelineKind, id: &str) {
         self.place(kind, id);
         self.defaults[kind.index()].rotate_right(1);
+    }
+
+    /// Appends a registered plugin to pipeline `kind`'s default chain order,
+    /// and to the order of every profile that does not name it, whatever was
+    /// moved there.
+    ///
+    /// # Panics
+    /// If the plugin is not registered or is already in that pipeline.
+    pub fn place_last(&mut self, kind: PipelineKind, id: &str) {
+        self.place(kind, id);
+        self.last[kind.index()] = self.index_of(id);
     }
 
     /// Makes `settings` the defaults of plugin `id` in pipeline `kind`.
@@ -484,6 +498,11 @@ impl Registry {
     /// default order.
     pub fn default_order(&self, kind: PipelineKind) -> &[usize] {
         &self.defaults[kind.index()]
+    }
+
+    /// Catalogue index of the plugin given to [`Registry::place_last`].
+    pub(crate) fn last(&self, kind: PipelineKind) -> Option<usize> {
+        self.last[kind.index()]
     }
 
     /// Whether pipeline `kind` runs the plugin with catalogue index `index`.

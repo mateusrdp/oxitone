@@ -163,8 +163,8 @@ impl Profile {
     /// Listed plugins come in the listed order. A plugin the list does not
     /// name (one added after the profile was arranged) goes right after the
     /// nearest plugin that precedes it in the pipeline's default order, or
-    /// first, so new plugins land where the registry places them. Listed ids
-    /// the pipeline does not run are ignored here and kept in the profile.
+    /// first, so new plugins land where the registry places them; the one
+    /// given to [`Registry::place_last`] goes last. Listed ids the pipeline does not run are ignored here and kept in the profile.
     pub fn chain_order(&self, registry: &Registry, kind: PipelineKind) -> Vec<usize> {
         let defaults = registry.default_order(kind);
         let mut order: Vec<usize> = Vec::with_capacity(defaults.len());
@@ -181,6 +181,10 @@ impl Profile {
         }
         for (rank, &index) in defaults.iter().enumerate() {
             if order.contains(&index) {
+                continue;
+            }
+            if registry.last(kind) == Some(index) {
+                order.push(index);
                 continue;
             }
             let at = defaults[..rank]

@@ -23,6 +23,8 @@ OxiTone is under the [GPL-3.0-or-later](../LICENSE). This page names the work of
 - Robert Bristow-Johnson, *Audio EQ Cookbook*: the equalizer's filters.
 - Vesa Välimäki and Juho Liski, *Accurate Cascade Graphic Equalizer*, 2017: how the graphic EQ makes up for neighbouring bands.
 - ITU-R BS.1770: how loudness is measured.
+- EBU Tech 3306 (RF64): WAV files beyond 4 GiB.
+- ITU-R BS.775: mixing surround down to stereo.
 - Paul Kellet's filter for pink noise.
 
 ## Libraries
@@ -40,10 +42,12 @@ Every library that OxiTone's own manifests name. `packaging/notices.py check` co
 | `directories` | Finding the folders for settings, data and caches | MIT OR Apache-2.0 |
 | `ebur128` | Loudness, for auto gain | MIT |
 | `env_logger`, `log` | The log | MIT OR Apache-2.0 |
+| `flac-codec` | Writing FLAC files | MIT/Apache-2.0 |
 | `flate2` | Unpacking the networks for ONNX Runtime | MIT OR Apache-2.0 |
 | `half` | 16-bit numbers in the models | MIT OR Apache-2.0 |
 | `libc` | System calls | MIT OR Apache-2.0 |
 | `libspa`, `libspa-sys`, `pipewire`, `pipewire-sys` | PipeWire | MIT |
+| `mp3lame-encoder` | Writing MP3 files, with [LAME](https://lame.sourceforge.io), which it compiles in | LGPL-3.0 |
 | `multiversion` | Choosing the fastest code for the processor | MIT OR Apache-2.0 |
 | `ort` | Calling ONNX Runtime | MIT OR Apache-2.0 |
 | `rfd` | File dialogs | MIT |
@@ -57,5 +61,6 @@ Every library that OxiTone's own manifests name. `packaging/notices.py check` co
 | `thiserror` | Error messages | MIT OR Apache-2.0 |
 | `tiny-skia` | Drawing the curves | BSD-3-Clause |
 | `ureq` | Downloading a model | MIT OR Apache-2.0 |
+| `vorbis_rs` | Writing Ogg Vorbis files, with [libvorbis](https://xiph.org/vorbis) and the aoTuV and Lancer changes, which it compiles in | BSD-3-Clause |
 | `wgpu` | Listing the graphics cards | MIT OR Apache-2.0 |
 | `zbus` | One instance per session, and noticing the tray | MIT |

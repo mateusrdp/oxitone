@@ -546,6 +546,29 @@ fn unlisted_plugins_follow_their_registry_neighbour_and_unknown_ids_are_kept() {
 }
 
 #[test]
+fn a_plugin_placed_last_follows_all_others_unless_a_profile_names_it() {
+    let mut registry = eq_registry();
+    registry.register(oxitone_core::Biquad::<Extra>::new());
+    registry.place_last(PipelineKind::Output, "extra");
+    assert_eq!(
+        ids(&registry, &Profile::flat()),
+        [GRAPHIC, PARAMETRIC, "extra"]
+    );
+    let ordered = |order| {
+        let raw = json!({ "version": 1, "plugins": {}, "order": order });
+        ids(&registry, &Profile::from_json(&registry, raw).unwrap())
+    };
+    assert_eq!(
+        ordered(json!([PARAMETRIC, GRAPHIC])),
+        [PARAMETRIC, GRAPHIC, "extra"]
+    );
+    assert_eq!(
+        ordered(json!(["extra", PARAMETRIC, GRAPHIC])),
+        ["extra", PARAMETRIC, GRAPHIC]
+    );
+}
+
+#[test]
 fn each_pipeline_orders_its_own_plugins_and_profiles_keep_the_rest() {
     let mut registry = Registry::new();
     registry.register(oxitone_core::Biquad::<GraphicEq>::new());

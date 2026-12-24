@@ -22,6 +22,7 @@
       <li>Stem removal: takes vocals, drums, bass and other instruments out of music, for
         playing along. It needs a model that is downloaded separately, and a capable graphics
         card or processor</li>
+      <li>A recorder for what is played, with or without the microphone, as WAV, FLAC, MP3 or Ogg Vorbis</li>
       <li>Any channel layout, from mono to 7.1 and beyond, with settings per speaker group</li>
       <li>Response curves you can edit with the mouse and keyboard</li>
       <li>Profiles for output and input, and Equalizer APO / AutoEQ import and export</li>
@@ -53,6 +54,7 @@
     <keyword>noise reduction</keyword>
     <keyword>microphone</keyword>
     <keyword>stem separation</keyword>
+    <keyword>recorder</keyword>
   </keywords>
 
   <screenshots>
