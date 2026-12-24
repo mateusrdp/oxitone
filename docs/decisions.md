@@ -1138,3 +1138,25 @@ Window, shifts, hop, lookahead and crossfade are settings (D132). The rest of th
 - **Alternatives:** waiting for 100 passes, 40 s on CUDA, during which a really slow engine would not be reported; leaving it.
 - **Reason:** in the listening tests the message came twice soon after a start, when a single slow pass was enough for it.
 - **Consequence:** one late hop can be heard as the original for a moment without a message; the log still has it.
+
+## D180: the recorder writes to a ring, and a worker per file encodes
+- **Decision:** the audio thread copies each block into a ring of at least 4 s and writes to an `eventfd` four times per second of audio. A thread that lives as long as the file reads, encodes and writes. `Ring` and `Wake` moved from `oxitone-stems` to `oxitone-core`, because both crates use them. Audio that was overwritten before it was read becomes silence of the same length, and is reported.
+- **Alternatives:** a queue (`rtrb`), which cannot change the last block for the fade of a new order; a second PipeWire stream that records the monitor (another node in the graph, and it could not sit between plugins); encoding on the audio thread (never).
+- **Reason:** the disk can stall without the audio noticing, and nothing polls.
+
+## D181: encoders are compiled in
+- **Decision:** `flac-codec` (Rust), `mp3lame-encoder` (LAME) and `vorbis_rs` (libvorbis with aoTuV). WAV is written by hand, because `hound` ends at 4 GiB, which is three hours of floating point stereo, and RF64 takes a few lines.
+- **Alternatives:** `libsndfile`, one library for all four, but it writes MP3 only from version 1.1 on, and the AppImage is built on AlmaLinux 9, which has an older one; libFLAC (needs CMake to build); GStreamer or FFmpeg (large, and codecs differ between systems).
+- **Reason:** every package has every format, with no new system library or build tool.
+- **Consequence:** LAME is under the LGPL, which the GPL of OxiTone covers. MP3 at rates it does not have goes through `rubato`: LAME's own conversion let a 30 kHz tone at 192 kHz through as one of 18 kHz at −17 dB.
+
+## D182: the recorder is last, also in profiles with an order of their own
+- **Decision:** `Registry::place_last` marks one plugin per pipeline that `Profile::chain_order` puts at the end if the profile does not name it. All others still follow their predecessor (D75).
+- **Alternatives:** after its predecessor, the limiter, as before.
+- **Reason:** in a profile with the limiter moved up, the recorder would have missed the plugins below it without a word.
+
+## D183: recording is not a setting
+- **Decision:** the profile holds format, quality and folder. *Record* and *Stop* act on the `Recorder` and are stored nowhere. The plugin is on by default and does nothing until then.
+- **Alternatives:** recording while the plugin is on.
+- **Reason:** a profile or a start of OxiTone would have begun to record unasked, and undo would have started and stopped recordings.
+- **Consequence:** with the plugin on but idle, a block costs one atomic exchange.

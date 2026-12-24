@@ -14,6 +14,7 @@ OxiTone is one process that owns both its PipeWire graph objects and its UI. It 
 | `oxitone-model` | one download of a separation model, while it runs | `slint::invoke_from_event_loop` |
 | `stems` | the engine of stem removal and its passes, once the plugin has been switched on | rings and an `eventfd` from the audio thread, `slint::invoke_from_event_loop` |
 | `stems-cards` | looks for graphics cards once, when the view of stem removal is first opened | `slint::invoke_from_event_loop` |
+| `oxitone-recorder` | encodes and writes one recording, while it runs | a ring and an `eventfd` from the audio thread, `slint::invoke_from_event_loop` |
 | PipeWire data loop | the filters' real-time `process` callbacks (one filter per pipeline) | lock-free hand-over rings only |
 
 Everything is event-driven. The main loop wakes only for PipeWire events and commands, the UI only for its own events, and the audio thread only for graph cycles. Nothing polls and nothing waits on a timer.
@@ -23,7 +24,8 @@ Everything is event-driven. The main loop wakes only for PipeWire events and com
 ```
 oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp ──► oxitone-rnnoise-sys
      ├──────────────────────────────┤
-     └──► oxitone-stems ────────────┘
+     ├──► oxitone-stems ────────────┤
+     └──► oxitone-recorder ─────────┘
 ```
 
 - **`oxitone-dsp`** holds the pure DSP. It covers RBJ biquad design, the analytic response used for curves, the K-weighted loudness change used to level-match the built-in curves, the SIMD multichannel `BiquadBank`, the graphic EQ solver with band-interaction compensation, the parametric EQ, and the dynamics core (detector, curve, ballistics, sliding maximum, fast log2/exp2) shared by the noise gate (a state machine on the same detector, D87), the limiter (D92) and the compressor, the bass enhancer's design, shaper and mixer, the auto gain engine, noise reduction (`denoise`: framing, resampling and mix around RNNoise), a seeded pink noise source, a time-domain K-weighting, and `guard`, which takes broken samples out of the input (D169). It has no I/O, and its processing path never allocates.
@@ -34,11 +36,14 @@ oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp �
   - the plugin model, its registry (a catalogue and a default order per pipeline), the meter slots and the built-in plugins;
   - `ChainController`, which builds chains from the registry and the profile;
   - profiles, the store and the debounced `Saver`;
-  - Equalizer APO import and export.
+  - Equalizer APO import and export;
+  - `ring` and `wake`, through which the audio thread hands audio to a worker (stem removal, recorder).
 - **`oxitone-pw`** holds the PipeWire integration: the engine thread, the safe `DspFilter` wrapper over `pw_filter`, the registry model (`Graph`), the reconciliation shared by the output and input pipelines (`Pipeline`), the choice of the device (`device.rs`) and the objects created on the server (`owned.rs`).
 - **`oxitone-app`** is the binary: the Slint UI (`src/ui`, `ui/*.slint`), the curve renderer, the tray (`src/ui/shell.rs`), single-instance handling (`src/bus.rs`), the autostart entry (`src/autostart.rs`), and start-up and shutdown. Its manifest also carries the `.deb` and `.rpm` metadata.
 
 - **`oxitone-stems`** holds stem removal: the network, the engines that run it (CUDA and Vulkan through Burn, ONNX Runtime on the CPU), the stream around it, and the plugin (M17 to M21). Only the app depends on it. The audio thread writes a ring and wakes a worker over an `eventfd`; the worker runs the network and writes finished stems into a second ring; the output is the delayed original minus those stems (D135). Without the features `gpu` and `onnx`, as in its own tests, it builds without any engine. A GPU engine is tuned for each model and window on its own, tested, and tuned again at most twice if that fails (D163 to D165). `cards.rs` lists the graphics cards and chooses one without loading an engine, and a Vulkan tuning belongs to its card (D167). `stems-bench report` is what contributors with other cards run (D166, `docs/gpu-support.md`). `vendor` holds the patched Burn crates. See its README.
+
+- **`oxitone-recorder`** holds the recorder: its plugin, the side of the audio thread, the worker and the four file formats (M24). Only the app depends on it.
 
 ## Real-time data flow
 
@@ -73,6 +78,12 @@ stem removal (D135, D147)                      StemProcessor, once per block
     one pass per channel pair                    delayed original − amount × stems
     ── ring of finished stems ───────────────►   (faded to the original when late)
   events ──► StemHost ──► invoke_from_event_loop ──► the view
+
+recorder (D180)                                RecorderProcessor, once per block
+  worker thread "oxitone-recorder"               audio ──► ring of at least 4 s
+    ◄── eventfd, four writes per second ──────    (the audio stays as it is)
+    maps channels, encodes, writes the file
+  events ──► Recorder ──► invoke_from_event_loop ──► the view
 ```
 
 The mailbox holds at most one state: a newer one replaces an unread one, so a suspended device (whose process callback does not run) never makes updates pile up or get lost.
@@ -112,7 +123,8 @@ BiquadPlugin (typed) ──Biquad<P>──► Plugin
 - **Auto gain** (D98–D103). `AutoGain` implements `Plugin` directly, over `oxitone_dsp::auto_gain`: an `ebur128` analyser and a rate-limited gain per channel group. The control side builds a new engine on every `apply`; `AutoGainProcessor` lets it `inherit` the gain and window and returns the old one. It runs in both pipelines, before the compressor and limiter, has no latency, and publishes input loudness, gain and a carry flag. Next to them it keeps the levels of each channel position, from which every group of a rebuilt chain resumes (D172). `PluginControl::set_source_volume` gives it OxiTone Output's volume, which it takes out of the measurement (D104).
 - **Compressor** (D105–D109). `Compressor` implements `Plugin` directly, with one `dynamics::Dynamics` stage per channel group. The control side builds new stages on every `apply`; `CompressorProcessor` lets them `inherit` the old state and returns the old ones, without a crossfade. The volume from `set_source_volume` is the detector's reference level. It runs in both pipelines, between auto gain and the limiter, has no latency, and publishes detected level, gain reduction and total gain of the first group.
 - **Noise reduction** (D111–D117). `NoiseReduction` implements `Plugin` directly, over `oxitone_dsp::denoise`: one RNNoise state per channel behind a 10 ms block buffer, resampled when the rate is not 48 kHz. The states live as long as the processor; the control side only hands over parameters. It runs in the input pipeline only, first, reports its delay as latency while on, does no work while bypassed, and publishes voice activity.
-- **Stem removal** (D146–D161). `StemsPlugin` implements `Plugin` over a `StemHost`, which the app creates once and which owns the only worker and engine. `instantiate` gives each chain a `StemProcessor` that shares the audio-side state with the others, so a new rate, layout or order never loads anything; `Processor::begin_overlap` tells the new chain of a reorder to follow the old one. It is the only plugin registered from outside `oxitone-core`: the app calls `register` and then `Registry::place_first`. `PluginControl::apply` derives the delay from the settings at once, whatever the engine does. Amounts are atomics that the audio thread ramps to: always six, of which a four-stem model uses the first four (D157). `EngineSpec` (kind, model, window) decides whether the worker loads an engine anew. `ChainController::release` frees the engine when the pipeline is switched off.
+- **Stem removal** (D146–D161). `StemsPlugin` implements `Plugin` over a `StemHost`, which the app creates once and which owns the only worker and engine. `instantiate` gives each chain a `StemProcessor` that shares the audio-side state with the others, so a new rate, layout or order never loads anything; `Processor::begin_overlap` tells the new chain of a reorder to follow the old one. It is registered from outside `oxitone-core`, as is the recorder: the app calls `register` and then `Registry::place_first` (`place_last` for the recorder). `PluginControl::apply` derives the delay from the settings at once, whatever the engine does. Amounts are atomics that the audio thread ramps to: always six, of which a four-stem model uses the first four (D157). `EngineSpec` (kind, model, window) decides whether the worker loads an engine anew. `ChainController::release` frees the engine when the pipeline is switched off.
+- **Recorder** (D180–D183). `RecorderPlugin` implements `Plugin` over a `Recorder`, which the app creates once. A recording is a `Take`: a ring, an `eventfd` and a stop flag, shared by the audio thread and a worker that lives as long as the file. Starting one hands the `Take` to the processor through `handover`; stopping flags the worker, which does not depend on the audio thread, because a paused device runs no callbacks. A new chain gets the running `Take`, so a new order goes on in the same file: while both chains run, the new one fades the block that the old one wrote into its own, and the worker reads only up to `settled`, where nothing changes any more. A new rate or layout ends the `Take` and starts another. The recorder has no latency and leaves the audio untouched.
 - **Curves.** `Plugin::response(rate)` optionally returns a `ResponseModel` that turns settings into biquad stages for drawing. `Biquad<P>` provides it for every biquad plugin.
 - **Bypass** hands a bank an empty state. The bank crossfades to it and then skips processing.
 
@@ -120,7 +132,7 @@ BiquadPlugin (typed) ──Biquad<P>──► Plugin
 
 - **Groups.** A profile's grouping is `linked` (`all`), `roles` (`front`, `center`, `lfe`, `surround`, `rear`, `other`) or `individual` (position names such as `FL` or `AUX3`). Settings are keyed by group name, not channel index, and a group without settings falls back to the broader groups that contain it, then to the plugin's defaults. So a profile written for one layout works on any other.
 - **Profiles.** Each profile is a JSON file under `$XDG_CONFIG_HOME/oxitone/profiles/{output,input}/<name>.json`, with app state in `state.json`. Each plugin's section sits under its stable id, with its own `settings_version`. `profile::migrate` upgrades older schemas. Unknown or undecodable sections and unknown fields are written back unchanged.
-- **Order** (D75). A profile's optional `order` lists plugin ids; `Profile::chain_order` resolves it to registry indices, placing plugins it does not name after their registry predecessor. Without it the registry order applies.
+- **Order** (D75). A profile's optional `order` lists plugin ids; `Profile::chain_order` resolves it to registry indices, placing plugins it does not name after their registry predecessor, and the one given to `Registry::place_last` at the end (D182). Without it the registry order applies.
 - **Controller.** `ChainController` owns the active profile. It builds each chain already in the profile's state and order, and on a profile change it applies new settings only to plugins whose effective per-group settings changed. Each distinct group is computed once, not once per channel. If the order changed, it builds a new chain instead and returns it for the pipeline to send (D76).
 - **Saving.** `Saver` runs a writer thread. Snapshots are coalesced per file and written atomically (temporary file, fsync, rename, directory fsync) after a quiet period, capped at a maximum delay. While nothing is pending the thread blocks with no deadline. Renames and deletes run on the same thread after pending writes.
 - **Built-ins.** Flat, Music, Movie, Game and Voice, and on the input also Microphone (D121), are written once, when a pipeline's profile directory is first created (the output ones other than Flat with the limiter on, D97, Movie with auto gain, D103, and Movie and Voice with the compressor, D110); from then on they are ordinary profiles. `presets.rs` defines each curve once as parametric bands, derives the graphic sliders from them, and level-matches both (D63).
@@ -156,6 +168,7 @@ Slint callbacks ──► App (main thread)
 - **Curves.** `CurveSet` keeps one dB array per plugin, evaluated at one frequency per pixel column, and re-evaluates only the edited plugin. `CurveRenderer` draws the selected plugin's curve, filled to 0 dB, over the combined curve of the plugins that are not bypassed, with tiny-skia into one of two reused `SharedPixelBuffer`s. Slint draws the grid, labels and band handles on top, using the same axis mapping (`Curves` global, `curves::x_for` and `y_for`).
 - **Meters** (D81). `Live.streaming` follows the shown pipeline's `Event::Streaming`. `MeterStrip` and `TransferView` read `Live.read(slot, animation-tick())` only while streaming, so they update once per rendered frame, only while visible, and nothing renders when audio stops or the page is hidden. The transfer curve is a static tiny-skia image (`src/ui/transfer.rs`), redrawn only when a plugin's curve is edited or the screen's scale changes; the live operating point is a Slint item driven by two meter slots.
 - **Stem removal view** (`src/ui/plugins/stem_removal.rs`). It shows the host's `Status`, which arrives through `invoke_from_event_loop` when it changes, and the delay that `StemHost::delay_s` computes from the settings on show. Sliders for hop, lookahead and crossfade change the delay shown while they move, and the profile when they are released, because new lengths start the stream anew. A calibrated hop is written into the output profile whichever tab is shown. `src/model.rs` knows the source, size and hash of each model and downloads it on a thread of its own (D155, D158). The sliders are those of the chosen model. `StemHost::check_card` says whether the card was tested, and the view warns if not (D174). Explanations are tooltips of the `Info` icon in `ui/info.slint` (D160).
+- **Recorder view** (`src/ui/plugins/recorder.rs`). It shows the `Recorder`'s status, which the worker reports once per recorded second, so nothing times it.
 - **Rendering** happens only when a shown property changes. The view reports its physical size through `Curves.resized`, and the image is redrawn on edits, profile or group changes, rate changes and resizes. Nothing polls.
 - **Window and tray** (`src/ui/shell.rs`, D44–D46):
   - The event loop runs until it is quit, so closing the window only hides it (no taskbar entry) and audio keeps being processed. A hidden window renders nothing. The geometry is saved whenever the window hides.
@@ -165,7 +178,7 @@ Slint callbacks ──► App (main thread)
 - **Settings.** A popup from the header holds the Appearance choice (D50), the start-minimised and autostart switches (`src/autostart.rs`, D48, D68), Quit, and a caption with the version and a link to the manual of that version (D74).
 - **Panics** (D150). The program unwinds so that the stem worker can report an engine's panic. On every other thread a hook ends the program.
 - **Start-up.** `main` first calls `prepare_environment`, which sets the variables Nvidia's libraries read and may only run while there is one thread.
-- **Shutdown.** Quit from the tray or the settings, or a termination signal through the signal thread, ends the event loop. The geometry is saved if the window is still shown, the app drops (the saver writes what is pending), the engine tears down the graph, and the bus name is released last.
+- **Shutdown.** Quit from the tray or the settings, or a termination signal through the signal thread, ends the event loop. The geometry is saved if the window is still shown, the app drops (the saver writes what is pending), the engine tears down the graph, the recorder completes its file, and the bus name is released last.
 
 ## PipeWire graph
 

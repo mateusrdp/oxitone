@@ -855,3 +855,18 @@ The app's output against its input, 20 s of the same track, CUDA, six stems, in 
 ### "Too slow" with the desktop in use
 
 Twice, after 5 s on CUDA at a hop of 0.25 s and after 22 s on Vulkan at 0.5 s, the view called the hop too slow; one hop was late. Until 100 passes were in, the 99th percentile was the slowest single pass, so one slow pass was enough. It now takes a second one (D179). Whether that would have kept both messages away is not known, because the log does not hold the pass times. Why passes were slow is not known either: it did not happen on the idle desktop.
+
+## Recorder (M24)
+
+Two shared vCPUs of a cloud machine, blocks of 1024 frames, 60 s of tones and noise, release build without LTO.
+
+| Rate, channels | Audio thread, per block | WAV, float | FLAC, 24 bits | MP3, 256 kbit/s | Ogg Vorbis, 256 kbit/s |
+|---|---:|---:|---:|---:|---:|
+| 48 kHz, 2 | 3 µs of 21 333 | 0.1 % | 1.0 % | 2.2 % | 0.6 % |
+| 96 kHz, 2 | 3 µs of 10 667 | 0.1 % | 1.9 % | 2.3 % | 1.0 % |
+| 192 kHz, 2 | 3 µs of 5 333 | 0.2 % | 3.8 % | 2.4 % | 1.9 % |
+| 48 kHz, 8 | 8 µs of 21 333 | 0.1 % | 2.3 % | 1.9 % (stereo mix) | 1.8 % |
+
+- The formats' columns are the worker's share of one core.
+- The time on the audio thread is that of the whole chain with only the recorder in it.
+- The ring takes 2 MiB at 48 kHz stereo and 8 MiB at 192 kHz, while a recording runs.
