@@ -148,6 +148,13 @@ Design documents:
 - [`docs/review.md`](docs/review.md): the code review of milestone 23
 - [`docs/platform-ports.md`](docs/platform-ports.md): a study of ports to PulseAudio, ALSA, macOS and Windows
 
+## Support OxiTone
+
+If OxiTone is useful to you, you can buy its author a drink:
+
+[![Donate with PayPal](assets/paypal-donate-button.png)](https://www.paypal.com/donate/?business=4QYDZY4RP8V8L&no_recurring=0&item_name=Thanks+heaps!+You+rock!&currency_code=AUD&source=qr)
+<img src="assets/DonationQRCode.png" alt="OxiTone Donation QR Code (PayPal)">
+
 ## Licence
 
 GPL-3.0-or-later. See [`LICENSE`](LICENSE).
