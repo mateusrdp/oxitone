@@ -146,6 +146,7 @@ Design documents:
 - [`docs/releasing.md`](docs/releasing.md): release process, packages and repositories
 - [`docs/plan.md`](docs/plan.md): what was built when, and what is open
 - [`docs/review.md`](docs/review.md): the code review of milestone 23
+- [`docs/platform-ports.md`](docs/platform-ports.md): a study of ports to PulseAudio, ALSA, macOS and Windows
 
 ## Licence
 
