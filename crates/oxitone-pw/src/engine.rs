@@ -20,8 +20,7 @@ use pipewire::types::ObjectType;
 use pipewire::{channel, context::ContextRc, main_loop::MainLoopRc};
 
 use oxitone_core::{
-    ChainController, ChannelLayout, ChosenDevice, DeviceSelection, Meters, PipelineKind, Profile,
-    Registry,
+    ChannelLayout, ChosenDevice, DeviceSelection, Meters, PipelineKind, Profile, Registry, Scope,
 };
 
 use crate::Error;
@@ -102,6 +101,8 @@ pub struct PipelineConfig {
     /// Where the pipeline's processors publish their meters; the UI holds
     /// the same one.
     pub meters: Arc<Meters>,
+    /// Where it puts the audio it sends out while the visualizer is watching.
+    pub scope: Arc<Scope>,
     pub device: DeviceSelection,
     pub enabled: bool,
 }
@@ -319,9 +320,8 @@ fn run(
             core.clone(),
             scheduler.clone(),
             events.clone(),
-            ChainController::new(plugins.clone(), kind, config.meters, config.profile),
-            config.device,
-            config.enabled,
+            plugins.clone(),
+            config,
         )
     };
     let engine = Rc::new(Engine {

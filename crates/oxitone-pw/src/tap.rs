@@ -121,11 +121,12 @@ impl Tap {
             node_name: NODE_NAME,
             description: "OxiTone Recorder",
             is_tap: true,
+            scope: None,
         };
         let scheduler = self.scheduler.clone();
         let filter = DspFilter::new(
             &self.core,
-            &config,
+            config,
             layout.clone(),
             chain,
             MAX_FRAMES,

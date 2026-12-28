@@ -15,6 +15,7 @@ mod push;
 mod shell;
 mod state;
 mod transfer;
+mod visualizer;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -24,7 +25,7 @@ use std::sync::Arc;
 
 use oxitone_core::{
     AppState, ChosenDevice, DeviceSelection, Follow, Grouping, Meters, PipelineKind, Plugin,
-    Profile, Registry, Saver,
+    Profile, Registry, Saver, Scope,
 };
 use oxitone_pw::{EngineHandle, Event};
 use oxitone_recorder::Recorder;
@@ -39,6 +40,7 @@ use plugins::stem_removal::StemRemovalView;
 use plugins::{Editor, PluginUi};
 use push::string_model;
 use state::{Model, PipelineModel, Target};
+use visualizer::Visualizer;
 
 slint::include_modules!();
 
@@ -70,6 +72,8 @@ pub struct Context {
     pub engine: EngineHandle,
     /// Meter values of each pipeline, by `PipelineKind::index`.
     pub meters: [Arc<Meters>; 2],
+    /// What each pipeline sends out, in the same order.
+    pub scopes: [Arc<Scope>; 2],
     /// Start with the window hidden: `--hidden` or the setting.
     pub start_hidden: bool,
     /// Whether a tray host is on the bus at start.
@@ -193,6 +197,8 @@ pub struct App {
     recorder: Rc<RecorderView>,
     curves: RefCell<CurveSet>,
     meters: [Arc<Meters>; 2],
+    scopes: [Arc<Scope>; 2],
+    visualizer: RefCell<Visualizer>,
     tray: Tray,
     autostart: Autostart,
 }
@@ -225,6 +231,8 @@ impl App {
             window: window.as_weak(),
             curves: RefCell::new(CurveSet::new(&context.registry, DEFAULT_RATE)),
             meters: context.meters,
+            scopes: context.scopes,
+            visualizer: RefCell::default(),
             registry: context.registry,
             saver: context.saver,
             engine: RefCell::new(Some(context.engine)),
@@ -237,6 +245,7 @@ impl App {
         });
         app.bind(window);
         app.bind_shell(window);
+        app.bind_visualizer(window);
         app.count_frames(window);
         app.tray.set_host_available(app.model.borrow().tray_host);
         app.push_all(window);
@@ -434,6 +443,7 @@ impl App {
         };
         if std::mem::replace(&mut self.model.borrow_mut().tab, kind) != kind {
             self.model.borrow_mut().current_mut().select_first_enabled();
+            self.watch_scopes(self.is_window_shown());
             self.with_window(|window| self.push_all(window));
         }
     }

@@ -1,0 +1,117 @@
+import { Palette } from "std-widgets.slint";
+import { Live } from "live.slint";
+
+export global VisualizerUi {
+    in-out property <bool> shown;
+    // As chosen; the window may leave less room.
+    in-out property <length> height;
+    // Ends of the bars' axis, the same as the renderer's.
+    in property <float> min-freq: 25;
+    in property <float> max-freq: 20000;
+    // The picture in device pixels. The tick is a dependency that makes the
+    // binding ask for a new one each frame, as in `Live.read`.
+    pure callback frame(bool /* streaming */, duration /* tick */, float /* width */, float /* height */) -> image;
+    callback set-shown(bool);
+    callback set-height(length);
+
+    out property <length> min-height: 60px;
+    out property <length> handle-height: 10px;
+}
+
+// Spectrum and waveform of the shown pipeline, with a handle to change the
+// height.
+export component Visualizer inherits VerticalLayout {
+    // The most it may take, with the handle.
+    in property <length> room;
+    property <length> view-height: Math.max(VisualizerUi.min-height, Math.min(VisualizerUi.height, root.room - VisualizerUi.handle-height));
+
+    function resize(height: length) {
+        VisualizerUi.height = Math.max(VisualizerUi.min-height, Math.min(height, root.room - VisualizerUi.handle-height));
+    }
+
+    view := Rectangle {
+        height: root.view-height;
+        // As the curves: dark in both themes.
+        background: #16181d;
+        accessible-role: image;
+        accessible-label: "Visualizer";
+
+        picture := Image {
+            y: 0px;
+            width: parent.width;
+            height: parent.height - 14px;
+            image-fit: fill;
+            source: VisualizerUi.frame(Live.streaming, Live.streaming ? animation-tick() : 0ms, self.width / 1phx, self.height / 1phx);
+        }
+
+        for label in [
+            { value: 50, text: "50" },
+            { value: 100, text: "100" },
+            { value: 200, text: "200" },
+            { value: 500, text: "500" },
+            { value: 1000, text: "1k" },
+            { value: 2000, text: "2k" },
+            { value: 5000, text: "5k" },
+            { value: 10000, text: "10k" },
+        ]: Text {
+            x: parent.width * Math.log(label.value / VisualizerUi.min-freq, 10) / Math.log(VisualizerUi.max-freq / VisualizerUi.min-freq, 10) - self.width / 2;
+            y: picture.height + (parent.height - picture.height - self.height) / 2;
+            text: label.text;
+            font-size: 10px;
+            color: #7d8590;
+        }
+    }
+
+    handle := FocusScope {
+        height: VisualizerUi.handle-height;
+        accessible-role: slider;
+        accessible-label: "Height of the visualizer";
+        accessible-value: Math.round(root.view-height / 1px);
+        accessible-value-minimum: VisualizerUi.min-height / 1px;
+        accessible-value-maximum: Math.round((root.room - VisualizerUi.handle-height) / 1px);
+        accessible-value-step: 10;
+        accessible-action-increment => {
+            handle.step(10px);
+        }
+        accessible-action-decrement => {
+            handle.step(-10px);
+        }
+
+        function step(by: length) {
+            root.resize(root.view-height + by);
+            VisualizerUi.set-height(VisualizerUi.height);
+        }
+
+        key-pressed(event) => {
+            if event.text == Key.DownArrow {
+                handle.step(10px);
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                handle.step(-10px);
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            width: 44px;
+            height: 4px;
+            border-radius: 2px;
+            background: handle.has-focus ? Palette.accent-background : Palette.foreground.with-alpha(grip.has-hover || grip.pressed ? 0.6 : 0.3);
+        }
+
+        grip := TouchArea {
+            mouse-cursor: ns-resize;
+            // The handle moves along, so the pointer's place on it is kept.
+            moved => {
+                root.resize(root.view-height + self.mouse-y - self.pressed-y);
+            }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.up {
+                    VisualizerUi.set-height(VisualizerUi.height);
+                }
+            }
+        }
+    }
+}
