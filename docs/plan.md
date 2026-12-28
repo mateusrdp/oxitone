@@ -30,6 +30,7 @@ Sizes: **S** ≈ 1 day, **M** ≈ 2–4 days, **L** ≈ 1–2 weeks of focused w
 | M22 | done: a change of the graph's rate is noticed at once (measured live with null sinks under PipeWire 1.6.12) |
 | M23 | done: full code review (`docs/review.md`), a warning on untested graphics cards, credits, and the README and documentation brought up to date (decisions D169 to D177) |
 | M24 | done: a recorder for the output (measured live with null sinks; the folder dialog, a real sound card and real surround are open; decisions D180 to D185) |
+| [#72](https://github.com/mateusrdp/oxitone/issues/72) | done: visualizer (measured live with a null sink; a real screen, a graphics card and a scaled display are open; decisions D186 to D189) |
 
 No milestone is open. What was heard in the listening tests, and what stays untested, is at the end of this page.
 
@@ -669,6 +670,24 @@ Met by (`crates/oxitone-recorder/tests`, and live with PipeWire 1.0.5 and null s
 - **Speed:** see `docs/performance.md`.
 
 **Not tested:** two real devices with clocks of their own, the folder dialog, a real sound card, a disk that is full or stalls (only simulated, by an unusable folder and by playing faster than real time), and WAV beyond 4 GiB as a whole file (only its header).
+
+## Issue #72: visualizer (S)
+A live spectrum with the waveform on top of it, always visible at the top of the window, with a switch and an adjustable height (user).
+
+Acceptance criteria
+- It shows the pipeline of the tab, after the last plugin, on every plugin's page, and always across the whole window.
+- Green, yellow and red tell how close the sound is to clipping, and a clipping signal shows red.
+- The switch and the height are kept for the next start. Whatever the height, the rest of the window stays usable.
+- The audio thread allocates and waits for nothing for it, and does nothing while it is hidden.
+- No frames are rendered while it is hidden, the window is minimised, or nothing plays.
+- fmt, clippy `-D warnings`, the tests and the check of the credits are green.
+
+Met by (tests in `scope.rs`, `spectrum.rs` and `src/ui/visualizer`, and live under Xvfb with PipeWire 1.0.5 and a null sink)
+- **Live:** music at three levels, the last beyond full scale; the switch; dragging the handle in a small and a large window; the handle by keyboard; both tabs; the least window size; minimising; SIGTERM and a new start.
+- **Frames in 5 s:** 255 to 307 while it plays, 0 with the visualizer off on the graphic EQ's page, 0 minimised, 0 with nothing playing.
+- **Speed:** see `docs/performance.md`.
+
+**Not tested:** a real screen and graphics card, a scaled display, Wayland, more than two channels live, and the input pipeline with audio.
 
 ## Listening tests
 Done by the user on 23 and 24 December 2026, with a Scarlett 2i2 in stereo, the merged M23 and CUDA unless noted. One listener, a few songs.

@@ -26,6 +26,7 @@ OxiTone puts a virtual output device, and if you want a virtual microphone, betw
 
 - **Any channel layout**, from mono to 7.1 and beyond, with settings for all channels, for each speaker group or for each channel.
 - **Profiles** for each pipeline, with built-in ones for music, films, games and voice. Everything is saved as you go, and can be undone.
+- **See what you hear**: a live [spectrum and waveform](docs/manual/visualizer.md) at the top of the window, in colours that show how close the sound is to clipping.
 - **Follows your devices** when you plug in headphones or change the default, and keeps the volume where it was.
 - **Light on the machine.** The audio thread never allocates, locks or waits. Nothing polls, and the window draws only when something changes. Both equalizers on stereo take under 1 % of the time available ([measurements](docs/performance.md)).
 - **Stays in the tray** when you close the window. Everything but the order of the plugins can be changed with the keyboard alone.

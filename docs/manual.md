@@ -32,6 +32,7 @@ Settings → **Manual** opens this page for the version you have installed.
 | [Noise gate](manual/noise-gate.md) | Turning the microphone down between words, with the threshold set over a live level |
 | [Parametric EQ](manual/parametric-eq.md) | Unlimited bands of eight filter types, edited in the table, with knobs or directly on the curve |
 | [Equalizer APO and AutoEQ presets](manual/equalizer-apo.md) | Importing and exporting `ParametricEQ.txt` files |
+| [Visualizer](manual/visualizer.md) | The live spectrum and waveform at the top of the window, and how close they are to clipping |
 | [Response curves](manual/response-curves.md) | Reading the frequency-response view |
 | [Channel groups](manual/channel-groups.md) | Different settings for front, centre, LFE, surround and rear speakers, or for each channel |
 | [Keyboard](manual/keyboard.md) | Reaching and changing everything without a mouse |

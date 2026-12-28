@@ -102,6 +102,7 @@ impl App {
             if let Err(e) = window.show() {
                 log::error!("cannot show the window: {e}");
             }
+            self.watch_scopes(window.is_visible());
         });
         self.tray.set_window_shown(self.is_window_shown());
     }
@@ -135,6 +136,7 @@ impl App {
     /// Saves the geometry while the window still has it.
     fn before_hide(&self) {
         self.with_window(|window| self.save_geometry(window));
+        self.watch_scopes(false);
         self.tray.set_window_shown(false);
     }
 

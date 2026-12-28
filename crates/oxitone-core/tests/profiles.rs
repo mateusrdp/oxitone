@@ -14,7 +14,7 @@ use oxitone_core::store::validate_name;
 use oxitone_core::{
     AppState, BiquadPlugin, ChannelLayout, ChosenDevice, ColorScheme, Debounce, DeviceSelection,
     Follow, Grouping, PipelineKind, Profile, ProfileError, ProfileStore, Registry, Saver,
-    StoreError,
+    StoreError, VisualizerState,
 };
 use oxitone_dsp::bass::BassSettings;
 use oxitone_dsp::{FilterKind, GraphicSettings, ParametricBand, ParametricSettings};
@@ -344,16 +344,19 @@ fn state_round_trips_and_keeps_unknown_fields() {
     assert!(!state.start_hidden);
     assert!(!state.hide_bypassed);
     assert!(!state.tray_seen);
+    assert_eq!(state.visualizer, VisualizerState::default());
     state.pipeline_mut(PipelineKind::Input).enabled = true;
     state.color_scheme = ColorScheme::Dark;
     state.start_hidden = true;
     state.tray_seen = true;
+    state.visualizer.shown = false;
     store.save_state(&state).unwrap();
 
     let raw: Value = serde_json::from_slice(&std::fs::read(store.state_path()).unwrap()).unwrap();
     assert_eq!(raw["color_scheme"], "dark");
     assert_eq!(raw["start_hidden"], true);
     assert_eq!(raw["tray_seen"], true);
+    assert_eq!(raw["visualizer"]["shown"], false);
     assert_eq!(raw["theme"]["accent"], 900);
     assert_eq!(raw["window"]["width"], 900.0);
     assert_eq!(raw["output"]["zoom"], 2);

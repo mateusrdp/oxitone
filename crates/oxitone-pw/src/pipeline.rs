@@ -24,10 +24,11 @@
 //! - Left: the listening list at the end of `docs/plan.md`.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use oxitone_core::{
     Chain, ChainController, ChannelLayout, ChosenDevice, DeviceSelection, Follow, PipelineKind,
-    Profile, StateSender,
+    Profile, Registry, Scope, StateSender,
 };
 use pipewire::core::CoreRc;
 use pipewire::metadata::Metadata;
@@ -40,7 +41,7 @@ use crate::device::{
     Choice, DefaultDevice, Defaults, Resolution, active_device, chosen_device, default_device,
     remember, update_choices,
 };
-use crate::engine::{Device, Event, Scheduler};
+use crate::engine::{Device, Event, PipelineConfig, Scheduler};
 use crate::filter::{DspFilter, FilterConfig, FilterState};
 use crate::graph::{Graph, NodeInfo, PortDirection, match_ports};
 use crate::owned::{Links, Owned, Retries};
@@ -126,6 +127,7 @@ pub struct Pipeline {
     events: Rc<dyn Fn(Event)>,
     /// Builds chains and keeps the current one in sync with the profile.
     controller: ChainController,
+    scope: Arc<Scope>,
     /// Name of the device the chain plays to or records from.
     target: Option<String>,
     /// What the app selected: a device, or what to follow.
@@ -165,9 +167,8 @@ impl Pipeline {
         core: CoreRc,
         scheduler: Rc<Scheduler>,
         events: Rc<dyn Fn(Event)>,
-        controller: ChainController,
-        selection: DeviceSelection,
-        enabled: bool,
+        plugins: Arc<Registry>,
+        config: PipelineConfig,
     ) -> Self {
         let retries = Rc::<Retries>::default();
         Pipeline {
@@ -176,14 +177,15 @@ impl Pipeline {
             core,
             scheduler,
             events,
-            controller,
+            controller: ChainController::new(plugins, spec.kind, config.meters, config.profile),
+            scope: config.scope,
             target: None,
-            selection,
+            selection: config.device,
             history: Vec::new(),
             target_card: None,
             carried_volume: None,
             seen_configured: None,
-            enabled,
+            enabled: config.enabled,
             devices: Vec::new(),
             reported_target: None,
             virtual_node: None,
@@ -625,11 +627,12 @@ impl Pipeline {
             node_name: self.spec.filter_name,
             description: self.spec.filter_description,
             is_tap: false,
+            scope: Some(self.scope.writer(layout.channels())),
         };
         let rate_changed = self.scheduler.rate_changed.clone();
         match DspFilter::new(
             &self.core,
-            &config,
+            config,
             layout.clone(),
             chain,
             MAX_FRAMES,

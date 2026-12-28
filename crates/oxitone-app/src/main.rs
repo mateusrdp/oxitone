@@ -18,7 +18,8 @@ use std::sync::Arc;
 use autostart::Autostart;
 use bus::Instance;
 use oxitone_core::{
-    AppState, ChannelLayout, Debounce, Meters, PipelineKind, Profile, ProfileStore, Registry, Saver,
+    AppState, ChannelLayout, Debounce, Meters, PipelineKind, Profile, ProfileStore, Registry,
+    Saver, Scope,
 };
 use oxitone_pw::{EngineConfig, PipelineConfig};
 use oxitone_recorder::{Recorder, RecorderPlugin};
@@ -180,11 +181,13 @@ fn main() -> ExitCode {
     // One per pipeline, shared by the audio side that writes and the UI that
     // reads.
     let meters = PipelineKind::ALL.map(|_| Meters::new(registry.len()));
+    let scopes = PipelineKind::ALL.map(|_| Arc::<Scope>::default());
     let pipeline_config = |kind: PipelineKind, start: &ui::PipelineStart| {
         let state = state.pipeline(kind);
         PipelineConfig {
             profile: start.profile.clone(),
             meters: meters[kind.index()].clone(),
+            scope: scopes[kind.index()].clone(),
             device: state.selection(),
             enabled: state.enabled,
         }
@@ -228,6 +231,7 @@ fn main() -> ExitCode {
         input,
         engine,
         meters,
+        scopes,
         start_hidden,
         tray_host,
         autostart: Autostart::new(&config_dir, launcher.as_deref()),
