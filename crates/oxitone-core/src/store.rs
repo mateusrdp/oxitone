@@ -229,6 +229,8 @@ pub struct AppState {
     /// The plugin list leaves out bypassed plugins (except the selected one).
     #[serde(default)]
     pub hide_bypassed: bool,
+    #[serde(default)]
+    pub visualizer: VisualizerState,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -253,6 +255,24 @@ pub struct WindowState {
     pub maximized: bool,
 }
 
+/// The live spectrum and waveform at the top of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisualizerState {
+    pub shown: bool,
+    /// In logical pixels.
+    pub height: f32,
+}
+
+impl Default for VisualizerState {
+    fn default() -> Self {
+        VisualizerState {
+            shown: true,
+            height: 130.0,
+        }
+    }
+}
+
 /// Processing the microphone is opt-in.
 fn input_default() -> PipelineState {
     PipelineState {
@@ -272,6 +292,7 @@ impl Default for AppState {
             start_hidden: false,
             tray_seen: false,
             hide_bypassed: false,
+            visualizer: VisualizerState::default(),
             extra: Map::new(),
         }
     }
