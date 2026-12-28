@@ -1171,3 +1171,24 @@ Window, shifts, hop, lookahead and crossfade are settings (D132). The rest of th
 - **Decision:** the worker runs the project's limiter over the mix, with a ceiling of −1 dB and 2 ms of lookahead, which it takes back out. A recording of the output alone stays as it was.
 - **Alternatives:** the plain sum (live, music at 0 dB lost 1.3 dB of the voice to clipping); both at half level (quiet, and less of the bits used).
 - **Reason:** music is often mastered up to full scale, so any voice on top clips.
+
+## D186: the visualizer reads a ring once per rendered frame
+- **Decision:** a `Scope` per pipeline, next to its `Meters`. The filter copies what leaves the chain into a `Ring`, only while the visualizer of that pipeline can be seen. The UI reads the ring in a binding that depends on `animation-tick()`, as the meters do (D81), and there does the transform and the drawing.
+- **Alternatives:** a plugin at the end of the chain (it would be listed, could be moved, and is not heard in a profile that bypasses it); a second PipeWire stream on the monitor, as EasyEffects has with its spectrum node (another node in the graph); a thread for the analysis (it would need waking, and a frame costs well under a millisecond).
+- **Reason:** no thread, no timer and no lock on the audio thread, and nothing runs while nothing is shown.
+- **Consequence:** each filter holds 65 536 frames, 512 KiB in stereo. While audio flows and the visualizer is shown, the window renders every frame on every page, as pages with meters did before. Hiding it brings the old cost back.
+
+## D187: the look of the visualizer
+- **Decision** (user, who combined two of four prototypes): segmented bars, and over them the waveform of the last 8 s in white, edge to edge at the top of the window. A button next to *Undo* shows and hides it, and a handle changes its height. It is on by default.
+- **Alternatives:** an oscilloscope line of 25 ms instead of the history, where a clip only flashes; plain bars; grey bars under a waveform in colours; a place under the profile row.
+
+## D188: the tallest bar has the colour of the signal's peak
+- **Decision:** the ramp from green to red is shifted so that the level of the tallest bar gets the colour of the sample peak. The rest of the bars follow from their distance to it.
+- **Alternatives:** colours by the bars' own level, as most spectrum displays have them; all bars in the one colour of the peak.
+- **Reason:** the user asked for colours that tell how close the sound is to clipping. Music spreads its power over many bands, so in the prototype no band passed −18 dB while the signal clipped, and everything stayed green.
+
+## D189: the picture follows the screen's clock
+- **Decision:** the position shown moves by the time between two frames, never past the audio that has arrived, and jumps ahead if it falls more than 0.25 s behind.
+- **Alternatives:** showing all that has arrived.
+- **Reason:** audio arrives in blocks, 21 ms apart at 1024 frames and up to 170 ms at 8192, so the waveform would move in steps.
+- **Consequence:** the picture may be up to one block late, which the device's own buffer makes up for in part.

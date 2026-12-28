@@ -28,7 +28,7 @@ oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp �
      └──► oxitone-recorder ─────────┘
 ```
 
-- **`oxitone-dsp`** holds the pure DSP. It covers RBJ biquad design, the analytic response used for curves, the K-weighted loudness change used to level-match the built-in curves, the SIMD multichannel `BiquadBank`, the graphic EQ solver with band-interaction compensation, the parametric EQ, and the dynamics core (detector, curve, ballistics, sliding maximum, fast log2/exp2) shared by the noise gate (a state machine on the same detector, D87), the limiter (D92) and the compressor, the bass enhancer's design, shaper and mixer, the auto gain engine, noise reduction (`denoise`: framing, resampling and mix around RNNoise), a seeded pink noise source, a time-domain K-weighting, and `guard`, which takes broken samples out of the input (D169). It has no I/O, and its processing path never allocates.
+- **`oxitone-dsp`** holds the pure DSP. It covers RBJ biquad design, the analytic response used for curves, the K-weighted loudness change used to level-match the built-in curves, the SIMD multichannel `BiquadBank`, the graphic EQ solver with band-interaction compensation, the parametric EQ, and the dynamics core (detector, curve, ballistics, sliding maximum, fast log2/exp2) shared by the noise gate (a state machine on the same detector, D87), the limiter (D92) and the compressor, the bass enhancer's design, shaper and mixer, the auto gain engine, noise reduction (`denoise`: framing, resampling and mix around RNNoise), a seeded pink noise source, a time-domain K-weighting, the visualizer's `spectrum`, and `guard`, which takes broken samples out of the input (D169). It has no I/O, and its processing path never allocates.
 - **`oxitone-rnnoise-sys`** builds RNNoise 0.2 and its model from vendored sources, with run-time SSE4.1 and AVX2 kernels (D112).
 - **`oxitone-core`** holds the host-independent model. It contains no PipeWire or UI code:
   - `ChannelLayout` and channel groups;
@@ -37,7 +37,8 @@ oxitone-app ──► oxitone-pw ──► oxitone-core ──► oxitone-dsp �
   - `ChainController`, which builds chains from the registry and the profile;
   - profiles, the store and the debounced `Saver`;
   - Equalizer APO import and export;
-  - `ring` and `wake`, through which the audio thread hands audio to a worker (stem removal, recorder).
+  - `ring` and `wake`, through which the audio thread hands audio to a worker (stem removal, recorder);
+  - `scope`, through which it hands what a pipeline sends out to the visualizer.
 - **`oxitone-pw`** holds the PipeWire integration: the engine thread, the safe `DspFilter` wrapper over `pw_filter`, the registry model (`Graph`), the reconciliation shared by the output and input pipelines (`Pipeline`), the choice of the device (`device.rs`) and the objects created on the server (`owned.rs`).
 - **`oxitone-app`** is the binary: the Slint UI (`src/ui`, `ui/*.slint`), the curve renderer, the tray (`src/ui/shell.rs`), single-instance handling (`src/bus.rs`), the autostart entry (`src/autostart.rs`), and start-up and shutdown. Its manifest also carries the `.deb` and `.rpm` metadata.
 
@@ -84,6 +85,9 @@ recorder (D180)                                RecorderProcessor, once per block
     ◄── eventfd, four writes per second ──────    (the audio stays as it is)
     maps channels, encodes, writes the file
   events ──► Recorder ──► invoke_from_event_loop ──► the view
+
+visualizer (D186)                              DspFilter, after the chain, while watched
+  UI, once per rendered frame ◄── ring ───────   output of the pipeline
 ```
 
 The mailbox holds at most one state: a newer one replaces an unread one, so a suspended device (whose process callback does not run) never makes updates pile up or get lost.
@@ -94,6 +98,7 @@ Each callback of the audio thread does the following:
 2. Adopt any queued chain. A chain built for a new plugin order keeps the old one running until it has faded in; any other chain retires it at once.
 3. Copy each input port into the corresponding output buffer, with silence in place of samples that are not finite or beyond ±1000 (D169). An output port that got no buffer in this cycle is processed into a spare one, so that the others are still heard.
 4. Run the chain in place on the output buffers. This is skipped while the graph rate differs from the chain's rate, until the control side delivers a chain prepared for the new rate.
+5. Copy the output buffers into the `Scope`'s ring, if the visualizer is watching this pipeline.
 
 The callback takes no locks, does no logging, makes no system calls except one `write` to an `eventfd` when the graph's rate changes, never allocates or frees, and never drops the last reference to an `Arc`. Its per-cycle table of channel slices reuses one allocation.
 
@@ -167,6 +172,7 @@ Slint callbacks ──► App (main thread)
 - **Profiles.** Switching loads the profile through `Saver::with_store`, after pending writes. Create, rename, duplicate and delete run there too and re-read the list. The active profile, the device choice, the pipeline switch and the window size are kept in `state.json`.
 - **Curves.** `CurveSet` keeps one dB array per plugin, evaluated at one frequency per pixel column, and re-evaluates only the edited plugin. `CurveRenderer` draws the selected plugin's curve, filled to 0 dB, over the combined curve of the plugins that are not bypassed, with tiny-skia into one of two reused `SharedPixelBuffer`s. Slint draws the grid, labels and band handles on top, using the same axis mapping (`Curves` global, `curves::x_for` and `y_for`).
 - **Meters** (D81). `Live.streaming` follows the shown pipeline's `Event::Streaming`. `MeterStrip` and `TransferView` read `Live.read(slot, animation-tick())` only while streaming, so they update once per rendered frame, only while visible, and nothing renders when audio stops or the page is hidden. The transfer curve is a static tiny-skia image (`src/ui/transfer.rs`), redrawn only when a plugin's curve is edited or the screen's scale changes; the live operating point is a Slint item driven by two meter slots.
+- **Visualizer** (`src/ui/visualizer/`, `ui/visualizer.slint`, D186 to D189). `VisualizerUi.frame` is read like a meter, once per rendered frame while the shown pipeline streams. `Source` follows the pipeline's ring, `History` keeps the lowest and highest sample of 4096 stretches of the last 8 s, `Levels` holds the bars and the peak, and `Painter` draws all of it into one of two reused buffers. `App::watch_scopes` turns the copying on for the tab on show, whenever the tab, the window's visibility or the switch changes. Its height is limited to what the rest of the window can spare; the window's least height grows while it is shown.
 - **Stem removal view** (`src/ui/plugins/stem_removal.rs`). It shows the host's `Status`, which arrives through `invoke_from_event_loop` when it changes, and the delay that `StemHost::delay_s` computes from the settings on show. Sliders for hop, lookahead and crossfade change the delay shown while they move, and the profile when they are released, because new lengths start the stream anew. A calibrated hop is written into the output profile whichever tab is shown. `src/model.rs` knows the source, size and hash of each model and downloads it on a thread of its own (D155, D158). The sliders are those of the chosen model. `StemHost::check_card` says whether the card was tested, and the view warns if not (D174). Explanations are tooltips of the `Info` icon in `ui/info.slint` (D160).
 - **Recorder view** (`src/ui/plugins/recorder.rs`). It shows the `Recorder`'s status, which the worker reports once per recorded second, so nothing times it.
 - **Rendering** happens only when a shown property changes. The view reports its physical size through `Curves.resized`, and the image is redrawn on edits, profile or group changes, rate changes and resizes. Nothing polls.

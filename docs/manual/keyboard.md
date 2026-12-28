@@ -8,7 +8,7 @@ Everything in the window can be reached without a mouse, except changing the ord
 |---|---|
 | Tab / Shift+Tab | To the next or previous control |
 | Space or Enter | Chooses a tab or a plugin, presses a button, turns a switch |
-| Arrow keys | Move a slider or turn a knob, by one step |
+| Arrow keys | Move a slider or turn a knob, by one step; on the handle under the [visualizer](visualizer.md), change its height |
 | Enter | Applies a typed value or name |
 | Ctrl+Z | [Undo](undo-redo.md) |
 | Ctrl+Shift+Z or Ctrl+Y | Redo |

@@ -870,3 +870,34 @@ Two shared vCPUs of a cloud machine, blocks of 1024 frames, 60 s of tones and no
 - The formats' columns are the worker's share of one core.
 - The time on the audio thread is that of the whole chain with only the recorder in it.
 - The ring takes 2 MiB at 48 kHz stereo and 8 MiB at 192 kHz, while a recording runs.
+
+## Visualizer (issue #72)
+
+Two shared vCPUs of a cloud machine, release build with LTO, 48 kHz stereo.
+
+### One frame on the UI thread
+
+`cargo test --release -p oxitone-app visualizer -- --nocapture`: transform of both channels, history and drawing.
+
+| Picture | Time | Share of a frame at 60 Hz |
+|---|---:|---:|
+| 1180 × 116 pixels | 0.17 ms | 1.0 % |
+| 2360 × 232 pixels (a scale of 2) | 0.52 ms | 3.1 % |
+
+Taking in the new audio of a frame is not part of it.
+
+### In the running program
+
+PipeWire 1.0.5, a null sink, 1180 × 780 under Xvfb, where Mesa's llvmpipe draws on the processor. Share of one core over 20 s, music playing:
+
+| | UI thread | llvmpipe, two threads | Audio thread | Frames in 5 s |
+|---|---:|---:|---:|---:|
+| Graphic EQ, visualizer off | 0 % | 0 % | 0.15 % | 0 |
+| Graphic EQ, visualizer on | 38.0 % | 100.8 % | 0.10 % | 255 |
+| Compressor (a meter), visualizer off | 23.5 % | 66.9 % | 0.10 % | 307 |
+| Compressor (a meter), visualizer on | 27.8 % | 85.8 % | 0.10 % | 307 |
+| Nothing plays, visualizer on | 0 % | 0 % | 0 % | 0 |
+
+- Most of it is the window itself, which Slint draws anew in every frame. A page with a meter already did that; with the visualizer on, every page does while audio flows.
+- The audio thread's difference is below the resolution of 10 ms.
+- Not measured: a graphics card, which takes over what llvmpipe does here.
