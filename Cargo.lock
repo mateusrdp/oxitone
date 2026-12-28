@@ -5628,6 +5628,7 @@ dependencies = [
  "ebur128",
  "multiversion",
  "oxitone-rnnoise-sys",
+ "realfft",
  "rubato",
  "serde",
 ]

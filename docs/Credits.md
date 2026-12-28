@@ -50,6 +50,7 @@ Every library that OxiTone's own manifests name. `packaging/notices.py check` co
 | `mp3lame-encoder` | Writing MP3 files, with [LAME](https://lame.sourceforge.io), which it compiles in | LGPL-3.0 |
 | `multiversion` | Choosing the fastest code for the processor | MIT OR Apache-2.0 |
 | `ort` | Calling ONNX Runtime | MIT OR Apache-2.0 |
+| `realfft` | The visualizer's spectrum | MIT |
 | `rfd` | File dialogs | MIT |
 | `rtrb` | Passing data to and from the audio thread | MIT OR Apache-2.0 |
 | `rubato` | Resampling | MIT OR Apache-2.0 |

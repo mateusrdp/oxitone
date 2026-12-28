@@ -10,7 +10,9 @@ use std::ptr::{self, NonNull};
 use std::sync::Arc;
 
 use libspa_sys as spa_sys;
-use oxitone_core::{Chain, ChannelLayout, SliceTable, StateReceiver, StateSender, handover};
+use oxitone_core::{
+    Chain, ChannelLayout, ScopeWriter, SliceTable, StateReceiver, StateSender, handover,
+};
 use oxitone_dsp::denormals::enable_flush_to_zero;
 use pipewire::core::CoreRc;
 use pipewire::properties::properties;
@@ -50,6 +52,8 @@ pub struct FilterConfig<'a> {
     /// has one more input, the last, whose audio is ignored. A link to that one
     /// puts the filter into the same cycle as another node, and after it.
     pub is_tap: bool,
+    /// Gets what leaves the chain.
+    pub scope: Option<ScopeWriter>,
 }
 
 /// A connected `pw_filter` node. Must be created and dropped on the
@@ -71,7 +75,7 @@ impl DspFilter {
     /// for, and `rate_changed` is raised when [`Self::observed_rate`] changes.
     pub fn new(
         core: &CoreRc,
-        config: &FilterConfig<'_>,
+        config: FilterConfig<'_>,
         layout: ChannelLayout,
         chain: Box<Chain>,
         max_frames: usize,
@@ -109,6 +113,7 @@ impl DspFilter {
             unheard: vec![vec![0.0; max_frames]; layout.channels()],
             rate: rate.clone(),
             is_tap: config.is_tap,
+            scope: config.scope,
         });
         let status = Box::new(StatusData {
             on_state: Box::new(on_state),
@@ -316,6 +321,7 @@ struct RtData {
     unheard: Vec<Vec<f32>>,
     rate: Arc<GraphRate>,
     is_tap: bool,
+    scope: Option<ScopeWriter>,
 }
 
 impl RtData {
@@ -379,6 +385,9 @@ impl RtData {
         let fits = self.is_tap || self.chain.sample_rate() as u32 == rate;
         if heard && complete && fits {
             self.chain.process(&mut buffers);
+        }
+        if let Some(scope) = self.scope.as_ref().filter(|_| complete) {
+            scope.write(&buffers);
         }
         self.slices.put_back(buffers);
         let chain = &mut self.chain;

@@ -11,6 +11,8 @@ rust-version.workspace = true
 ebur128 = "0.1.11"
 multiversion.workspace = true
 oxitone-rnnoise-sys.workspace = true
+# The version `rubato` already uses, so it is built once.
+realfft = "3.5"
 # The FFT resampler only, without logging.
 rubato = { version = "5.1", default-features = false, features = ["fft_resampler"] }
 serde = { workspace = true, optional = true }

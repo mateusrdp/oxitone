@@ -1,4 +1,4 @@
-//! Audio shared between the audio thread and a worker, addressed by its
+//! Audio shared between the audio thread and a worker or the UI, addressed by its
 //! absolute position in the stream.
 //!
 //! Unlike a queue it never fills up: the writer overwrites the oldest audio, so

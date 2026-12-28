@@ -15,6 +15,7 @@ pub mod processor;
 pub mod profile;
 pub mod ring;
 pub mod saver;
+pub mod scope;
 pub mod slices;
 pub mod store;
 pub mod wake;
@@ -31,8 +32,9 @@ pub use plugin::{
 pub use processor::{BankProcessor, Chain, Processor};
 pub use profile::{PROFILE_VERSION, PluginSection, Profile, ProfileError};
 pub use saver::{Debounce, Saver};
+pub use scope::{Scope, ScopeWriter};
 pub use slices::SliceTable;
 pub use store::{
     AppState, ChosenDevice, ColorScheme, DeviceSelection, Follow, PipelineKind, PipelineState,
-    ProfileStore, StoreError, WindowState,
+    ProfileStore, StoreError, VisualizerState, WindowState,
 };
